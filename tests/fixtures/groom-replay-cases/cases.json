@@ -18,7 +18,7 @@
       "repo": "atlas",
       "main": {
         "ended": "planning",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": false,
         "passes_in_a_row": 0
       }
@@ -39,7 +39,7 @@
       "repo": "atlas",
       "main": {
         "ended": "planning",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": false,
         "passes_in_a_row": 0
       }
@@ -60,9 +60,9 @@
       "repo": "bureau-pipeline",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": true,
-        "passes_in_a_row": 4
+        "passes_in_a_row": 5
       }
     },
     {
@@ -81,7 +81,7 @@
       "repo": "portico",
       "main": {
         "ended": "excluded",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": null,
         "passes_in_a_row": 0
       }
@@ -102,9 +102,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": true,
-        "passes_in_a_row": 4
+        "passes_in_a_row": 5
       }
     },
     {
@@ -123,9 +123,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": true,
-        "passes_in_a_row": 4
+        "passes_in_a_row": 5
       }
     },
     {
@@ -144,9 +144,9 @@
       "repo": "portico",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": true,
-        "passes_in_a_row": 4
+        "passes_in_a_row": 5
       }
     },
     {
@@ -165,9 +165,9 @@
       "repo": "portico",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": true,
-        "passes_in_a_row": 4
+        "passes_in_a_row": 5
       }
     },
     {
@@ -186,9 +186,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": true,
-        "passes_in_a_row": 4
+        "passes_in_a_row": 5
       }
     },
     {
@@ -206,10 +206,10 @@
       "title": "Every card read drags 3.3 KB of Linear description per row …",
       "repo": "agent-bureau",
       "main": {
-        "ended": "cancel",
-        "at": "2026-12-06T10:14:30Z",
+        "ended": "rewrite",
+        "at": "2026-12-13T10:18:12Z",
         "passes": true,
-        "passes_in_a_row": 4
+        "passes_in_a_row": 5
       }
     },
     {
@@ -228,9 +228,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": true,
-        "passes_in_a_row": 4
+        "passes_in_a_row": 5
       }
     },
     {
@@ -249,9 +249,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": true,
-        "passes_in_a_row": 4
+        "passes_in_a_row": 5
       }
     },
     {
@@ -270,9 +270,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": true,
-        "passes_in_a_row": 4
+        "passes_in_a_row": 5
       }
     },
     {
@@ -291,9 +291,9 @@
       "repo": "portico",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": true,
-        "passes_in_a_row": 4
+        "passes_in_a_row": 5
       }
     },
     {
@@ -312,7 +312,7 @@
       "repo": "portico",
       "main": {
         "ended": "not-verified",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": null,
         "passes_in_a_row": 0
       }
@@ -333,7 +333,7 @@
       "repo": "portico",
       "main": {
         "ended": "not-verified",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": null,
         "passes_in_a_row": 0
       }
@@ -354,7 +354,7 @@
       "repo": "portico",
       "main": {
         "ended": "not-verified",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": null,
         "passes_in_a_row": 0
       }
@@ -375,7 +375,7 @@
       "repo": "bureau-pipeline",
       "main": {
         "ended": "planning",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": false,
         "passes_in_a_row": 0
       }
@@ -396,9 +396,9 @@
       "repo": "portico",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-06T10:14:30Z",
+        "at": "2026-12-13T10:18:12Z",
         "passes": true,
-        "passes_in_a_row": 4
+        "passes_in_a_row": 5
       }
     },
     {
@@ -416,9 +416,9 @@
       "title": "bureau-pipeline: groom_replay.py turns a stored groom proposal into a run's input and reports where each card ended",
       "repo": "bureau-pipeline",
       "main": {
-        "ended": "cancel",
-        "at": "2026-12-06T10:14:30Z",
-        "passes": true,
+        "ended": "not-verified",
+        "at": "2026-12-13T10:18:12Z",
+        "passes": null,
         "passes_in_a_row": 4
       }
     }

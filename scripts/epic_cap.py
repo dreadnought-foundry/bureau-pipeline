@@ -7,7 +7,7 @@ fits the 14 builds plus one slot. `config/epic-cap.json` is the single copy of
 that number, and this module is the single counting rule on the pipeline side.
 The operator console reads the same file over the GitHub contents API.
 
-Four things live here and nowhere else:
+Five things live here and nowhere else:
 
   * **the counting rule** — an epic counts iff it is In Progress and it has
     at least one BUILDABLE child: open (not Done, Canceled or Duplicate), not
@@ -29,6 +29,14 @@ Four things live here and nowhere else:
     the epic rather than guessing a slot free. On 10-05 the older rule, any
     child not an epic and Done ones included, counted 17 epics where five had
     a card left to build.
+  * **the set-aside rule** (DRE-10455) — `set_aside(epic)`: an epic that
+    counts, whose every buildable child waits only on cards outside it,
+    holds no slot in `in_motion()`. Read off the children's `blocks`
+    relations (`prose_blockers.relation_blockers`), and unsure means it
+    counts. `counts_against_cap` — the "built out" check three readers share
+    — does not change. When a set-aside epic counts again the fleet may run
+    past the cap, and nothing new starts until it is back under (the CEO's
+    decision of 2026-12-13).
   * **the order of the line** — Linear priority (Urgent, High, Medium, Low,
     none last), then approval time (the OLDEST entry into In Progress after
     the newest entry into Planning, `createdAt` as the fallback), then the
@@ -39,7 +47,11 @@ Four things live here and nowhere else:
     record (DRE-6618, `reconcile.ask_cap_for_released_epic`). Rule 5 is the
     admission limit's (DRE-10075): it is asked only while the automatic
     start's switch is live (`auto_start_switch.gate`), and queues an approval
-    the limit has no room for. Rule 0 is a confirmed P0 or P1 bug's
+    the limit has no room for. `decide` does not ask it for an epic the sweep
+    already started — a pipeline-authored `▶️ epic-started:` receipt newer
+    than the epic's newest entry into In Progress (`sweep_start_on_record`,
+    DRE-10931): the sweep asked the limit on `main`, and a checkout trailing
+    it must not send that start back to Green Light. Rule 0 is a confirmed P0 or P1 bug's
     (DRE-10068): asked first, only when the caller names who this run is
     (`viewer`), it starts a Bug epic whose level `bug_level` confirms at a
     level that skips the limits, with the cap and the admission limit full.
@@ -53,8 +65,9 @@ Four things live here and nowhere else:
     standing one while its own are under its `epics` and the fleet plus the
     dated initiatives' unused held slots is under the cap. Epics under no
     initiative, or under one with no live mandate, count toward the fleet and
-    hold nothing. The fleet never passes the cap whatever the mandates add up
-    to. The cap and the counting rule above do not change, and nothing calls
+    hold nothing. The split never starts an epic past the cap whatever the
+    mandates add up to — the fleet runs past it only when a set-aside epic
+    counts again (the set-aside rule above). The cap and the counting rule above do not change, and nothing calls
     the split yet: the start decision and the sweep still read the cap alone.
 
 The waiting line is every `Green Light` epic carrying `epic-queued`. The label
@@ -100,6 +113,7 @@ import linear_ops  # noqa: E402
 import linear_teams  # noqa: E402 — the teams every read asks for (DRE-7162)
 import mid_epic  # noqa: E402 — ONE rule for "a child is an epic"
 import proof_and_demo  # noqa: E402 — ONE rule for "a child is a proof"
+import prose_blockers  # noqa: E402 — the card gate's own reading of a blocker (DRE-10455)
 import review_rerun  # noqa: E402 — the act that asks the cap again (DRE-6493)
 import routing_verdict  # noqa: E402 — ONE answer to "a person's mark" (DRE-6226)
 
@@ -180,8 +194,15 @@ HISTORY_WINDOW = 250
 # its page and no mark among the ones read, counts. Linear also prices each
 # `state { name }` object. The yardstick was measured the same way, by
 # connections, so the comparison stays like for like. Still one request a
-# page and no request per epic. 55 In Progress issues are 14 requests.
-IN_MOTION_PAGE = 4
+# page and no request per epic.
+#
+# Each child also reads its `blocks` inverse relations, ten wide, in the shape
+# `prose_blockers` reads (DRE-10455): an epic whose every buildable child waits
+# only on cards outside it is set aside (`set_aside`). That makes one node
+# 100 + 100 × 10 + 100 × 1 + 100 × 10 = 2,200, so 2 a page is 4,400, under the
+# yardstick. A child whose relation page was not read to the end is never
+# read as waiting. 55 In Progress issues are 28 requests.
+IN_MOTION_PAGE = 2
 # A waiting node can return 250 history entries: 16 a page is 4,000.
 WAITING_PAGE = 16
 LABELED_PAGE = 100
@@ -192,6 +213,7 @@ IN_MOTION_NODE = """
                identifier title state { name }
                labels(first: 10) { nodes { name } pageInfo { hasNextPage } }
                children(first: 1) { nodes { id } }
+               inverseRelations(first: 10) { nodes { type issue { identifier state { name } } } pageInfo { hasNextPage } }
              } pageInfo { hasNextPage } }"""
 
 WAITING_NODE = """
@@ -372,10 +394,93 @@ def counts_against_cap(epic: dict, *, count_rollup_parents: bool | None = None) 
     return False
 
 
-def in_motion(epics, *, count_rollup_parents: bool | None = None) -> list:
-    """The In Progress epics that count against the cap."""
+def _waits_outside(blocker: str, states: dict, inside: set, waiting: set) -> bool:
+    """One unmet blocker of a child, read for `set_aside`: a card outside the
+    epic in a lane that is read and is not In Progress, or a child of the
+    same epic already found waiting. An outside blocker In Progress may be
+    released at build-done by the card gate (`reconcile.card_relation_blockers`,
+    DRE-7774), and one whose lane was not read is unsure — neither waits."""
+    if blocker in inside:
+        return blocker in waiting
+    state = states.get(blocker)
+    return bool(state) and state not in ("unknown", IN_PROGRESS)
+
+
+def set_aside(epic: dict, *, count_rollup_parents: bool | None = None) -> list:
+    """The cards outside `epic` it waits on, in identifier order, or `[]`
+    when it is not set aside (DRE-10455).
+
+    Set aside only when it counts today (`counts_against_cap`), its children
+    page was read to the end, no open child is an epic, and every
+    `buildable` child is WAITING. A child waits when its unmet blockers
+    (`prose_blockers.relation_blockers`, the card gate's own reading: Done,
+    Canceled and Duplicate are met) are at least one, and each is a card
+    outside the epic that is not In Progress or a child of the same epic
+    that is itself waiting. The waiting set is grown from the children whose
+    unmet blockers are all outside until nothing new joins, so a cycle with
+    no outside blocker never waits. A child whose relation page was not read
+    to the end (`prose_blockers.relations_unknown`) is not waiting. Whenever
+    the rule is unsure the epic keeps its slot: it never frees one by
+    guessing."""
     flag = _rollup_flag(count_rollup_parents)
-    return [e for e in epics if counts_against_cap(e, count_rollup_parents=flag)]
+    if not counts_against_cap(epic, count_rollup_parents=flag):
+        return []
+    children = _children(epic)
+    if _truncated((epic or {}).get("children")):
+        return []
+    if any(_is_open(c) and _child_is_epic(c) for c in children):
+        return []
+    inside = {c.get("identifier") for c in children} - {None}
+    candidates = {}
+    for child in children:
+        if not buildable(child):
+            continue
+        identifier = child.get("identifier")
+        if not identifier or prose_blockers.relations_unknown(child):
+            return []
+        unmet = prose_blockers.relation_blockers(child)
+        if not unmet:
+            return []
+        candidates[identifier] = (unmet, prose_blockers.blocker_states(child))
+    if not candidates:
+        return []
+    waiting: set = set()
+    grew = True
+    while grew:
+        grew = False
+        for identifier, (unmet, states) in candidates.items():
+            if identifier in waiting:
+                continue
+            if all(_waits_outside(b, states, inside, waiting) for b in unmet):
+                waiting.add(identifier)
+                grew = True
+    if waiting != set(candidates):
+        return []
+    outside = {b for unmet, _ in candidates.values() for b in unmet if b not in inside}
+    return sorted(outside, key=_identifier_key)
+
+
+def set_aside_epics(epics, *, count_rollup_parents: bool | None = None) -> list:
+    """`(epic, outside blockers)` for each epic `set_aside` leaves out of
+    `in_motion`, in the order read."""
+    flag = _rollup_flag(count_rollup_parents)
+    out = []
+    for epic in epics:
+        blockers = set_aside(epic, count_rollup_parents=flag)
+        if blockers:
+            out.append((epic, blockers))
+    return out
+
+
+def in_motion(epics, *, count_rollup_parents: bool | None = None) -> list:
+    """The In Progress epics that count against the cap, less the ones
+    `set_aside` finds waiting only on cards outside them (DRE-10455). Only
+    this reads the set-aside rule; `counts_against_cap` alone stays the
+    built-out check (`reconcile._not_built_out`,
+    `proof_dispatch._not_built_out`, `groom_readiness.built_out`)."""
+    flag = _rollup_flag(count_rollup_parents)
+    return [e for e in epics if counts_against_cap(e, count_rollup_parents=flag)
+            and not set_aside(e, count_rollup_parents=flag)]
 
 
 # --------------------------------------------------------------------------- #
@@ -425,8 +530,9 @@ def room_for(initiative_name: str | None, split: Split) -> tuple[bool, str]:
     Its own epics in motion must be under its `epics`. Then a dated
     initiative needs the fleet under the cap; a standing one needs the fleet
     plus the dated initiatives' unused held slots under the cap — a free slot
-    nobody holds. So the fleet never passes the cap, whatever the mandates
-    add up to."""
+    nobody holds. So no start it allows takes the fleet past the cap,
+    whatever the mandates add up to; only a set-aside epic counting again
+    does (DRE-10455)."""
     if initiative_name is None or initiative_name not in split.epics:
         return False, f"{initiative_name or 'no initiative'} has no live mandate"
     own, epics = split.own.get(initiative_name, 0), split.epics[initiative_name]
@@ -467,6 +573,21 @@ def _approval_entry(epic: dict) -> str | None:
         elif to == IN_PROGRESS and approved is None and entry.get("createdAt"):
             approved = entry["createdAt"]
     return approved
+
+
+def _newest_entry_into(epic: dict, lane: str) -> str | None:
+    """The `createdAt` of the NEWEST history entry into `lane`, or None.
+
+    Read off the same window `_approval_entry` reads. With `IN_PROGRESS` it is
+    the move a plan run was dispatched on: the sweep's start advances the epic
+    and then posts its receipt, so a receipt that belongs to THIS start is
+    newer than this entry, and one from an earlier start, since bounced, is
+    not (DRE-10931)."""
+    entries = (((epic or {}).get("history") or {}).get("nodes")) or []
+    times = [entry["createdAt"] for entry in entries
+             if ((entry.get("toState") or {}).get("name")) == lane
+             and entry.get("createdAt")]
+    return max(times) if times else None
 
 
 def approval_time(epic: dict) -> str:
@@ -642,8 +763,12 @@ def receipt_for(fleet: dict, identifier: str, epic: dict, *,
     if admission is not None and not admission[0]:
         return admission_queued_receipt(k, n, admission[1])
     ahead = line[0].get("identifier") if number == 3 else None
+    # The subject leaves the set-aside list as it leaves the count: a receipt
+    # never names its own epic among the epics not counted.
+    aside = [(e, b) for e, b in (fleet.get("set_aside") or ())
+             if (e or {}).get("identifier") != identifier]
     return queued_receipt(k, n, len(_others_in_motion(fleet, identifier)),
-                          fleet["cap"], ahead=ahead)
+                          fleet["cap"], ahead=ahead, set_aside=aside)
 
 
 # --------------------------------------------------------------------------- #
@@ -694,6 +819,21 @@ def start_on_record(thread: list, green_lit_at: str | None) -> bool:
     A note whose time cannot be read does not follow an approval that can."""
     return _pipeline_note_since(thread, green_lit_at,
                                 (ACTIVATED_NOTE, f"▶️ {STARTED_TAG}:"))
+
+
+def sweep_start_on_record(thread: list, since: str | None) -> bool:
+    """The sweep's own `▶️ epic-started:` receipt, pipeline-authored and newer
+    than `since` — the epic's newest entry into In Progress
+    (`_newest_entry_into`). The one start that is an admission decision the
+    sweep made against the limit on `main` (DRE-10931).
+
+    Narrower than `start_on_record` on purpose: the activate route's
+    `ACTIVATED_NOTE` is the plan run's own earlier answer, never a decision
+    made anywhere else. With no `since` nothing counts, and a receipt whose
+    time cannot be read never does."""
+    if not since:
+        return False
+    return _pipeline_note_since(thread, since, (f"▶️ {STARTED_TAG}:",))
 
 
 def promotion_refusal(identifier: str, epic: str, record: dict | None,
@@ -755,10 +895,26 @@ _NOT_AGAIN = (
 )
 
 
+def _set_aside_sentence(set_aside) -> str:
+    """One sentence naming each set-aside epic and the outside cards it
+    waits on (DRE-10455), or nothing."""
+    named = [f"{(epic or {}).get('identifier')} (waits on {', '.join(blockers)})"
+             for epic, blockers in (set_aside or ())]
+    if not named:
+        return ""
+    return (
+        " Not counted, because they wait only on work outside them: "
+        f"{', '.join(named)}."
+    )
+
+
 def queued_receipt(place: int, total: int, in_motion: int, cap: int, *,
-                   ahead: str | None = None) -> str:
+                   ahead: str | None = None, set_aside=None) -> str:
     """`⏸️ epic-queued:` — approved and waiting in line. With `ahead`, the
-    rule-3 wording: a slot is free and that epic takes it first."""
+    rule-3 wording: a slot is free and that epic takes it first. The cap
+    wording, with no `ahead`, also names each epic `set_aside` left out of
+    the count and the outside cards it waits on — `fleet_state`'s
+    `(epic, outside blockers)` pairs (DRE-10455)."""
     if ahead:
         why = (
             f"A slot is free, and {ahead} is ahead of this epic in line — the "
@@ -769,7 +925,7 @@ def queued_receipt(place: int, total: int, in_motion: int, cap: int, *,
             f"{in_motion} of {cap} epics are in motion, each with a card left "
             "to build, so the sweep starts this one when one of them has no "
             "card left to build."
-        )
+        ) + _set_aside_sentence(set_aside)
     return (
         f"⏸️ {QUEUED_TAG}: approved and waiting in line — place {place} of "
         f"{total}. {why} {_ORDER_SENTENCE} {_MOVE_UP} {_NOT_AGAIN}"
@@ -908,7 +1064,10 @@ def waiting_line() -> list:
 
 
 def fleet_state() -> dict:
-    """The cap, the epics in motion and the line, in two paged reads.
+    """The cap, the epics in motion and the line, in two paged reads, and
+    under `set_aside` each `(epic, outside blockers)` pair `set_aside` left
+    out of the count (DRE-10455). An epic set aside on one read counts again
+    on the first read where any of its buildable children can run.
 
     The sweep's `_fetch_active_cards` fetches neither priority nor the
     children's own children, so it cannot be reused. In Progress cards with
@@ -928,6 +1087,7 @@ def fleet_state() -> dict:
         "cap": doc["cap"],
         "count_rollup_parents": flag,
         "in_motion": in_motion(issues, count_rollup_parents=flag),
+        "set_aside": set_aside_epics(issues, count_rollup_parents=flag),
         "waiting": waiting,
     }
 
@@ -1006,7 +1166,10 @@ def _cmd_check(_args) -> int:
 
 def _cmd_show(_args) -> int:
     fleet = fleet_state()
-    print(f"Epics in motion: {len(fleet['in_motion'])} of {fleet['cap']}")
+    count, cap = len(fleet["in_motion"]), fleet["cap"]
+    over = (f" — over the cap; nothing new starts until the count is under {cap}"
+            if count > cap else "")
+    print(f"Epics in motion: {count} of {cap}{over}")
     for epic in fleet["in_motion"]:
         print(f"  {epic.get('identifier')}  {epic.get('title') or ''}")
     print(f"Waiting in line: {len(fleet['waiting'])}")
@@ -1017,6 +1180,11 @@ def _cmd_show(_args) -> int:
         if approval_fell_back(epic):
             line += f"  {_FELL_BACK}"
         print(line)
+    aside = fleet.get("set_aside") or []
+    print(f"Set aside, waiting on work outside them: {len(aside)}")
+    for epic, blockers in aside:
+        print(f"  {epic.get('identifier')}  {epic.get('title') or ''}  "
+              f"waits on {', '.join(blockers)}")
     return 0
 
 
@@ -1040,6 +1208,34 @@ def _unreadable(e: BaseException) -> str | None:
     if isinstance(e, json.JSONDecodeError):
         return f"Linear's answer was not JSON: {e}"
     return str(e)
+
+
+def _swept_in(identifier: str, epic: dict) -> bool:
+    """True when the sweep's `▶️ epic-started:` receipt is on `identifier`'s
+    thread, newer than its newest entry into In Progress — the move this plan
+    run was dispatched on (DRE-10931). Says so on stderr.
+
+    No In Progress entry in the window reads no thread. A thread that cannot
+    be read is said and is never a start: the epic is decided as before."""
+    since = _newest_entry_into(epic, IN_PROGRESS)
+    if since is None:
+        return False
+    try:
+        # Whole: a receipt can sit behind fifty later comments
+        # (`reconcile.whole_epic_thread`).
+        thread = linear_ops.comment_records(identifier, whole_thread=True)
+    except Exception as e:  # noqa: BLE001 — an unread thread is never a start
+        why = " ".join(str(e).split()) or type(e).__name__
+        print(f"epic-cap: the thread of {identifier} could not be read — {why}; "
+              "deciding as before", file=sys.stderr)
+        return False
+    started = [row for row in thread or [] if sweep_start_on_record([row], since)]
+    if not started:
+        return False
+    print(f"epic-cap: {identifier} was started by the sweep at "
+          f"{started[-1].get('created_at')} — the admission limit is not "
+          "asked again", file=sys.stderr)
+    return True
 
 
 def _cmd_decide(args) -> int:
@@ -1086,7 +1282,11 @@ def _cmd_decide(args) -> int:
     gate = None
     # A confirmed P0 or P1 makes no admission read: rule 0 starts it, so a
     # count that cannot be read never holds one.
-    if not bug_level.skips_limits(epic, viewer):
+    # Nor does an epic the sweep already started (DRE-10931): the sweep asked
+    # the admission limit on `main`, so this checkout's limit — older while
+    # `stable` trails — is not asked again, and `gate` stays None. Rules 1 to
+    # 4 still answer.
+    if not bug_level.skips_limits(epic, viewer) and not _swept_in(identifier, epic):
         # The admission limit (DRE-10075), read only while the automatic
         # start's switch is live — `gate` answers None, with no read, while it
         # is off. Imported here: `admission` imports this module.

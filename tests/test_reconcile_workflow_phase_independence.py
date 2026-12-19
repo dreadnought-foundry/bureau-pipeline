@@ -58,10 +58,16 @@ PHASES = (
 #: five phases after it. No other step writes it.
 LINES_FILE_STEPS = (
     SWEEP_STEP,
+    # DRE-10732: its card comment read and the filer it spawns go through
+    # the door, so their fallback and budget lines reach the alert too.
+    "Re-run a merged pull request's dead review",
     "Dispatch proof runs",
     "Close proof records that cannot merge",
     "Proof overdue",
     "Reply to the CEO's Green Light comments",
+    # DRE-10155: the infra approval step's one board read goes through the
+    # door, so its fallback lines reach the alert too.
+    "Start the deploy the CEO answered",
     "Read the switches",
 )
 LINES_FILE = "${{ runner.temp }}/sweep-read-lines.log"

@@ -517,6 +517,26 @@ def receipt_detail(*, pr_number, head_sha, main_sha, base_sha, inherited,
     return "\n".join(lines).rstrip() + "\n"
 
 
+def pr_note(*, main_sha, inherited) -> str:
+    """The one line the sweep posts on the PULL REQUEST (DRE-10707).
+
+    The card keeps `receipt_detail()`'s whole body, because the console reads
+    the card. A person on the pull request needs only what was done and why,
+    so the note there is one line, and the sweep's `pipeline_act.receipt()`
+    appends the act's trailer below it. It opens with the marker, so the next
+    sweep's `marker in body` read is the same read it always was. Check names
+    are folded onto the line, so a name GitHub carries with a line break
+    cannot split the note. It carries no anchor phrase (pinned once, in
+    `receipt_detail()`) and no verdict marker.
+    """
+    names = ", ".join(" ".join(str(name).split()) for name in inherited)
+    return (
+        f"{marker(main_sha)} — this branch was updated onto the repaired "
+        f"`main` ({main_sha[:8]}), because it failed only checks `main` itself "
+        f"had failed and has since fixed: {names}."
+    )
+
+
 def _evidence_bullet(item, base_sha) -> str:
     name = item.get("check") or ""
     green = (item.get("green_sha") or "")[:8]

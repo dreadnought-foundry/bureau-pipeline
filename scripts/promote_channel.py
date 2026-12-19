@@ -17,7 +17,9 @@ GitHub's records and acts on the verdict, the `release_gate.py` shape.
 
 A refusal here is ORDINARY. Most harness runs will not promote (nothing new,
 held, already there), and that is a no-op, not a failure — so the caller reads
-the `promote` output rather than an exit code.
+the `promote` output rather than an exit code. The one exception is a channel
+that has gone STALE (DRE-10930, below), and it is a separate verdict, never a
+change to the decision.
 
 WHY THE REFUSAL HAS TO SAY WHICH REFUSAL IT IS (DRE-3070)
 ---------------------------------------------------------
@@ -146,6 +148,27 @@ to look, and A's own stamp is re-read as the proof. `look-back` is the one
 command here that reads anything itself, because the first proven commit ends
 the search and the reads have to stop there: the chain from `git`, each stamp
 from `gh`. A by-hand dispatch never looks back, so force stays its alone.
+
+A STALE CHANNEL FAILS THE RUN (DRE-10930)
+-----------------------------------------
+From 2026-12-13 3:22 PM PT no commit on `main` after 48fafde carried a green
+`integration-harness` status — the harness's critic could not sign in — and
+every Promote Channel run in those two days concluded `success` while
+promoting nothing (`no-harness-stamp`). The run list looked healthy while
+`main` drifted 134 commits past `stable`.
+
+`staleness` is the verdict on that, after the decision and apart from it. It
+answers stale when the decision does not promote, the channel is not held,
+`stable` is behind `main`, the held-since time is more than
+`STALE_AFTER_HOURS` before now, and no commit on `main` newer than `stable`
+is proven; the run step (`stale`) then prints one `::error::` line opening
+`STALE_MARKER` and the run concludes `failure`. The held-since time is
+`channel_hold.py since`'s reading — the oldest unpromoted FIRST-PARENT
+commit's committer time, read through GitHub's API because this job's
+checkout holds no tags — never the age of `stable`'s own commit. A hold is a
+person's pause and stays green; an unread time or an unread proof is one
+warning and stays green. The medic reads the marker as `channel_stale`: the
+alarm working, not a crash, so it neither retries nor diagnoses the run.
 """
 
 from __future__ import annotations
@@ -156,6 +179,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -309,6 +333,15 @@ MIRROR_EXAMPLES = 3
 MIRROR_EXAMPLE_CHARS = 200
 MIRROR_RESULT_FILE = "mirror_result.json"
 MIRROR_ARTIFACT = "mirror-result"
+
+#: A STALE CHANNEL FAILS THE RUN (DRE-10930). How long the oldest change
+#: `stable` lacks may wait, with nothing newer proven, before the run is red;
+#: and the words its one `::error::` line opens with, which
+#: `medic_classify` imports to tell this alarm from a crash.
+STALE_AFTER_HOURS = 24
+STALE_MARKER = "channel-stale:"
+#: `channel_hold.py since` could not read the held-since time.
+SINCE_UNKNOWN = "unknown"
 
 #: Actors a FORCED promote is refused to. Forcing past the harness is the one
 #: act here that is operator-only, and "a person ticked the box" has to be
@@ -712,6 +745,10 @@ def mirror_summary(mirror: dict | None) -> str:
     elif status == mirror_check.MIRROR_FAILED:
         head = (f"{OUTCOME_MIRROR_FAILED} — {len(failing)} failing, "
                 f"{len(red)} already red on stable, agent-bureau at {sha}")
+        if mirror.get("why"):
+            # The tests ran, but building the result crashed (DRE-11449):
+            # say so here, where every reader of the refusal sees it.
+            head += f" ({_clamp(mirror['why'], MIRROR_EXAMPLE_CHARS)})"
         examples = f"; failing: {_examples(failing)}"
         if red:
             examples += f"; already red: {_examples(red)}"
@@ -753,7 +790,9 @@ def with_mirror(
       * `mirror` is `scripts/mirror_check.py`'s result. A green one promotes
         under the outcome the proof gave, unchanged. A failed one refuses as
         `mirror-tests-failed`; one that could not run refuses as
-        `mirror-check-blocked`, which proves nothing either way. ABSENT means
+        `mirror-check-blocked`, which proves nothing either way. Only the
+        blocked refusal says a person's force is the way past it: a failed
+        check ran, and forcing past it promotes the break (DRE-11449). ABSENT means
         the check did not run, which is legal only on a forced promote — on
         any other promoting route it is a blocked check.
       * `force` is the by-hand operator's force, and the caller passes it only
@@ -776,12 +815,13 @@ def with_mirror(
             f"{summary}. Mover: {actor}. Reason: {(reason or '').strip()}."
         ), OUTCOME_BY_HAND_FORCED)
     if status == mirror_check.MIRROR_FAILED:
+        # No force here (DRE-11449): the tests ran and failed, so forcing
+        # promotes the break. Force is offered only where nothing is proven.
         return Decision(False, (
             f"not promoting {sha}: agent-bureau's mirror tests pass on "
             f"{CHANNEL} and fail on this candidate — {summary}. agent-bureau's "
             f"mirror follows first; the next run on {TRUNK} (or an ordinary "
-            f"by-hand promote) re-evaluates, and a person's force is the way "
-            f"past it."
+            f"by-hand promote) re-evaluates."
         ), OUTCOME_MIRROR_FAILED)
     return Decision(False, (
         f"not promoting {sha}: the agent-bureau mirror check could not run — "
@@ -959,6 +999,145 @@ def with_look_back(decision: Decision, look: LookBack | None) -> Decision:
     return Decision(decision.promote,
                     f"{decision.reason} {look_back_note(look)}",
                     decision.outcome)
+
+
+class Staleness(NamedTuple):
+    """Is the channel stale (DRE-10930)? `level` is what the run step prints
+    the line as — `error` (stale: the run fails), `warning` (something it
+    needed was not read: the run stays green) or `""` (a plain line)."""
+
+    stale: bool
+    level: str
+    line: str
+
+
+def staleness(
+    *,
+    promote: bool,
+    outcome: str,
+    hold: str | None,
+    since,
+    ahead: int | None,
+    proven: bool | None,
+    now: datetime,
+) -> Staleness:
+    """The verdict on the channel after this run's decision (DRE-10930).
+
+    `since` is `channel_hold.py since`'s reading — the committer time of the
+    OLDEST first-parent commit on `main` that `stable` does not carry, so how
+    long the oldest unpromoted change has waited — or None when `stable`
+    carries `main`'s head, or `SINCE_UNKNOWN`. Never the age of the commit
+    `stable` points at: a commit made a day ago and promoted a minute ago is
+    a channel a minute behind. `ahead` is how many first-parent commits
+    `stable` lacks; `proven` whether one of them carries a green
+    `integration-harness` status, None when that could not be read.
+
+    Stale only when the decision does not promote, the channel is not held,
+    `stable` is behind `main`, the held-since time is more than
+    `STALE_AFTER_HOURS` before `now`, and nothing newer than `stable` is
+    proven. A deliberate hold is a person's pause, never an alarm; an unread
+    time or an unread proof is never a stale channel, only a warning.
+    """
+    if promote:
+        return Staleness(False, "", f"not stale: this run moved {CHANNEL}.")
+    if (hold or "").strip() or outcome == OUTCOME_HELD:
+        return Staleness(False, "", (
+            f"not stale: {CHANNEL} is held by hand ({OUTCOME_HELD}), a pause "
+            f"a person made on purpose."))
+    if since == SINCE_UNKNOWN or (since is not None and not isinstance(since, datetime)):
+        return Staleness(False, "warning", (
+            f"the held-since time could not be read, so whether {CHANNEL} is "
+            f"stale is unknown; an unread time is never a stale channel."))
+    if since is None or not ahead:
+        return Staleness(False, "", f"not stale: {CHANNEL} carries {TRUNK}'s head.")
+    waited = now - since
+    hours = int(waited.total_seconds() // 3600)
+    if waited <= timedelta(hours=STALE_AFTER_HOURS):
+        return Staleness(False, "", (
+            f"not stale: the oldest change {CHANNEL} lacks has waited {hours} "
+            f"hours, not more than {STALE_AFTER_HOURS}."))
+    if proven is None:
+        return Staleness(False, "warning", (
+            f"{CHANNEL} has stood {hours} hours behind {TRUNK}, and whether a "
+            f"commit newer than it carries a green {STATUS_CONTEXT} status "
+            f"could not be read, so it is not called stale."))
+    if proven:
+        return Staleness(False, "", (
+            f"not stale: a commit newer than {CHANNEL} carries a green "
+            f"{STATUS_CONTEXT} status, so the harness is proving commits."))
+    return Staleness(True, "error", (
+        f"{STALE_MARKER} {CHANNEL} has stood {hours} hours behind {TRUNK} — "
+        f"{ahead} first-parent commit{'' if ahead == 1 else 's'} ahead, the "
+        f"oldest waiting since {since.strftime('%Y-%m-%dT%H:%M:%SZ')} — and no "
+        f"commit newer than {CHANNEL} carries a green {STATUS_CONTEXT} status. "
+        f"This run refused as {outcome or 'no decision'}."))
+
+
+def _line_values(line: str | None) -> dict[str, str]:
+    """`key=value` words of one `channel_hold.py` line."""
+    words = (line or "").split()
+    return dict(w.split("=", 1) for w in words if "=" in w)
+
+
+def _since_reading(line: str | None) -> tuple:
+    """(since, ahead) off `channel_hold.py since`'s line. A line that is
+    missing or reads anything but its three shapes is `SINCE_UNKNOWN`."""
+    values = _line_values(line)
+    since, ahead = values.get("since"), values.get("ahead")
+    if since == "none" and ahead == "0":
+        return None, 0
+    if since and ahead and ahead.isdigit() and since != SINCE_UNKNOWN:
+        try:
+            moment = datetime.fromisoformat(since.replace("Z", "+00:00"))
+        except ValueError:
+            return SINCE_UNKNOWN, None
+        if moment.tzinfo is not None:
+            return moment.astimezone(timezone.utc), int(ahead)
+    return SINCE_UNKNOWN, None
+
+
+def _proven_reading(line: str | None) -> bool | None:
+    """`channel_hold.py proven`'s line: True (a sha), False (`none`), else
+    None — unread."""
+    proven = _line_values(line).get("proven")
+    if proven == "none":
+        return False
+    if proven and proven != SINCE_UNKNOWN:
+        return True
+    return None
+
+
+def stale_main(argv: list[str]) -> int:
+    """`promote_channel.py stale` (DRE-10930): the verdict, printed. Exit 1
+    with one `::error::` line opening `STALE_MARKER` on a stale channel;
+    otherwise 0, a warning line when something it needed was unread. Reads
+    nothing: the workflow hands it the decision and `channel_hold.py`'s two
+    lines."""
+    parser = argparse.ArgumentParser(prog="promote_channel.py stale")
+    parser.add_argument("--promote", default="false")
+    parser.add_argument("--outcome", default="")
+    parser.add_argument("--hold", default="")
+    parser.add_argument("--hold-since", default="",
+                        help="`channel_hold.py since`'s line")
+    parser.add_argument("--hold-proven", default="",
+                        help="`channel_hold.py proven`'s line")
+    parser.add_argument("--now", default=None, help="ISO time; default now")
+    args = parser.parse_args(argv)
+    now = (datetime.fromisoformat(args.now.replace("Z", "+00:00"))
+           if args.now else datetime.now(timezone.utc))
+    since, ahead = _since_reading(args.hold_since)
+    verdict = staleness(
+        promote=args.promote == "true", outcome=args.outcome, hold=args.hold,
+        since=since, ahead=ahead, proven=_proven_reading(args.hold_proven),
+        now=now,
+    )
+    if verdict.level == "error":
+        print(f"::error::{verdict.line}")
+    elif verdict.level == "warning":
+        print(f"::warning title=Channel staleness unread::{verdict.line}")
+    else:
+        print(f"stale check: {verdict.line}")
+    return 1 if verdict.stale else 0
 
 
 def _read_look_back(path: str | None, *, sha: str) -> LookBack | None:
@@ -1238,6 +1417,8 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["look-back"]:
         return look_back_main(argv[1:])
+    if argv[:1] == ["stale"]:
+        return stale_main(argv[1:])
     args = _parser().parse_args(argv)
     conclusion = _conclusion(args)
     combined = _read_combined(args.statuses_file)

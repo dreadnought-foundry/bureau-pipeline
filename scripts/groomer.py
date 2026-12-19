@@ -295,9 +295,13 @@ import itertools
 import json
 import os
 import re
+import signal
 import sys
+import threading
+import time
 from collections import Counter
 from datetime import datetime, timezone
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import blocker_prose  # noqa: E402 — ONE anchored blocker-prose grammar (DRE-2922)
@@ -423,6 +427,32 @@ DRAIN_TO = "Planning"
 # because `ready_lane_writers.py` attributes a write by reading constants and
 # parameter defaults — never a local.
 CANCEL_TO = "Canceled"
+
+# THE DRAIN'S PACE (DRE-10530). Each card the drain moves into Planning
+# dispatches that card's plan run within seconds, and on 2026-12-13 a 14-card
+# drain started 14 plan runs within ten seconds — every one-off critic in that
+# burst (10 of 10) was refused by the model before it read a word. So the
+# drain moves at most `at_once` cards, waits `gap_seconds`, then moves the
+# next group, and its waiting never adds up to more than `max_wait_seconds`.
+# The three numbers are read from this file, beside `scripts/` in the
+# pipeline's own checkout and never off the working directory: a product
+# repository runs the drain as `.bureau-pipeline/scripts/groomer.py` from its
+# own checkout, where a cwd-relative path would be missing on every drain.
+DRAIN_PACING_CONFIG = (Path(__file__).resolve().parent.parent / "config"
+                       / "drain-pacing.json")
+# The pace an unreadable or invalid file drains at: the shipped file's own
+# values, never a slower pace.
+DRAIN_PACE_FALLBACK = (3, 90, 1200)
+# No accepted `max_wait_seconds`, the fallback's included, is above this —
+# thirty minutes, which leaves the drain at least fifteen of the groom job's
+# 45 for its reads and writes.
+DRAIN_WAIT_CEILING_SECONDS = 1800
+# The one line the drain prints before its first move, naming the pace it
+# used (`config/proof-reach.json` declares it, so a proof run may quote it).
+DRAIN_PACE_TAG = "drain-pace:"
+# The drain's wait, looked up when the drain runs, so a test patches it the
+# way `mid_epic._sleep` is patched (tests/conftest.py).
+_sleep = time.sleep
 
 # Terminal lanes the drain refuses outright. It cancels only what the CEO
 # agreed, from the Cancel table, and it never closes a card: `Done` is what a
@@ -811,6 +841,15 @@ class CycleRefused(DrainRefused, ValueError):
     with no way to say which card is in which, or Linear carries no open cycle
     with that number. A ValueError as well, because it was one before DRE-3370
     made every refusal a written record and callers still catch it that way."""
+
+
+class DrainInterrupted(DrainRefused):
+    """The drain was stopped partway through its moves into Planning (DRE-10530):
+    a KeyboardInterrupt, or SIGINT or SIGTERM, which `drain` turns into one,
+    inside the move loop or one of its waits. Written onto the card as every
+    refusal is, naming how many cards moved, the one that may have, and every
+    card still in the lane. No drained record is written, so a drain of the
+    same approval again moves only the cards still in the lane."""
 
 
 class ProposalContradiction(RuntimeError):
@@ -2979,9 +3018,60 @@ def standing_draft(records: list[dict], digest: str) -> dict | None:
 DESCRIPTION_QUERY = """query($id: String!) { issue(id: $id) { description } }"""
 
 
-def accepted_draft(lops, identifier: str) -> dict | None:
+# The first line of `rewritten_note`, read back by the drain (DRE-10530):
+# the proposal id it was written under and the draft's own proposal id.
+_REWRITTEN_LINE = re.compile(
+    rf"^\s*(?:{MARK}\s*)?{REWRITTEN_TAG}\s*:\s*([0-9a-f]{{6,}})"
+    rf"\s+from draft\s+([0-9a-f]{{6,}})\b")
+
+
+def _draft_text(body: str) -> str:
+    """The draft itself off a `groom-rewrite-draft` comment: everything after
+    its marker line and the blank line under it."""
+    _, _, rest = (body or "").lstrip().partition("\n")
+    return rest[1:] if rest.startswith("\n") else rest
+
+
+def resumed_draft(records: list[dict], pid: str,
+                  description: str) -> dict | None:
+    """`{"resumed": True, "draft_pid"}` when a drain of proposal `pid` already
+    wrote this card's draft (DRE-10530), else None.
+
+    Both halves read off the card's own thread, and only what the pipeline's
+    own identity wrote counts: a `🧺 groom-rewritten: <pid> from draft
+    <draft id>` note, and the description equal to the draft text of the
+    `groom-rewrite-draft` comment for `<draft id>`. A note whose description
+    is not that draft is a drain stopped between the note and the write —
+    not resumed, so the card is rewritten as it would have been."""
+    current = (description or "").strip()
+    if not current:
+        return None
+    noted = []
+    for record in records:
+        if not record.get("authored_by_pipeline"):
+            continue
+        match = _REWRITTEN_LINE.match(record.get("body") or "")
+        if match and match.group(1) == pid:
+            noted.append(match.group(2))
+    for draft_pid in reversed(noted):
+        for record in records:
+            if not record.get("authored_by_pipeline"):
+                continue
+            match = _REWRITE_DRAFT_LINE.match(record.get("body") or "")
+            if (match and match.group(1) == draft_pid
+                    and _draft_text(record["body"]).strip() == current):
+                return {"resumed": True, "draft_pid": draft_pid}
+    return None
+
+
+def accepted_draft(lops, identifier: str,
+                   pid: str | None = None) -> dict | None:
     """The draft the drain writes over an accepted card's body (DRE-6667):
-    `{"draft", "draft_pid", "previous"}`, or None when there is none.
+    `{"draft", "draft_pid", "previous"}`, or None when there is none — or,
+    given the approved proposal's id `pid`, `{"resumed": True, "draft_pid"}`
+    when a drain of that proposal already wrote the card's draft and was
+    stopped before it moved the card (`resumed_draft`, DRE-10530), checked
+    before the standing draft is looked for.
 
     Two reads, and nothing written: the card's current description, and its
     WHOLE thread, for the newest `groom-rewrite-draft` the pipeline's own
@@ -2995,13 +3085,16 @@ def accepted_draft(lops, identifier: str) -> dict | None:
     issue = (lops.gql(DESCRIPTION_QUERY, {"id": identifier})
              or {}).get("issue") or {}
     previous = issue.get("description") or ""
-    found = standing_draft(lops.comment_records(identifier, whole_thread=True),
-                           body_digest(previous))
+    records = lops.comment_records(identifier, whole_thread=True)
+    if pid:
+        resumed = resumed_draft(records, pid, previous)
+        if resumed:
+            return resumed
+    found = standing_draft(records, body_digest(previous))
     if found is None:
         return None
     body = found.get("body") or ""
-    _, _, rest = body.lstrip().partition("\n")
-    draft = rest[1:] if rest.startswith("\n") else rest
+    draft = _draft_text(body)
     if not draft.strip():
         return None
     return {"draft": draft,
@@ -5118,7 +5211,123 @@ def proposal_record(pid: str, records: list[dict]) -> dict | None:
     return None
 
 
-def drain(lops, *, card: str, lane: str = "Intake", to: str = DRAIN_TO) -> dict:
+def _whole(value) -> bool:
+    """A whole number as JSON gives one: an int, never a bool or a float."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def read_drain_pacing(path: Path | None = None
+                      ) -> tuple[tuple[int, int, int], str | None]:
+    """`((at_once, gap_seconds, max_wait_seconds), why)` off the drain's pace
+    file (DRE-10530) — `DRAIN_PACING_CONFIG` unless `path` is given, read
+    when called. `why` is None when the file was read as it stands, and
+    otherwise says why the drain falls back to `DRAIN_PACE_FALLBACK`: an
+    unreadable or invalid file never stops a drain.
+
+    Invalid is `at_once` not a whole number of at least 1, `gap_seconds` not
+    a whole number of at least 0, or `max_wait_seconds` not a whole number
+    from 0 to `DRAIN_WAIT_CEILING_SECONDS`."""
+    path = DRAIN_PACING_CONFIG if path is None else path
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return DRAIN_PACE_FALLBACK, f"{Path(path).name} could not be read ({e})"
+    if not isinstance(data, dict):
+        return DRAIN_PACE_FALLBACK, f"{Path(path).name} holds no JSON object"
+    rules = (("at_once", 1, None), ("gap_seconds", 0, None),
+             ("max_wait_seconds", 0, DRAIN_WAIT_CEILING_SECONDS))
+    values = []
+    for key, low, high in rules:
+        value = data.get(key)
+        if not _whole(value) or value < low or (high is not None
+                                                and value > high):
+            wanted = (f"a whole number from {low} to {high}" if high is not None
+                      else f"a whole number of at least {low}")
+            return DRAIN_PACE_FALLBACK, (
+                f"{Path(path).name} `{key}` is {json.dumps(value)}, "
+                f"not {wanted}")
+        values.append(value)
+    return (values[0], values[1], values[2]), None
+
+
+def drain_pacing() -> tuple[int, int, int]:
+    """`(at_once, gap_seconds, max_wait_seconds)` the drain moves cards into
+    Planning at (DRE-10530): `config/drain-pacing.json`, read relative to
+    this script's own repository root, or `DRAIN_PACE_FALLBACK` when that
+    file is unreadable or invalid."""
+    return read_drain_pacing()[0]
+
+
+def drain_pace(n: int, at_once: int, gap_seconds: int,
+               max_wait_seconds: int) -> tuple[int, int]:
+    """`(waits, gap)` for `n` cards moved in groups of `at_once`: one wait
+    between each two groups and never before the first or after the last,
+    each `gap` seconds, so the waiting is at most `max_wait_seconds` for any
+    `n`. With no wait the gap is `gap_seconds`, which is never used."""
+    groups = -(-n // at_once) if n else 0
+    waits = max(groups - 1, 0)
+    if not waits:
+        return 0, gap_seconds
+    return waits, min(gap_seconds, max_wait_seconds // waits)
+
+
+def drain_pace_line(n: int, *, to: str, at_once: int, gap: int,
+                    gap_seconds: int, max_wait_seconds: int,
+                    fell_back: str | None) -> str:
+    """The one line the drain prints before its first move (DRE-10530),
+    opening with `DRAIN_PACE_TAG`."""
+    line = (f"{DRAIN_PACE_TAG} {n} card(s) to {to} in groups of {at_once}, "
+            f"{gap} s apart, at most {max_wait_seconds} s of waiting "
+            f"(config/{DRAIN_PACING_CONFIG.name})")
+    if gap < gap_seconds:
+        line += (f" — gap shortened from {gap_seconds} s to fit "
+                 f"{max_wait_seconds} s")
+    if fell_back:
+        line += f" — fell back: {' '.join(fell_back.split())}"
+    return line
+
+
+#: The two signals a canceled run reaches the drain with: the runner's
+#: SIGINT, then its SIGTERM, each forwarded by the Groom step as SIGTERM.
+_STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+
+def _ignore_stop_signals() -> None:
+    """Both signals ignored from here, so the runner's second signal does not
+    cut the refusal's write short. `drain` puts the old handlers back."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for signum in _STOP_SIGNALS:
+        signal.signal(signum, signal.SIG_IGN)
+
+
+def _stop_drain(signum, frame):
+    """SIGINT or SIGTERM during a drain: a KeyboardInterrupt, whichever it
+    was and whatever disposition the process inherited — a background job of
+    a non-interactive shell starts with SIGINT ignored."""
+    _ignore_stop_signals()
+    raise KeyboardInterrupt(f"signal {signum}")
+
+
+def _install_stop_handlers() -> dict:
+    """The drain's own handlers for both signals, and the ones they replace.
+    Only the main thread can install a handler, so elsewhere this is none."""
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    before = {signum: signal.getsignal(signum) for signum in _STOP_SIGNALS}
+    for signum in _STOP_SIGNALS:
+        signal.signal(signum, _stop_drain)
+    return before
+
+
+def _restore_stop_handlers(before: dict) -> None:
+    for signum, handler in before.items():
+        if handler is not None:
+            signal.signal(signum, handler)
+
+
+def drain(lops, *, card: str, lane: str = "Intake", to: str = DRAIN_TO,
+          sleep=None) -> dict:
     """Execute exactly what the CEO agreed: the approved Planning list to
     Planning and the approved Cancel list to Canceled — minus every exclusion
     on either list and every card in a repo the CEO has switched off, plus
@@ -5174,19 +5383,33 @@ def drain(lops, *, card: str, lane: str = "Intake", to: str = DRAIN_TO) -> dict:
             f"the drain will not write the Planning list to {to!r}: it never "
             f"closes a card, and it writes {CANCEL_TO!r} only for an agreed row "
             f"of the approved Cancel table")
+    # SIGINT and SIGTERM raise KeyboardInterrupt for the whole drain
+    # (DRE-10530), and the handlers in place before it are put back once it
+    # returns or raises, after any refusal is written.
+    before = _install_stop_handlers()
     try:
-        return _drain(lops, card=card, lane=lane, to=to)
-    except DrainRefused as refusal:
-        # ONE writer for every refusal, at the ONE place they all pass through.
-        # A drain that refuses a batch and says so only in a workflow log is a
-        # stall with an alibi, and a refusal each raiser had to remember to
-        # post is a refusal one of them eventually will not.
-        lops.cmd_comment(card, drain_refused_record(refusal.batch, str(refusal)))
-        raise
+        try:
+            return _drain(lops, card=card, lane=lane, to=to, sleep=sleep)
+        except DrainRefused as refusal:
+            # ONE writer for every refusal, at the ONE place they all pass
+            # through. A drain that refuses a batch and says so only in a
+            # workflow log is a stall with an alibi, and a refusal each raiser
+            # had to remember to post is a refusal one of them eventually
+            # will not.
+            lops.cmd_comment(card, drain_refused_record(refusal.batch, str(refusal)))
+            raise
+    finally:
+        _restore_stop_handlers(before)
 
 
-def _drain(lops, *, card: str, lane: str = "Intake", to: str = DRAIN_TO) -> dict:
-    """`drain` proper — every exit is a return or a DrainRefused.
+def _drain(lops, *, card: str, lane: str = "Intake", to: str = DRAIN_TO,
+           sleep=None) -> dict:
+    """`drain` proper — every exit is a return or a DrainRefused, or a
+    KeyboardInterrupt from a signal outside the move loop (DRE-10530).
+
+    `sleep` is the wait between paced groups; None is the module's `_sleep`,
+    looked up now rather than when this was defined, so a test that patches
+    it reaches it.
 
     The defaults are `drain`'s own, restated rather than dropped: the lane a
     write reaches is read off the call site's enclosing signature
@@ -5264,7 +5487,8 @@ def _drain(lops, *, card: str, lane: str = "Intake", to: str = DRAIN_TO) -> dict
     # written: the card's description and its whole thread, for the newest
     # draft the pipeline wrote against that very body. None is a refused
     # row, never a write.
-    drafts = {row["identifier"]: accepted_draft(lops, row["identifier"])
+    drafts = {row["identifier"]: accepted_draft(lops, row["identifier"],
+                                                record["id"])
               for row in plan["moving"]
               if row["outcome"] == "rewritten" and row["identifier"] not in gone
               and row["identifier"] not in sandboxed}
@@ -5276,7 +5500,10 @@ def _drain(lops, *, card: str, lane: str = "Intake", to: str = DRAIN_TO) -> dict
 
     rewritten = []
     for row in plan["moving"]:
-        if row.get("outcome") != "rewritten":
+        if row.get("outcome") != "rewritten" or row.get("resumed"):
+            # A resumed rewrite (DRE-10530) already carries the draft an
+            # earlier drain of this proposal wrote, under its note: no second
+            # note and no second write.
             continue
         # The old body on record first, then the new body, and only then the
         # lane below. A crash leaves a card in Intake with its old body, or
@@ -5287,24 +5514,58 @@ def _drain(lops, *, card: str, lane: str = "Intake", to: str = DRAIN_TO) -> dict
         lops.set_description(row["identifier"], row["draft"])
         rewritten.append(row["identifier"])
 
+    # THE PACE (DRE-10530). Every row of `moving` — the batch, the additions
+    # and the accepted rewrites alike — dispatches its plan run when it lands
+    # in Planning, so every one is counted and paced: groups of `at_once`, a
+    # wait between groups and never before the first or after the last, the
+    # waiting capped at `max_wait_seconds` whatever the batch size. The
+    # rewrite loop above and the Cancel loop below dispatch nothing and are
+    # not paced.
+    sleep = _sleep if sleep is None else sleep
+    (at_once, gap_seconds, max_wait_seconds), fell_back = read_drain_pacing()
+    moving = plan["moving"]
+    _, gap = drain_pace(len(moving), at_once, gap_seconds, max_wait_seconds)
+    print(drain_pace_line(len(moving), to=to, at_once=at_once, gap=gap,
+                          gap_seconds=gap_seconds,
+                          max_wait_seconds=max_wait_seconds,
+                          fell_back=fell_back), flush=True)
+
     moved = []
-    for row in plan["moving"]:
-        # The note first, as a cancelled card's reason is: a crash before the
-        # lane write leaves a card in Intake naming the batch that tried to
-        # move it, never a card in Planning nobody can say why about.
-        lops.cmd_comment(row["identifier"],
-                         moved_note(record["id"], position=row["position"],
-                                    of=len(record["batch"]), batch_card=card,
-                                    frm=lane, to=to))
-        if cycle[1]:
-            # Only a cycle the record actually named. A proposal with an empty
-            # batch resolves none, and writing `cycleId: null` onto a card an
-            # addition reached in for would CLEAR the cycle it already had —
-            # a silent edit nobody approved.
-            lops.gql(SET_CYCLE, {"id": issues[row["identifier"]]["id"],
-                                 "input": {"cycleId": cycle[1]}})
-        lops.cmd_state(row["identifier"], to)
-        moved.append(row["identifier"])
+    # A card is in flight from the start of its note until its `cmd_state`
+    # returns: a stop inside that span may land after Linear moved it and
+    # before `moved` names it, so the refusal names it on its own.
+    in_flight = None
+    try:
+        for index, row in enumerate(moving):
+            if index and index % at_once == 0:
+                # After a group's last move, before the next card's note.
+                sleep(gap)
+            in_flight = row["identifier"]
+            # The note first, as a cancelled card's reason is: a crash before
+            # the lane write leaves a card in Intake naming the batch that
+            # tried to move it, never a card in Planning nobody can say why
+            # about.
+            lops.cmd_comment(row["identifier"],
+                             moved_note(record["id"], position=row["position"],
+                                        of=len(record["batch"]),
+                                        batch_card=card, frm=lane, to=to))
+            if cycle[1]:
+                # Only a cycle the record actually named. A proposal with an
+                # empty batch resolves none, and writing `cycleId: null` onto a
+                # card an addition reached in for would CLEAR the cycle it
+                # already had — a silent edit nobody approved.
+                lops.gql(SET_CYCLE, {"id": issues[row["identifier"]]["id"],
+                                     "input": {"cycleId": cycle[1]}})
+            lops.cmd_state(row["identifier"], to)
+            moved.append(row["identifier"])
+            in_flight = None
+    except KeyboardInterrupt:
+        # Both signals ignored until the refusal is written: the runner's
+        # second signal comes 7500 ms after its first.
+        _ignore_stop_signals()
+        raise DrainInterrupted(
+            stopped_partway_reason(moving, moved, in_flight, lane=lane, to=to),
+            batch=record["id"]) from None
 
     cancelled = []
     for row in plan["cancelling"]:
@@ -5330,6 +5591,24 @@ def _drain(lops, *, card: str, lane: str = "Intake", to: str = DRAIN_TO) -> dict
               "cycle": cycle[0], "proposal": record["id"]}
     lops.cmd_comment(card, drained_record(result))
     return result
+
+
+def stopped_partway_reason(moving: list[dict], moved: list[str],
+                           in_flight: str | None, *, lane: str,
+                           to: str = DRAIN_TO) -> str:
+    """The one-line reason of a drain stopped partway (DRE-10530): how many of
+    `moving` reached `to`, the card in flight when it stopped, if any — it may
+    have moved, so it is counted neither as moved nor as still in the lane —
+    and every other card still in `lane`, in `moving`'s order."""
+    done = set(moved)
+    still = [row["identifier"] for row in moving
+             if row["identifier"] not in done and row["identifier"] != in_flight]
+    reason = f"stopped partway: moved {len(moved)} of {len(moving)} to {to}; "
+    if in_flight:
+        reason += f"in flight when stopped, may have moved: {in_flight}; "
+    reason += (f"still in {lane}: {', '.join(still) or 'none'}; a drain of "
+               f"this batch again moves only the cards still in {lane}")
+    return reason
 
 
 def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
@@ -5374,6 +5653,10 @@ def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
     None is the first pass, before any draft is read: every accepted card is
     taken to have one, so its lane is read. An acceptance
     naming a card not on the table is ignored, as a stray exclusion is.
+    A draft `{"resumed": True, "draft_pid"}` is a card an earlier drain of
+    this proposal already rewrote and was stopped before it moved
+    (DRE-10530): it moves as `rewritten`, with that as its why, and the
+    drain writes it no second note and no second description.
     """
     excluded, added = decisions["excluded"], dict(decisions["added"])
     accepted = decisions.get("rewritten") or {}
@@ -5502,10 +5785,16 @@ def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
         # `groom-moved` note says what an addition's says.
         moving.append({**row, **draft, "position": None,
                        "outcome": "rewritten"})
+        if draft.get("resumed"):
+            # An earlier drain of this proposal wrote the draft and was
+            # stopped before the move (DRE-10530): moved with its body.
+            why = (f"draft written by an earlier drain of proposal "
+                   f"{record['id']} — moved with the body it carries")
+        else:
+            why = (f"proposal `{record['id']}` Rewrite first position "
+                   f"{row['position']} — draft `{draft.get('draft_pid')}`")
         rows.append({"identifier": identifier, "outcome": "rewritten",
-                     "why": f"proposal `{record['id']}` Rewrite first "
-                            f"position {row['position']} — draft "
-                            f"`{draft.get('draft_pid')}`"})
+                     "why": why})
 
     for row in to_cancel:
         identifier = row["identifier"]

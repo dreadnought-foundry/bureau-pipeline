@@ -241,7 +241,8 @@ class HoldingMessagesCarryOneRestartSentenceTest(unittest.TestCase):
         self.assertIsNotNone(m, f"comment body starting {marker!r} not found")
         return m.group(1)
 
-    HOLDS = ("🛑 Fix budget exhausted", "🛑 Conflict-resolution budget exhausted")
+    HOLDS = ("🛑 Fix budget exhausted", "🛑 Conflict-resolution budget exhausted",
+             "🛑 Conflict rounds refused")
 
     def test_pr_holds_carry_the_promise_and_the_skip_notice(self):
         for marker in self.HOLDS:

@@ -341,6 +341,249 @@ class CliContractTest(unittest.TestCase):
         self.assertTrue(rendered.strip(), "must still write an explanatory file")
 
 
+#: DRE-10840. The commit a conflict-budget hold was posted at (A), and the
+#: commit a person's hand merge of main moved the head to (B) — DRE-10678's
+#: PR #378 shape: the hold at 15f9ac44, main merged in by hand at 707c1c1d.
+HELD_AT = "15f9ac44" + "a" * 32
+PUSHED_TO = "707c1c1d" + "b" * 32
+
+#: The hold as resolve_fix_pr.sh words it: its opening words, and its
+#: commit on its own last line (DRE-7506). Written out here rather than read
+#: from fix_context, so the case is red on a module that has no such rule.
+CONFLICT_HOLD = (
+    "🛑 Conflict-resolution budget exhausted (5 rounds) — main keeps moving "
+    "under this branch; holding for a human decision.\n\n"
+    "To release this PR, comment here with a first line that starts with the "
+    "words Operator decision.\n\n"
+    f"Held at commit {HELD_AT}."
+)
+FIX_BUDGET_HOLD = (
+    "🛑 Fix budget exhausted — 2 review rounds in a row made no progress "
+    "(the stop budget is 2). Holding for a human decision.\n\n"
+    f"Held at commit {HELD_AT}."
+)
+
+
+class ConflictHoldAnsweredByPushTest(unittest.TestCase):
+    """DRE-10840. A conflict-budget hold is answered by a push when the head
+    has moved off the commit the hold was posted at and GitHub positively
+    reports the pull request is not conflicted. Twice on 2026-12-14
+    (DeltaSolv PRs #378 and #350) a person merged main in by hand, the
+    conflict was gone, and the fix agent still stopped on "the prior blocker
+    still awaits the operator's answer". Every case runs the CLI, as the
+    workflow step does."""
+
+    def run_cli(self, thread, head=None, merge_state=None):
+        with tempfile.TemporaryDirectory() as td:
+            cfile = os.path.join(td, "comments.json")
+            ofile = os.path.join(td, "fix-thread.md")
+            with open(cfile, "w") as fh:
+                json.dump(thread, fh)
+            argv = [
+                sys.executable,
+                os.path.join(SCRIPTS, "fix_context.py"),
+                "--comments-file", cfile,
+                "--worker-login", WORKER_LOGIN,
+                "--out", ofile,
+            ]
+            if head is not None:
+                argv += ["--head-sha", head]
+            if merge_state is not None:
+                argv += ["--merge-state", merge_state]
+            proc = subprocess.run(argv, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return proc.stdout, open(ofile).read()
+
+    def thread(self, hold=CONFLICT_HOLD, *after):
+        return [
+            comment(QA_LOGIN, "🔎 QA Critic — VERDICT: REQUEST_CHANGES"),
+            comment(WORKER_LOGIN, hold),
+            *after,
+        ]
+
+    def assert_unanswered(self, rendered):
+        self.assertIn(fix_context.STATUS_UNANSWERED, rendered)
+        self.assertNotIn("answered by a push", rendered)
+
+    def test_a_moved_head_that_github_reads_unstable_answers_the_hold(self):
+        stdout, rendered = self.run_cli(self.thread(), PUSHED_TO, "UNSTABLE")
+        self.assertNotIn(fix_context.STATUS_UNANSWERED, rendered)
+        self.assertNotIn(fix_context.STATUS_OVERRIDE, rendered)
+        status = [ln for ln in rendered.splitlines() if ln.startswith("STATUS:")]
+        self.assertEqual(len(status), 1, rendered)
+        self.assertEqual(
+            status[0],
+            fix_context.STATUS_ANSWERED_BY_PUSH.format(
+                held=HELD_AT, head=PUSHED_TO, state="UNSTABLE"),
+        )
+        self.assertIn(HELD_AT, status[0])
+        self.assertIn(PUSHED_TO, status[0])
+        self.assertIn("UNSTABLE", status[0])
+        # The run-log receipt: the two shas and the state word, never a body.
+        self.assertIn(
+            f"conflict hold at {HELD_AT[:8]} answered by push to "
+            f"{PUSHED_TO[:8]} (UNSTABLE)",
+            stdout,
+        )
+        self.assertNotIn("main keeps moving", stdout)
+
+    def test_every_state_github_reports_only_without_a_conflict_answers(self):
+        for state in ("CLEAN", "UNSTABLE", "BLOCKED", "BEHIND", "HAS_HOOKS"):
+            with self.subTest(state=state):
+                _, rendered = self.run_cli(self.thread(), PUSHED_TO, state)
+                self.assertIn(
+                    fix_context.STATUS_ANSWERED_BY_PUSH.format(
+                        held=HELD_AT, head=PUSHED_TO, state=state),
+                    rendered,
+                )
+                self.assertNotIn(fix_context.STATUS_UNANSWERED, rendered)
+
+    def test_a_branch_still_conflicted_keeps_the_hold(self):
+        stdout, rendered = self.run_cli(self.thread(), PUSHED_TO, "DIRTY")
+        self.assert_unanswered(rendered)
+        self.assertNotIn("answered by push", stdout)
+
+    def test_a_head_still_at_the_held_commit_keeps_the_hold(self):
+        _, rendered = self.run_cli(self.thread(), HELD_AT, "UNSTABLE")
+        self.assert_unanswered(rendered)
+
+    def test_a_state_github_has_not_worked_out_keeps_the_hold(self):
+        for state in ("UNKNOWN", "DRAFT", "", "clean", "SOMETHING_NEW"):
+            with self.subTest(state=state):
+                _, rendered = self.run_cli(self.thread(), PUSHED_TO, state)
+                self.assert_unanswered(rendered)
+
+    def test_no_merge_state_flag_keeps_the_hold(self):
+        _, rendered = self.run_cli(self.thread(), PUSHED_TO)
+        self.assert_unanswered(rendered)
+
+    def test_no_head_flag_keeps_the_hold(self):
+        _, rendered = self.run_cli(self.thread(), merge_state="UNSTABLE")
+        self.assert_unanswered(rendered)
+
+    def test_another_kind_of_hold_is_not_released(self):
+        for hold in (
+            FIX_BUDGET_HOLD,
+            CONFLICT_HOLD.replace(
+                "Conflict-resolution budget exhausted", "Conflict rounds refused"),
+            f"🛑 Fix attempt 2 blocked: the card and the critic disagree.\n\n"
+            f"Held at commit {HELD_AT}.",
+        ):
+            with self.subTest(hold=hold.splitlines()[0]):
+                _, rendered = self.run_cli(
+                    self.thread(hold), PUSHED_TO, "UNSTABLE")
+                self.assert_unanswered(rendered)
+
+    def test_the_loops_own_repeats_of_the_hold_do_not_disarm_it(self):
+        # A fix run that read UNKNOWN right after the push repeated the hold
+        # (step 1b) — report_fix_result.sh posts that as its own 🛑. The next
+        # run, reading CLEAN, must still see the hold the push answered.
+        repeats = (
+            comment(
+                WORKER_LOGIN,
+                "🛑 Fix attempt 3 blocked: the prior blocker still awaits the "
+                "operator's answer.\n\nWhy it stopped: a person is needed."),
+            comment(
+                WORKER_LOGIN,
+                "🛑 Fix attempt 4 blocked: The prior blocker still awaits "
+                "the operator\u2019s answer (near miss: re-post it)."),
+        )
+        stdout, rendered = self.run_cli(
+            self.thread(CONFLICT_HOLD, *repeats), PUSHED_TO, "CLEAN")
+        self.assertIn(
+            fix_context.STATUS_ANSWERED_BY_PUSH.format(
+                held=HELD_AT, head=PUSHED_TO, state="CLEAN"),
+            rendered,
+        )
+        self.assertNotIn(fix_context.STATUS_UNANSWERED, rendered)
+        self.assertIn(
+            f"conflict hold at {HELD_AT[:8]} answered by push to "
+            f"{PUSHED_TO[:8]} (CLEAN)",
+            stdout,
+        )
+
+    def test_a_repeat_still_keeps_the_hold_while_github_reads_unknown(self):
+        repeat = comment(
+            WORKER_LOGIN,
+            "🛑 Fix attempt 3 blocked: the prior blocker still awaits the "
+            "operator's answer.")
+        _, rendered = self.run_cli(
+            self.thread(CONFLICT_HOLD, repeat), PUSHED_TO, "UNKNOWN")
+        self.assert_unanswered(rendered)
+
+    def test_a_blocker_of_another_kind_after_the_hold_keeps_it(self):
+        for later in (
+            "🛑 Fix attempt 4 blocked: the card and the critic disagree.",
+            FIX_BUDGET_HOLD,
+            CONFLICT_HOLD.replace(
+                "Conflict-resolution budget exhausted", "Conflict rounds refused"),
+        ):
+            with self.subTest(later=later.splitlines()[0]):
+                _, rendered = self.run_cli(
+                    self.thread(CONFLICT_HOLD, comment(WORKER_LOGIN, later)),
+                    PUSHED_TO, "CLEAN")
+                self.assert_unanswered(rendered)
+
+    def test_a_repeat_after_another_kind_of_hold_does_not_release_it(self):
+        repeat = comment(
+            WORKER_LOGIN,
+            "🛑 Fix attempt 3 blocked: the prior blocker still awaits the "
+            "operator's answer.")
+        _, rendered = self.run_cli(
+            self.thread(FIX_BUDGET_HOLD, repeat), PUSHED_TO, "CLEAN")
+        self.assert_unanswered(rendered)
+
+    def test_a_repeat_after_a_new_hold_at_the_head_keeps_it(self):
+        # The budget ran out again on the pushed head: the newer hold names
+        # the head itself, so nothing has answered it yet.
+        new_hold = CONFLICT_HOLD.replace(HELD_AT, PUSHED_TO)
+        repeat = comment(
+            WORKER_LOGIN,
+            "🛑 Fix attempt 5 blocked: the prior blocker still awaits the "
+            "operator's answer.")
+        _, rendered = self.run_cli(
+            self.thread(CONFLICT_HOLD, comment(WORKER_LOGIN, new_hold), repeat),
+            PUSHED_TO, "CLEAN")
+        self.assert_unanswered(rendered)
+
+    def test_a_hold_without_its_commit_line_is_never_released(self):
+        before = CONFLICT_HOLD.rsplit("\n\n", 1)[0]
+        _, rendered = self.run_cli(self.thread(before), PUSHED_TO, "UNSTABLE")
+        self.assert_unanswered(rendered)
+
+    def test_a_hold_another_bot_posted_is_not_the_loops_own(self):
+        _, rendered = self.run_cli(
+            [comment("some-human", CONFLICT_HOLD)], PUSHED_TO, "UNSTABLE")
+        self.assertNotIn("answered by a push", rendered)
+
+    def test_an_operator_decision_still_wins(self):
+        decision = comment("sid-ceo", "**Operator decision** — merge main in.")
+        stdout, rendered = self.run_cli(
+            self.thread(CONFLICT_HOLD, decision), PUSHED_TO, "UNSTABLE")
+        self.assertIn(fix_context.STATUS_OVERRIDE, rendered)
+        self.assertNotIn(fix_context.STATUS_UNANSWERED, rendered)
+        self.assertNotIn("answered by a push", rendered)
+        # main() calls the rule outside _status for the run-log receipt, so
+        # the rule's own decision guard is what keeps the log and the file
+        # telling the same story.
+        self.assertIn("operator decision present", stdout)
+        self.assertNotIn("answered by push", stdout)
+
+    def test_the_rule_itself_yields_to_an_operator_decision(self):
+        decision = comment("sid-ceo", "**Operator decision** — merge main in.")
+        thread = self.thread(CONFLICT_HOLD, decision)
+        self.assertIsNotNone(fix_context.operator_decision(thread, WORKER_LOGIN))
+        self.assertIsNone(fix_context.conflict_hold_answered_by_push(
+            thread, WORKER_LOGIN, PUSHED_TO, "UNSTABLE"))
+        # Without the decision the same thread is answered by the push.
+        self.assertEqual(
+            fix_context.conflict_hold_answered_by_push(
+                self.thread(CONFLICT_HOLD), WORKER_LOGIN, PUSHED_TO,
+                "UNSTABLE"),
+            HELD_AT,
+        )
+
+
 class WorkflowWiringTest(unittest.TestCase):
     """agent-fix.yml must fetch the thread, and (e) the verdict fetch stays
     byte-for-byte as DRE-1988 shipped it."""
@@ -383,6 +626,46 @@ class WorkflowWiringTest(unittest.TestCase):
         # app-slug, not a hardcoded login the App rename would orphan.
         step = self.step("Fetch fix-loop thread (blockers + operator decisions)")
         self.assertIn("${{ steps.app.outputs.app-slug }}[bot]", step)
+
+    def test_thread_fetch_passes_the_head_and_merge_state(self):
+        # DRE-10840: the head and merge state the Resolve step read, so a
+        # conflict hold a push answered is read as answered.
+        step = self.step("Fetch fix-loop thread (blockers + operator decisions)")
+        self.assertIn('--head-sha "$HEAD_SHA"', step)
+        self.assertIn('--merge-state "$MERGE_STATE"', step)
+        self.assertIn("HEAD_SHA: ${{ steps.pr.outputs.head_sha }}", step)
+        self.assertIn("MERGE_STATE: ${{ steps.pr.outputs.merge_state }}", step)
+
+    def test_step_1b_names_the_answered_by_a_push_status(self):
+        # DRE-10840: no test can run the agent, so the one sentence that
+        # releases the hold is pinned to the status the summary renders.
+        body = src()
+        start = body.find("1b. Read .bureau-pipeline/fix-thread.md")
+        self.assertNotEqual(start, -1)
+        end = body.find("\n            2.", start)
+        step_1b = re.sub(r"\s+", " ", body[start:end])
+        self.assertIn(fix_context.ANSWERED_BY_PUSH_PHRASE, step_1b)
+        self.assertIn(
+            fix_context.ANSWERED_BY_PUSH_PHRASE,
+            fix_context.STATUS_ANSWERED_BY_PUSH,
+        )
+        self.assertRegex(step_1b, r"(?i)no blocker file")
+        self.assertRegex(step_1b, r"(?i)step 2")
+
+    def test_step_1b_repeat_line_is_the_one_the_rule_reads_past(self):
+        # DRE-10840: the line step 1b tells the agent to write when a hold
+        # stands is the repeat the conflict rule reads past, so a run that
+        # read UNKNOWN cannot disarm the release for every later run.
+        body = src()
+        start = body.find("1b. Read .bureau-pipeline/fix-thread.md")
+        end = body.find("\n            2.", start)
+        step_1b = re.sub(r"\s+", " ", body[start:end])
+        self.assertIn(fix_context.HOLD_REPEAT_PHRASE, step_1b)
+        self.assertTrue(fix_context.is_hold_repeat(
+            comment(WORKER_LOGIN,
+                    "🛑 Fix attempt 2 blocked: the prior blocker "
+                    + fix_context.HOLD_REPEAT_PHRASE + "."),
+            WORKER_LOGIN))
 
     def test_prompt_reads_the_thread_file(self):
         self.assertIn(".bureau-pipeline/fix-thread.md", src())

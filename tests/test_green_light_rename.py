@@ -168,7 +168,7 @@ class BrokenCardsParkInTriageTest(unittest.TestCase):
         # The one judgement park the fix loop makes, the critic's design
         # question (DRE-8735), is pinned to Green Light in
         # `test_escalations_park_in_green_light.py`; everything else parks here.
-        step = step_body("agent-fix.yml", "Report")
+        step = step_body("agent-fix.yml", r"Report\n")
         # Read through to the script, indented to the step.
         question = re.search(r"\n( *)park_for_question\(\) \{\n.*?\n\1\}\n", step, re.S)
         self.assertIsNotNone(question, "park_for_question() is gone from the Report step")

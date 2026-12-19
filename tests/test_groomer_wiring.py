@@ -83,6 +83,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 import groom_judgement  # noqa: E402
 import groom_lookups  # noqa: E402
 import groomer  # noqa: E402
+import runner_service  # noqa: E402
 
 PIPELINE = "dreadnought-foundry/bureau-pipeline"
 
@@ -109,10 +110,13 @@ RECEIPT_STEP = "Judgement receipt — the model that answered"
 #: DRE-4972: the step of the `post` job that posts the verified record.
 POST_STEP = "Post the verified proposal"
 
-#: The drain branch of the Groom step, verbatim as it stood before DRE-4972
-#: split the propose branch into compute, verify and post. The split touches
-#: `propose` only; a drain that changed with it would be a change nobody
-#: reviewed as one.
+#: The drain branch of the Groom step, verbatim as DRE-10530 set it. DRE-4972
+#: split the propose branch into compute, verify and post and left this
+#: branch alone; DRE-10530 runs the drain in the background behind a named
+#: pipe, forwards the runner's INT and TERM to it as SIGTERM, and waits for
+#: it under errexit, so a canceled drain writes its `stopped partway`
+#: refusal. The propose branch is untouched by that card. A drain that
+#: changed again would be a change nobody reviewed as one.
 DRAIN_BRANCH = (
     'if [ "$MODE" = "drain" ]; then\n'
     '  if [ -z "$CARD" ]; then\n'
@@ -123,16 +127,48 @@ DRAIN_BRANCH = (
     '  # the approved proposal comment on the card, so there is nothing\n'
     '  # for --capacity/--batch-cycles/--priority to shape. `--lane` is\n'
     '  # only the fallback for a record whose own lane line is unreadable.\n'
+    '  #\n'
+    '  # A STOPPED DRAIN SAYS SO (DRE-10530). A cancel signals this shell,\n'
+    '  # never the drain under it, so the drain runs in the background and\n'
+    '  # the trap forwards INT and TERM to it as SIGTERM: a background job\n'
+    '  # starts with SIGINT ignored. The drain writes to a named pipe that\n'
+    '  # `tee` reads, so `$!` is the pid of the drain itself. Every wait is\n'
+    '  # guarded against errexit and repeated while a trap cut it short, so\n'
+    '  # the drain writes its refusal and the step summary still runs; the\n'
+    '  # last line of the step exits with the status of the drain.\n'
+    '  rm -f drain.out\n'
+    '  mkfifo drain.out\n'
+    '  tee proposal.txt < drain.out &\n'
+    '  TEE=$!\n'
     '  python3 .bureau-pipeline/scripts/groomer.py drain \\\n'
-    '    --card "$CARD" --lane "$LANE" | tee proposal.txt\n'
+    '    --card "$CARD" --lane "$LANE" > drain.out &\n'
+    '  DRAIN=$!\n'
+    '  TRAPPED=0\n'
+    '  trap \'TRAPPED=1; kill -TERM "$DRAIN" 2>/dev/null || true\' INT TERM\n'
+    '  while :; do\n'
+    '    TRAPPED=0\n'
+    '    DRAIN_RC=0\n'
+    '    wait "$DRAIN" || DRAIN_RC=$?\n'
+    '    [ "$TRAPPED" = 1 ] || break\n'
+    '  done\n'
+    '  trap - INT TERM\n'
+    '  wait "$TEE" || true\n'
+    '  rm -f drain.out\n'
 )
+
+#: The Groom step's last line since DRE-10530: the step ends with the drain's
+#: own status, after the step summary is written. A propose never sets
+#: `DRAIN_RC`, so it ends exactly as before.
+LAST_LINE = 'exit "${DRAIN_RC:-0}"'
 
 #: The Judgement receipt's condition, unchanged by its move into `post`.
 RECEIPT_IF = ("inputs.mode != 'drain' && inputs.card != '' "
               "&& inputs.dry_run != 'true'")
 
-#: The `runs-on` every reusable job here carries (tests/test_runs_on_switchable.py).
-RUNS_ON = "fromJSON(vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]')"
+#: The `runs-on` every job here carries: the LIGHT line, inside its `${{ }}`
+#: (DRE-10979, tests/test_runner_order.py) — the groomer reads and writes cards
+#: and text, and runs no suite, app or build.
+RUNS_ON = runner_service.LIGHT[len("${{"):-len("}}")].strip()
 
 #: The two UTC cron lines of the morning proposal (DRE-4677, moved to 06:00 by
 #: DRE-4969). Every day both fire and exactly one of them is 06:00 on the
@@ -1123,8 +1159,16 @@ class ComputeVerifyPostTest(unittest.TestCase):
                           _expression(self.jobs[name].get("if")),
                           f"the {name} job runs on a drain")
 
-    def test_the_drain_branch_of_the_groom_step_is_unchanged(self):
+    def test_the_drain_branch_of_the_groom_step_is_the_one_dre_10530_set(self):
+        # The whole branch, word for word: DRE-10530's signal forwarding and
+        # nothing else. The propose branch is untouched by that card.
         self.assertIn(DRAIN_BRANCH, self.run)
+
+    def test_the_groom_step_ends_with_the_drains_own_status(self):
+        lines = self.run.rstrip("\n").splitlines()
+        self.assertEqual(lines[-1], LAST_LINE)
+        summary = self.run.index('>> "$GITHUB_STEP_SUMMARY"')
+        self.assertGreater(self.run.rindex(LAST_LINE), summary)
 
     def test_the_judgement_receipt_lives_in_post_with_its_condition(self):
         names = {name: [s.get("name") for s in job.get("steps") or []]

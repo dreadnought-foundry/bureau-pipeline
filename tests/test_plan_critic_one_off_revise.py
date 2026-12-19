@@ -219,7 +219,7 @@ class TheDecisionRoutesEachCaseToWhoCanAct(unittest.TestCase):
 
     def test_every_action_is_declared(self):
         self.assertEqual({pc.PROCEED, pc.REVISE, pc.ESCALATE, pc.PARK,
-                          pc.RERUN},
+                          pc.RERUN, pc.RETRY_LATER},
                          set(pc.ONE_OFF_ACTIONS))
 
     def test_a_question_marker_never_spends_the_bound(self):

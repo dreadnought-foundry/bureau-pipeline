@@ -63,7 +63,12 @@ RATE = ("api-tests\tRun tests\t2026-09-30T18:04:12Z linear: POST https://api.lin
 
 
 def fixture() -> dict:
-    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+    doc = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    # DRE-10697: #105 is the superseded one, and superseded now means its own
+    # head is already on its base branch — 0 commits ahead.
+    p = next(p for p in doc["prs"][PORTICO] if p["number"] == 105)
+    doc["gh"][_ahead(PORTICO, p["baseRefName"], p["headRefOid"])] = "0\n"
+    return doc
 
 
 class FakeGh:
@@ -406,6 +411,37 @@ class TestAMootPullRequest:
         [action] = actions(items, f"{PORTICO}#120")
         assert action.cause == "superseded by merged #130"
 
+    def test_a_split_cards_unmerged_pull_request_is_not_superseded(self):
+        """DRE-10697. One card, several pull requests on purpose (DeltaSolv's
+        DRE-10560): a sibling merging closed every open one, eight at once on
+        2026-12-14, each carrying commits that were on no branch but its own.
+        A head that is ahead of its base is not superseded by anything."""
+        doc = fixture()
+        p = pull(doc, PORTICO, 105)
+        doc["gh"][_ahead(PORTICO, p["baseRefName"], p["headRefOid"])] = "3\n"
+        items, *_ = run(doc)
+        assert actions(items, f"{PORTICO}#105") == []
+        assert left(items, f"{PORTICO}#105") == []
+
+    def test_the_head_is_compared_with_its_own_base_branch(self):
+        doc = fixture()
+        p = pull(doc, PORTICO, 105)
+        _, _, _, gh, _ = run(doc)
+        assert ["gh", "api",
+                f"repos/{PORTICO}/compare/{p['baseRefName']}...{p['headRefOid']}",
+                "--jq", ".ahead_by"] in gh.calls
+
+    def test_a_canceled_card_still_closes_a_pull_request_that_is_ahead(self):
+        """The check narrows `superseded` only: the card's own lane still rules."""
+        doc = fixture()
+        p = pull(doc, PORTICO, 105)
+        doc["gh"][_ahead(PORTICO, p["baseRefName"], p["headRefOid"])] = "3\n"
+        doc["lanes"] = {lane_: [c for c in cards if c.get("identifier") != "DRE-4105"]
+                        for lane_, cards in doc["lanes"].items()}
+        items, *_ = run(doc, states={**OFF_BOARD, "DRE-4105": "Canceled"})
+        [action] = actions(items, f"{PORTICO}#105")
+        assert action.cause == "card DRE-4105 is Canceled"
+
     def test_a_closed_pull_request_is_not_also_rerun(self):
         doc = fixture()
         p = pull(doc, PORTICO, 105)
@@ -448,6 +484,19 @@ class TestAnUnreadablePullRequest:
         [row] = left(items, target)
         assert row.why == "could not read the pull requests of DRE-4105"
         assert "HTTP 502" in row.recommendation
+        self._others_still_act(items, but=target)
+
+    @pytest.mark.parametrize("answer", [HTTP_502, "", "null\n", "{}\n"])
+    def test_a_compare_that_cannot_be_read_closes_nothing(self, answer):
+        """DRE-10697. Not knowing whether the head is on its base is not "it is"."""
+        doc = fixture()
+        p = pull(doc, PORTICO, 105)
+        doc["gh"][_ahead(PORTICO, p["baseRefName"], p["headRefOid"])] = answer
+        items, *_ = run(doc)
+        target = f"{PORTICO}#105"
+        assert actions(items, target) == []
+        [row] = left(items, target)
+        assert row.why == "could not read whether #105's commits are on main"
         self._others_still_act(items, but=target)
 
     def test_a_pr_list_that_is_not_json_is_card_prs_lookup_error_and_leaves_it(self):
@@ -641,6 +690,11 @@ def _cards(repo, ident):
             f"--json number,url,headRefName,state --search head:agent/{ident}")
 
 
+def _ahead(repo, base, sha):
+    """The compare read that says how many commits a head is ahead of its base."""
+    return f"gh api repos/{repo}/compare/{base}...{sha} --jq .ahead_by"
+
+
 def _rework(*, merged):
     """The fixture plus open #120, a rework of DRE-4108 on a `ui/` branch, whose
     card search finds only merged #<merged> on the card's `agent/` branch."""
@@ -651,4 +705,5 @@ def _rework(*, merged):
     doc["gh"][_cards(PORTICO, "DRE-4108")] = json.dumps([{
         "number": merged, "url": f"https://github.com/{PORTICO}/pull/{merged}",
         "headRefName": "agent/DRE-4108-first", "state": "MERGED"}])
+    doc["gh"][_ahead(PORTICO, "main", "e" * 40)] = "0\n"
     return doc

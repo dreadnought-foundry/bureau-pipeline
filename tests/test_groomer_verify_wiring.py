@@ -44,9 +44,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import groom_routing  # noqa: E402
 import groom_verify_agent  # noqa: E402
+import runner_service  # noqa: E402
 
 PIPELINE = "dreadnought-foundry/bureau-pipeline"
-RUNS_ON = "fromJSON(vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]')"
+#: The LIGHT line, inside its `${{ }}` (DRE-10979, tests/test_runner_order.py).
+RUNS_ON = runner_service.LIGHT[len("${{"):-len("}}")].strip()
 
 #: The door's four settings, and the expression each must carry — the one
 #: every other door-reading workflow here carries (reconcile.yml, verify.yml).
@@ -73,8 +75,10 @@ GROOMER_DOOR = tuple(DOOR)
 #: re-taken again for DRE-9561, whose only change to the job is the same
 #: mint's pin moving from create-github-app-token v3.3.0 to v3.4.0, and
 #: re-taken again for DRE-9689, whose only change to the job is its proposal
-#: download's name gaining the per-call `-sandbox` suffix the upload carries.
-LOOKUP_SHA256 = "9deb6f4153fe4175a509263353735d22e087500f57c7eb7430523cebe8fa8f21"
+#: download's name gaining the per-call `-sandbox` suffix the upload carries,
+#: and re-taken again for DRE-10979, whose only change to the job is its
+#: `runs-on:` line becoming the LIGHT expression.
+LOOKUP_SHA256 = "e8ceed3fbc2eb687feddc42b5c08c656310b75c7c7883b03cc2c956f39276ecf"
 
 GROOM_STEP = "Groom"
 CHECK_REF_STEP = "Refuse a pipeline_ref the stub did not call"

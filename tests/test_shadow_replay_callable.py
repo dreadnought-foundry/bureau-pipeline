@@ -168,18 +168,22 @@ class NestedReviewersTest(unittest.TestCase):
 
 
 class RunnerLaneTest(unittest.TestCase):
-    """A reusable now, so `pick` and `compare` read the caller's long chain
-    (tests/test_runs_on_switchable.py): the short lane is exactly the five
-    files tests/test_short_runs_on_lane.py names, and this is not one."""
+    """`pick` and `compare` are scripts, so they read the LIGHT line
+    (DRE-10979, tests/test_runner_order.py), and no runner variable."""
 
-    def test_pick_and_compare_read_the_long_chain(self):
-        long_chain = "${{ fromJSON(vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]') }}"
+    def test_pick_and_compare_read_the_light_line(self):
+        import sys  # noqa: PLC0415
+
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+        import runner_service  # noqa: PLC0415
+
         jobs = _doc()["jobs"]
         for job in ("pick", "compare"):
             with self.subTest(job=job):
-                self.assertEqual(long_chain, jobs[job]["runs-on"])
-        self.assertFalse("BUREAU_SHORT_RUNS_ON" in WORKFLOW.read_text(encoding="utf-8"),
-                         "shadow-replay.yml names the short-lane variable")
+                self.assertEqual(runner_service.LIGHT, jobs[job]["runs-on"])
+        text = WORKFLOW.read_text(encoding="utf-8")
+        for name in ("BUREAU_RUNS_ON", "BUREAU_SHORT_RUNS_ON", "BUREAU_CI_RUNS_ON"):
+            self.assertNotIn(name, text, f"shadow-replay.yml names {name}")
 
 
 class TodaysCommandsTest(unittest.TestCase):

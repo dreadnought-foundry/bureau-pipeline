@@ -82,7 +82,39 @@ _PROGRESS = "progress"
 # DRE-4717 named the second one: a roll-up's split is recorded once, when the
 # parent's children are sent to be planned, and nothing times what follows — a
 # planner run per child and then the CEO's green light on each.
-_TERMINAL_PROGRESS = frozenset({"release-live", "roll-up-activated"})
+#
+# DRE-10717 named the third: the comment that names the follow-up card a merged
+# pull request's review findings were filed as. The card waits in Intake for
+# the groomer and the CEO, and nothing on the pull request speaks after it.
+#
+# DRE-10719 named the fourth and fifth: the note a prelaunch merge that did
+# not wait for review leaves, and the announcement of a merged stage change.
+# Each is the last thing the gate says on a merged head — the review that
+# follows a prelaunch merge is timed by its own act, `review-run`.
+#
+# DRE-10718 named the sixth: the comment red-main repair leaves on a merged pull
+# request it named as a merge that broke main. The repair card carries the
+# work, and nothing on the named pull request speaks after it.
+_TERMINAL_PROGRESS = frozenset({"release-live", "roll-up-activated", "review-follow-up",
+                                "prelaunch-merge", "stage-change",
+                                "red-main-breaker"})
+
+# A dispatched act whose run reports back through acts of its own, so nothing
+# is owed after THIS receipt and the console must read it as parked, never
+# overdue (DRE-10151). `infra-deploy-start` dispatches `infra-deploy.yml`, and
+# that run speaks for itself — `infra-deploy-ask` when it stops, and
+# `infra-deploy-failure` when it fails — while the train re-reads the run by
+# its title on its next lap. Its own job timeout would also be the wrong
+# bound: the run can queue in the surface's release lane behind a train lap
+# for longer than it runs. The card declared it null with the console's act
+# (DRE-10169); a number here would render as overdue in a console that never
+# declared one. Named, not inferred, like the list above.
+#
+# DRE-10155 named the second one: `infra-deploy-dispatch` is the reconcile
+# sweep starting the same `infra-deploy.yml` on the CEO's typed `deploy`, and
+# that run speaks for itself on the question card the same way — it closes the
+# card when it releases, or posts its own failure comment.
+_DISPATCHED_REPORTS_ITSELF = frozenset({"infra-deploy-start", "infra-deploy-dispatch"})
 
 
 def _doc() -> dict:
@@ -153,8 +185,29 @@ class TestEveryActDeclaresItsCadence:
         seventy-one since DRE-9541 added the receipt of a takeover card filed
         for a rejected Dependabot pull request; and seventy-two since DRE-9783
         added the receipt of a machine step applied after merge from a rows
-        file."""
-        assert len(pipeline_act.acts()) == 72
+        file; and seventy-four since DRE-10165 added the two comments the
+        delete question card gets, the move to a newer commit and the
+        supersession; eighty-three since DRE-10079 declared the nine
+        receipts of the three delegated acts (epic DRE-9959) — the reversible
+        check, the self-answer, the mandate Intake exit, the groomer's
+        cancellation, its restore and its weekly tally, and the three acts'
+        window replays — before any of their writers exists; and eighty-five
+        since DRE-10150 added the two comments the infrastructure deploy
+        posts on a deferral card, the asked notice and the failure; and
+        eighty-six since DRE-10151 added the comment the train posts on a
+        deferral card when it starts the infrastructure deploy itself; and
+        eighty-eight since DRE-10155 added the two comments the reconcile
+        sweep's infra approval step posts on a delete question card, the
+        started deploy and the hold; and ninety since DRE-10442 added the
+        success reading's two comments on DRE-9946, the day comment and the
+        verdict; ninety-one since DRE-10708 added the note of a review that
+        could not run, re-sent once its cause cleared; and ninety-two since
+        DRE-10717 added the comment that names the follow-up card a merged
+        pull request's review findings are filed as; and ninety-four since
+        DRE-10719 added the note of a prelaunch merge that did not wait for
+        review and the announcement of a merged stage change; and ninety-five
+        since DRE-10718 added the comment on a merge that broke main."""
+        assert len(pipeline_act.acts()) == 95
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():
@@ -208,6 +261,11 @@ class TestEveryActDeclaresItsCadence:
                     f"{name} is the last stage of its journey — nothing speaks "
                     "after it, so the console must read it as complete, not "
                     "overdue"
+                )
+            elif name in _DISPATCHED_REPORTS_ITSELF:
+                assert entry["state"] == _DISPATCHED and entry["cadence_s"] is None, (
+                    f"{name} is listed as a dispatched act whose run reports "
+                    "back on acts of its own, so it is dispatched and null"
                 )
             elif entry["state"] == _DISPATCHED or entry["kind"] == _PROGRESS:
                 assert isinstance(entry["cadence_s"], int), (

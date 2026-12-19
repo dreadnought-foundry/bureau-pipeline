@@ -456,6 +456,10 @@ elif args[:2] == ["pr", "comment"]:
     elif "--body-file" in args:
         body = open(args[args.index("--body-file") + 1]).read()
     open(log, "a").write(json.dumps(body) + "\\n")
+elif args[0] == "api" and any("/pulls?state=open" in a for a in args):
+    # The open pull request listing a conflict round reads first (DRE-10760):
+    # nothing else is open, so the round runs as it did before the check.
+    pass
 elif args[0] == "api":
     payload = [comments] if "--slurp" in args else comments
     if "--jq" in args:
@@ -686,7 +690,8 @@ class DocumentedRecoveryTest(unittest.TestCase):
     def test_the_hold_comments_say_a_hand_dispatch_is_not_a_way_out(self):
         src = wf_src()
         for marker in ("🛑 Fix budget exhausted",
-                       "🛑 Conflict-resolution budget exhausted"):
+                       "🛑 Conflict-resolution budget exhausted",
+                       "🛑 Conflict rounds refused"):
             with self.subTest(marker=marker):
                 m = re.search(re.escape(marker) + r'(.*?)"', src, re.S)
                 self.assertIsNotNone(m, f"hold body {marker!r} not found")

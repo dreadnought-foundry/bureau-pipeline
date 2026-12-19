@@ -11,7 +11,11 @@ acts on them: it posts no comment and moves no card.
     ways: it carries a person mark (`routing_verdict.person_marks()`), which
     is `epic_cap.follow_on(card)` and not a proof; or it sits in a person
     lane (`person_lanes()`, the lane a WORKBENCH or OPERATOR verdict sends a
-    card to: `Hand-work`).
+    card to: `Hand-work`). Two kinds are never one, whatever their marks or
+    lane (DRE-10417): a card in `Intake`, which has not been through Planning
+    and so is no step anyone can take yet, and a standing notice card — one
+    `config/hand-work-age.json`'s `standing` list names, which only receives
+    posts and never closes, so would hold a slot forever.
   * **an unproven epic** is a parent with an open PROOF child and no open
     child an agent builds: `epic_cap.buildable` and not in a person lane. The
     parent itself is not read: since DRE-7948 an epic closes once its last
@@ -27,6 +31,12 @@ WORKBENCH card carries no mark at all (`marks: []` in
 by its marks alone, every WORKBENCH card would drop out of the person-steps
 and would prove the parent it sits under, both in the direction that reads as
 room when there is none.
+
+The standing list is that file's, the same reviewed list the Hand-work age
+alarm skips (`reconcile._standing_cards`), read on every call by its `card`
+identifiers (`standing_cards()`); no identifier is named here. A list that
+cannot be read is said once on stderr and excludes nothing, so an unread list
+never reads as room.
 
 `count(records, at=T)` asks what the count was at a past time T. Every record
 is first copied as of T, and only the copies reach the rules, because the
@@ -89,6 +99,13 @@ import routing_verdict  # noqa: E402 — the lane a person's work lands in
 ROOT = os.path.dirname(_HERE)
 #: Resolved off this script's own directory, as `epic_cap.CAP_PATH` is.
 CAP_PATH = os.path.join(ROOT, "config", "admission.json")
+#: The standing notice cards: `config/hand-work-age.json`'s `standing` list,
+#: the one `reconcile.HAND_WORK_AGE_CONFIG` names (DRE-10417).
+STANDING_PATH = os.path.join(ROOT, "config", "hand-work-age.json")
+
+#: Where new work is filed. A card here has not been planned, so it is no
+#: person-step whatever its marks (DRE-10417).
+INTAKE_LANE = "Intake"
 
 #: The line's tag. DRE-9951 declares it in `config/proof-reach.json` against
 #: this constant.
@@ -239,15 +256,38 @@ def person_lanes() -> tuple:
         if routing_verdict.is_person_verdict(name)))
 
 
+def standing_cards() -> frozenset[str]:
+    """The declared standing cards, read from `STANDING_PATH` on every call,
+    as `reconcile._standing_cards` reads them. A list that cannot be read is
+    said once on stderr and excludes nothing: the count is what it was before
+    the exclusion, never lower."""
+    try:
+        with open(STANDING_PATH, encoding="utf-8") as fh:
+            rule = json.load(fh)
+        return frozenset(str(s["card"]).strip().upper() for s in rule["standing"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        print(f"admission: the standing list ({STANDING_PATH}) could not be read "
+              f"({e!r}) — no card is excluded as standing from this count",
+              file=sys.stderr)
+        return frozenset()
+
+
+def _ident(record: dict) -> str:
+    return str(record.get("identifier") or "").strip().upper()
+
+
 def _agent_builds(record: dict, lanes: tuple) -> bool:
     """Open, not an epic, not a proof, unmarked, and not in a person lane."""
     return epic_cap.buildable(record) and _lane(record) not in lanes
 
 
-def _person_step(record: dict, lanes: tuple) -> bool:
+def _person_step(record: dict, lanes: tuple, standing: frozenset = frozenset()) -> bool:
     """Marked for a person (`epic_cap.follow_on` and not a proof), or open,
     not an epic, not a proof and in a person lane. `buildable` already holds
-    every one of those but the lane."""
+    every one of those but the lane. Never a card in `Intake` or one of the
+    `standing` cards, whatever its marks or lane (DRE-10417)."""
+    if _lane(record) == INTAKE_LANE or _ident(record) in standing:
+        return False
     if epic_cap.follow_on(record) and not _is_proof(record):
         return True
     return epic_cap.buildable(record) and _lane(record) in lanes
@@ -262,7 +302,8 @@ def count(records, *, at=None) -> Count:
         moment = _when(at)
         cards = [c for c in (_as_of(r, moment) for r in cards) if c is not None]
     lanes = person_lanes()
-    person_steps = sum(1 for c in cards if _person_step(c, lanes))
+    standing = standing_cards()
+    person_steps = sum(1 for c in cards if _person_step(c, lanes, standing))
     proven, waiting = set(), set()
     for c in cards:
         parent = _parent(c)

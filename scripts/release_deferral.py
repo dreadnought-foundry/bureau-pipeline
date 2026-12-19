@@ -60,6 +60,17 @@ backslash before punctuation dropped, which undoes Linear's markdown escapes
 number are one reason — a count that grew included —
 and each lap's `release-deferred:` line still carries the live reason verbatim.
 
+AN INFRASTRUCTURE DEFERRAL ON A SURFACE THAT DECLARES `infra` (DRE-10151).
+The train starts that surface's infrastructure deploy itself, so the card
+must not send a person to deploy by hand: a hand deploy would change the
+same stacks the automatic deploy is changing. When the train passes
+`infra=True` and the line opens `deferred: infrastructure-changed:`, the
+card is filed with `INFRA_CARD_LABELS`, no hold among them, and described
+by `infra_body`, which says the deploy runs by itself and only a delete
+waits for the CEO. A card already open from before is left as it is; the
+train's own comment on it withdraws the old instruction. Every other
+deferral is filed exactly as before.
+
 NO IMPORT OF `release_train`. The train imports this module; importing it
 back would be a cycle. The three strings shared with the train are written
 here and bound to the train's own constants by
@@ -96,6 +107,15 @@ DEFERRAL_LANE = "Green Light"
 CLOSED_LANE = "Done"
 #: The labels after `repo:<repo>`: a person finishes it, nothing builds it.
 CARD_LABELS = (linear_ops.NO_CODE_LABEL, "needs-human", "agent:ops")
+#: The labels after `repo:<repo>` on an infrastructure deferral of a surface
+#: that declares `infra` (DRE-10151): no person finishes it — the deploy the
+#: train starts does, and the next verified tag closes it.
+INFRA_CARD_LABELS = (linear_ops.NO_CODE_LABEL, "agent:ops")
+#: The opener of a deferral whose release changes infrastructure — the
+#: contract with the surface script and the deploy (epic DRE-10145).
+INFRA_OPENER = "deferred: infrastructure-changed:"
+#: The instruction `body()` gives a person, and `infra_body()` never does.
+HAND_TOOL = "run the tool it names"
 #: How much of the reason the title carries.
 TITLE_REASON = 80
 
@@ -200,16 +220,41 @@ def _facts(line: str, sha: str, url: str) -> str:
     return f"{LINE_MARK}{line}\n{COMMIT_MARK}{sha}\nRun: {url}"
 
 
+_CLOSES = ("The release train closes this card itself on the next verified tag, "
+           "and a tag cut by hand closes it too: the next lap that reads the "
+           "surface current at a tag containing this commit closes it.")
+
+
 def body(line: str, sha: str, url: str) -> str:
     """The card's description: the deferred line verbatim, the commit and the
     run, and what a person does."""
     return (
         f"{_facts(line, sha, url)}\n\n"
-        "Read the reason, run the tool it names, and the next lap releases.\n\n"
-        "The release train closes this card itself on the next verified tag, "
-        "and a tag cut by hand closes it too: the next lap that reads the "
-        "surface current at a tag containing this commit closes it."
+        f"Read the reason, {HAND_TOOL}, and the next lap releases.\n\n"
+        f"{_CLOSES}"
     )
+
+
+def infra_body(line: str, sha: str, url: str) -> str:
+    """The description of an infrastructure deferral on a surface that
+    declares `infra` (DRE-10151): the same facts, then that the deploy runs
+    by itself and that no one deploys by hand."""
+    return (
+        f"{_facts(line, sha, url)}\n\n"
+        "This release's infrastructure deploys itself from GitHub Actions at "
+        "this commit. The release train starts the deploy, and no one needs to "
+        "run anything.\n\n"
+        "No one should run `deploy.sh` or any other hand deploy for it, because "
+        "that would change the same stacks the automatic deploy is changing.\n\n"
+        "Only a delete stops it, and then the CEO is asked on a card of its "
+        "own.\n\n"
+        f"{_CLOSES}"
+    )
+
+
+def is_infra(line: str) -> bool:
+    """Does the deferred line open `deferred: infrastructure-changed:`?"""
+    return (line or "").strip().startswith(INFRA_OPENER)
 
 
 def _last(card: dict, mark: str) -> str | None:
@@ -262,10 +307,14 @@ def _open_cards(repo: str, surface: str, out) -> dict | None:
 
 
 def file_deferral(*, repo: str, surface: str, line: str, sha: str, url: str,
-                  out=print) -> None:
+                  out=print, infra: bool = False) -> None:
     """File the deferral: one card per repo and surface, created in Green
     Light — the one write site of the `deferred-release` kind. Raises on a
-    Linear failure; `report` turns that into one warning and one line."""
+    Linear failure; `report` turns that into one warning and one line.
+
+    `infra`: the surface declares `infra` (DRE-10151). With it, a line that
+    opens `INFRA_OPENER` files its card with `INFRA_CARD_LABELS` and
+    `infra_body`; every other line is filed as before."""
     reason = reason_of(line)
     found = _open_cards(repo, surface, out)
     if found is not None:
@@ -290,8 +339,11 @@ def file_deferral(*, repo: str, surface: str, line: str, sha: str, url: str,
         out(f"{TAG}: card {found['identifier']} commented — the reason changed")
         return
     named = title(repo, surface, reason)
-    labels = (f"repo:{repo}", *CARD_LABELS)
-    issue = linear_ops.create_card(named, body(line, sha, url), repo_slug=repo,
+    deploys_itself = infra and is_infra(line)
+    labels = (f"repo:{repo}",
+              *(INFRA_CARD_LABELS if deploys_itself else CARD_LABELS))
+    described = (infra_body if deploys_itself else body)(line, sha, url)
+    issue = linear_ops.create_card(named, described, repo_slug=repo,
                                    labels=labels, lane=DEFERRAL_LANE)
     out(f'{TAG}: card {issue["identifier"]} created in {DEFERRAL_LANE} — '
         f'title "{named}" — labels {", ".join(labels)}')
@@ -328,16 +380,18 @@ def _why(error: BaseException) -> str:
 
 
 def report(decision, *, repo: str, surface: str, sha: str, warning,
-           step_summary, out=print, env=None) -> None:
+           step_summary, out=print, env=None, infra: bool = False) -> None:
     """The train's one call, beside the decision record. Never raises.
 
     `warning(title, text, out=)` and `step_summary(heading, lines)` are the
-    train's own helpers (`release_train._warning`, `_step_summary`)."""
+    train's own helpers (`release_train._warning`, `_step_summary`).
+    `infra` is whether the surface's release.json entry declares `infra`
+    (DRE-10151), handed on to `file_deferral`."""
     try:
         if (decision.code == DEFERRED_CODE and decision.re_arm_at is None):
             _deferred(decision, repo=repo, surface=surface, sha=sha,
                       warning=warning, step_summary=step_summary, out=out,
-                      env=env)
+                      env=env, infra=infra)
         elif decision.act == RELEASE_ACT and decision.tag:
             _released(decision, repo=repo, surface=surface, warning=warning,
                       out=out)
@@ -346,7 +400,8 @@ def report(decision, *, repo: str, surface: str, sha: str, warning,
             f"({_why(error)}) — the decision itself is unaffected")
 
 
-def _deferred(decision, *, repo, surface, sha, warning, step_summary, out, env):
+def _deferred(decision, *, repo, surface, sha, warning, step_summary, out, env,
+              infra=False):
     line = decision.reason
     reason = reason_of(line)
     url = run_url(repo, env)
@@ -364,7 +419,7 @@ def _deferred(decision, *, repo, surface, sha, warning, step_summary, out, env):
         if key is None:
             raise LookupError(f"{repo} is not named in config/repo-map.json")
         file_deferral(repo=key, surface=surface, line=line, sha=sha, url=url,
-                      out=out)
+                      out=out, infra=infra)
     except Exception as error:  # noqa: BLE001 — best effort, never a red run
         why = _why(error)
         warning(f"{WARNING_TITLE} card not filed", why, out=out)

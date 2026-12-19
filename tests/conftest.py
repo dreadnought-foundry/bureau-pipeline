@@ -98,6 +98,15 @@ def _no_planning_move_wait(monkeypatch) -> None:
         monkeypatch.setattr(mid_epic, "_sleep", lambda _seconds: None)
 
 
+def _no_drain_pace_wait(monkeypatch) -> None:
+    """The groom drain waits between paced groups of cards it moves into
+    Planning (DRE-10530). Every suite that drives a drain is about something
+    else, so none of them sleeps for it. `tests/test_groomer_drain_pacing.py`
+    passes its own recording `sleep` to every drain it drives."""
+    groomer = sys.modules.get("groomer")
+    if getattr(groomer, "_sleep", None) is not None:
+        monkeypatch.setattr(groomer, "_sleep", lambda _seconds: None)
+
 def _empty_epic_queue(monkeypatch) -> None:
     """The sweep's two epic-queue phases read Linear directly, not through the
     pass's board snapshot (DRE-5152): `epic_cap.labeled_elsewhere` in every
@@ -149,6 +158,27 @@ def _no_archived_claims(monkeypatch) -> None:
     if getattr(reconcile, "archived_history", None) is not None:
         monkeypatch.setattr(reconcile, "archived_history",
                             lambda claims: (set(), None))
+
+
+def _no_open_pr_read(monkeypatch) -> None:
+    """The fast path out of Intake asks GitHub whether an open pull request
+    anywhere in `config/repo-map.json` already names an eligible card
+    (DRE-11319), on one read-only token per owner. For the suites that are not
+    about it, every owner was read and none was found, at no request.
+    `tests/test_intake_fast_path_left_for_person.py` puts back the real read."""
+    reconcile = sys.modules.get("reconcile")
+    if getattr(reconcile, "urgent_open_pr_reader", None) is not None:
+        monkeypatch.setattr(reconcile, "urgent_open_pr_reader", _NoneFound)
+
+
+class _NoneFound:
+    """`reconcile.OpenPrReader` with every owner read and nothing found."""
+
+    def __init__(self):
+        self.unread: dict[str, str] = {}
+
+    def held(self, identifier):
+        return None
 
 
 def _no_ambient_event(monkeypatch) -> None:
@@ -348,10 +378,12 @@ def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files):
     _own_agent_notes(monkeypatch, tmp_path_factory)
     _no_ask_again_wait(monkeypatch)
     _no_planning_move_wait(monkeypatch)
+    _no_drain_pace_wait(monkeypatch)
     _empty_epic_queue(monkeypatch)
     _no_inherited_red_main_holds(monkeypatch)
     _no_medic_stops(monkeypatch)
     _no_archived_claims(monkeypatch)
+    _no_open_pr_read(monkeypatch)
     _auto_start_switch_off(monkeypatch, tmp_path_factory)
     _reset_sweep_board()
     _reset_linear_budget()

@@ -550,12 +550,24 @@ def pending_acts(doc: dict | None = None, root: str | None = None) -> frozenset:
     sibling card: there is no poster yet, so there is nothing for those guards
     to prove about what it posts.
 
-    Derived, never listed. While no file that writes a comment mentions the
+    Derived, never listed. While no file that writes a comment spells the
     act's name or its tag, nothing in the corpus can be posting it raw either,
     which is the only thing those guards are protecting against. And the
     exemption closes BY ITSELF the moment the wiring lands: `_receipt_act`
     reads the composing call's first argument off the AST and can only read a
     constant, so the file that composes an act has to spell its name.
+
+    "Spells" is read off what could reach a comment (DRE-10079). A Python
+    module's docstrings, and any other string standing alone as a statement,
+    are prose and post nothing: one docstring sentence in `infra_question.py`
+    once ended `self-answer`'s exemption with no poster anywhere. A `#`
+    comment still counts, in Python and in shell alike. `reconcile.py` posts
+    `epic-queue-started` and `epic-start-redispatched` through `epic_cap`'s
+    constants, and the comment beside each posting call is where that file
+    spells them; drop comments and two acts that really are posted fall out
+    of the guards. And the name has to stand whole, so a poster that spells
+    `mandate-intake-replay` ends only that act's exemption, never
+    `mandate-intake`'s.
     """
     doc = doc if doc is not None else pipeline_act.load()
     texts = {}
@@ -563,12 +575,52 @@ def pending_acts(doc: dict | None = None, root: str | None = None) -> frozenset:
         if site.path not in texts:
             path = os.path.join(root or ROOT, site.path)
             workflow = fnmatch.fnmatch(site.path, WORKFLOW_GLOB)
-            texts[site.path] = _workflow(path, root) if workflow else _read(path)
+            text = _workflow(path, root) if workflow else _read(path)
+            texts[site.path] = (_without_prose(text)
+                                if site.path.endswith(".py") else text)
     return frozenset(
         name for name in pipeline_act.acts(doc)
-        if not any(name in text or pipeline_act.tag(name, doc) in text
+        if not any(_spells(name, text) or _spells(pipeline_act.tag(name, doc), text)
                    for text in texts.values())
     )
+
+
+def _without_prose(source: str) -> str:
+    """A module's source with every string that stands alone as a statement —
+    a docstring, or a string left as prose — blanked out.
+
+    A module that will not parse is read whole, which can only end an
+    exemption, never grant one.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return source
+    # Split on "\n" alone: `str.splitlines` also breaks on characters the
+    # parser does not count as line ends, and the line numbers would drift.
+    lines = [line.encode("utf-8") for line in re.split(r"(?<=\n)", source)]
+    prose = [node for node in ast.walk(tree)
+             if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+             and isinstance(node.value.value, str)]
+    # Offsets are UTF-8 byte columns. Blank from the last span back, so an
+    # earlier span's columns are never moved by a later one's edit.
+    for node in sorted(prose, key=lambda n: (n.lineno, n.col_offset), reverse=True):
+        first, last = node.lineno - 1, node.end_lineno - 1
+        if first == last:
+            line = lines[first]
+            lines[first] = line[:node.col_offset] + line[node.end_col_offset:]
+        else:
+            lines[first] = lines[first][:node.col_offset] + b"\n"
+            for index in range(first + 1, last):
+                lines[index] = b"\n"
+            lines[last] = lines[last][node.end_col_offset:]
+    return b"".join(lines).decode("utf-8")
+
+
+def _spells(word: str, text: str) -> bool:
+    """Is `word` in `text` as a whole act name — not the front or the tail of a
+    longer hyphenated one?"""
+    return re.search(rf"(?<![\w-]){re.escape(word)}(?![\w-])", text) is not None
 
 
 def _matches(declaration: dict, site: Site) -> bool:

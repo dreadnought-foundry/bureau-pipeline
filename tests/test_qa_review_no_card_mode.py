@@ -363,8 +363,9 @@ class LiveExtractionTest(unittest.TestCase):
                     # `--json <fields>` with no `--jq`, answered as JSON.
                     'if [[ "$*" == *headRefName* && "$*" != *--jq* ]]; then\n'
                     '  printf \'{"headRefName": "%s", "headRefOid": "%s", "baseRefName": "main", '
-                    '"changedFiles": 1, "additions": 1, "deletions": 0, "isDraft": false}\\n\' '
-                    '"$FAKE_BRANCH" "$(printf \'a%.0s\' $(seq 40))"\n'
+                    '"changedFiles": 1, "additions": 1, "deletions": 0, "isDraft": false, '
+                    '"state": "OPEN", "baseRefOid": "%s"}\\n\' '
+                    '"$FAKE_BRANCH" "$(printf \'a%.0s\' $(seq 40))" "$(printf \'b%.0s\' $(seq 40))"\n'
                     'elif [[ "$*" == *headRefName* ]]; then\n'
                     '  echo "$FAKE_BRANCH"\n'
                     "else\n"

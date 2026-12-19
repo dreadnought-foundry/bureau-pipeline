@@ -1,0 +1,23 @@
+{
+    "jobs": [
+        {
+            "completed_at": "2026-12-14T20:46:32Z",
+            "conclusion": "success",
+            "id": 152006760474,
+            "name": "call / sweep",
+            "run_id": 49388727137,
+            "started_at": "2026-12-14T20:46:06Z",
+            "status": "completed"
+        },
+        {
+            "completed_at": "2026-12-14T20:46:03Z",
+            "conclusion": "skipped",
+            "id": 152006763303,
+            "name": "call / arm",
+            "run_id": 49388727137,
+            "started_at": "2026-12-14T20:46:04Z",
+            "status": "completed"
+        }
+    ],
+    "total_count": 2
+}

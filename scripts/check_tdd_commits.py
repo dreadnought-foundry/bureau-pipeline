@@ -76,9 +76,12 @@ The rule (engineering standard: "commit the failing test FIRST"):
     real behaviour change moves the AST. It is also NOT a label — a
     `docs-only` PR label would be a bypass the build agent could award
     itself. Everything about it stays fail-closed: a file added or deleted
-    by the PR has no counterpart version and is code; source that fails to
-    parse on either side is code; a docstring edit riding beside a real edit
-    is code; non-`.py` paths are never AST-compared.
+    by the PR has no counterpart version and is code; a docstring edit
+    riding beside a real edit is code; non-`.py` paths are never
+    AST-compared. Source that fails to parse on either side — usually syntax
+    newer than this interpreter, such as 3.14's `except A, B, C:` read by
+    3.12 — is compared by its tokens instead, with comments and docstrings
+    dropped (DRE-11199); source that will not even tokenize is code.
   • A `.py` change confined to a GENERATED region is generated, not authored
     (DRE-3896), and is docs too — but ONLY in a file some generator's `--check`
     actually proves. A region is the lines strictly between a line
@@ -105,7 +108,7 @@ The rule (engineering standard: "commit the failing test FIRST"):
     inside them, with no generator anywhere near it. That is the opposite of
     the docstring rule, whose safety is intrinsic (any real change moves the
     AST) and so needs no allowlist.
-    Fail-closed exactly like the docstring rule: a path with no proving
+    Fail-closed like the docstring rule, and stricter: a path with no proving
     generator, a change touching one line outside the region, an edit to a
     marker line itself, a region with no closing marker, and source that will
     not parse on either side all stay `code`.
@@ -233,11 +236,13 @@ from __future__ import annotations
 
 import ast
 import difflib
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tokenize
 
 import unfixable_checks
 
@@ -635,14 +640,108 @@ def _executable_shape(source: str) -> str | None:
         return None
 
 
+# Tokens whose text carries nothing once their type is known: the width of an
+# indent (the INDENT/DEDENT tokens themselves are kept), and the newline style.
+_LAYOUT_TOKENS = frozenset({
+    tokenize.INDENT, tokenize.DEDENT, tokenize.NEWLINE, tokenize.ENDMARKER,
+})
+_OPENERS = frozenset("([{")
+_CLOSERS = frozenset(")]}")
+
+
+def _is_plain_str_token(tok) -> bool:
+    """A STRING token for a `str` literal — never bytes, an f-string or a
+    template string, none of which the AST strips as a docstring. (On Python
+    3.12+ an f-string is not a STRING token at all; before, it is one with an
+    `f` in its prefix.)"""
+    if tok.type != tokenize.STRING:
+        return False
+    prefix = re.match(r"[A-Za-z]*", tok.string).group(0).lower()
+    return prefix in ("", "u", "r")
+
+
+def _drop_docstrings(tokens: list) -> list:
+    """`tokens` without the docstrings `_DocstringStripper` would remove: one
+    or more plain string tokens ending in NEWLINE, as the module's first
+    statement or the first statement of a `def`/`class` body. A string in any
+    other place, or followed by anything but NEWLINE (`"x".join(y)`, `"x"; y`),
+    is kept — the fallback may only ever drop LESS than the AST rule does."""
+    out: list = []
+    at_body_start = True  # the module's first statement
+    header_depth = None  # bracket depth of a pending def/class header
+    depth = 0
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if at_body_start and _is_plain_str_token(tok):
+            j = i
+            while j < len(tokens) and _is_plain_str_token(tokens[j]):
+                j += 1
+            if j < len(tokens) and tokens[j].type == tokenize.NEWLINE:
+                i = j + 1
+                at_body_start = False
+                continue
+        if tok.type == tokenize.NAME and tok.string in ("def", "class"):
+            header_depth = depth
+        elif tok.type == tokenize.OP and tok.string in _OPENERS:
+            depth += 1
+        elif tok.type == tokenize.OP and tok.string in _CLOSERS:
+            depth -= 1
+        out.append(tok)
+        if (header_depth is not None and depth == header_depth
+                and tok.type == tokenize.OP and tok.string == ":"):
+            # The header's colon: the body starts after it, either on this
+            # line or after NEWLINE INDENT.
+            header_depth = None
+            at_body_start = True
+        elif at_body_start and tok.type not in (
+                tokenize.NEWLINE, tokenize.INDENT):
+            at_body_start = False
+        if tok.type == tokenize.NEWLINE:
+            # A header's colon is always on its keyword's own logical line
+            # (newlines inside brackets are NL, filtered out upstream). A
+            # `def`/`class` with no colon there (`obj.class = 1`, source the
+            # parser refused) must not arm a colon on a later line.
+            header_depth = None
+        i += 1
+    return out
+
+
+def _token_shape(source: str) -> tuple | None:
+    """Python source → its token stream with comments, blank lines and
+    docstrings dropped and positions ignored, or None if `tokenize` cannot
+    read it. The fallback for source `ast.parse` refuses (DRE-11199): a file
+    using syntax newer than the checker's own Python still tokenizes, and a
+    token stream keeps every name, operator, literal, statement break and
+    indent level — everything that decides what the code does."""
+    try:
+        tokens = [
+            tok for tok in tokenize.generate_tokens(io.StringIO(source).readline)
+            if tok.type not in (tokenize.COMMENT, tokenize.NL)
+        ]
+    except (tokenize.TokenError, SyntaxError, ValueError, RecursionError):
+        # TokenError: a bracket or a triple-quoted string still open at end
+        # of file (`def (`). SyntaxError covers IndentationError.
+        return None
+    return tuple(
+        (tok.type, "" if tok.type in _LAYOUT_TOKENS else tok.string)
+        for tok in _drop_docstrings(tokens)
+    )
+
+
 def is_docs_only_python_change(before: str | None, after: str | None) -> bool:
     """True iff two versions of a Python file differ ONLY in documentation.
 
     `before`/`after` are the file's contents on either side of the commit, or
     None when the file does not exist there (added or deleted by the commit).
-    Missing counterpart, or source that will not parse on either side, is
-    False — the caller then falls through to `code`, which is the fail-closed
-    answer.
+    Missing counterpart is False — the caller then falls through to `code`,
+    which is the fail-closed answer.
+
+    When either version will not parse with this interpreter — a file using
+    syntax newer than the checker's Python, such as 3.14's unparenthesized
+    `except A, B, C:` read by 3.12 (DRE-11199) — the two versions are
+    compared by `_token_shape` instead: their tokens with comments and
+    docstrings dropped. Source `tokenize` cannot read either is False.
 
     Comments ride the same path as docstrings, by design: `#` comments never
     reach the AST, so a comment-only edit compares equal and lands in `docs`.
@@ -655,12 +754,16 @@ def is_docs_only_python_change(before: str | None, after: str | None) -> bool:
     if before is None or after is None:
         return False
     shape_before = _executable_shape(before)
-    if shape_before is None:
-        return False
     shape_after = _executable_shape(after)
-    if shape_after is None:
+    if shape_before is not None and shape_after is not None:
+        return shape_before == shape_after
+    tokens_before = _token_shape(before)
+    if tokens_before is None:
         return False
-    return shape_before == shape_after
+    tokens_after = _token_shape(after)
+    if tokens_after is None:
+        return False
+    return tokens_before == tokens_after
 
 
 def _outside_generated_regions(
@@ -712,10 +815,12 @@ def is_generated_region_change(
     two versions differ ONLY inside those regions (DRE-3896).
 
     `before`/`after` are the file's contents on either side of the commit, or
-    None when the file does not exist there. Same contract and the same
-    fail-closed edges as `is_docs_only_python_change`: a missing counterpart
-    is False, and source that will not parse on either side is False — a
-    syntax error is never waved through as "generated".
+    None when the file does not exist there. Same contract as
+    `is_docs_only_python_change` — a missing counterpart is False — and
+    stricter at the parse edge: there is no token fallback here, so source
+    that will not parse on either side is False and a syntax error is never
+    waved through as "generated". (The docstring rule, since DRE-11199,
+    compares unparseable source by its tokens instead.)
 
     Everything outside the regions is compared line for line, markers
     included, so a change that touches one line outside a region, or a marker

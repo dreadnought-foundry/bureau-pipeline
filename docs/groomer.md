@@ -1301,7 +1301,8 @@ python3 scripts/groomer.py drain --card DRE-2683
 `drain` **reads the approved batch off the proposal comment on that card** and
 executes exactly what the CEO agreed — **minus every exclusion, plus every
 addition** — in that order (DRE-3338, DRE-3370, DRE-4733), **every approved
-card at once, with no slot count** (DRE-8619, below). The approval names a
+card on the one drain, with no slot count** (DRE-8619, below), **moved into
+Planning in paced groups** (DRE-10530, below). The approval names a
 proposal id; the proposal comment carrying that id is the record; the rows of
 its batch table are the Planning list, and the rows under `## Cancel, with
 reasons` are the Cancel list (DRE-4727), read back with each row's reason from
@@ -1388,12 +1389,79 @@ across the board and a move of each hit back to the lane its note names. There
 is no undo command, and the batch-card records are not needed to find the
 cards.
 
-**Every approved card moves on the drain, with no slot count** (DRE-8619). The
-batch goes in its order, then the additions, then the accepted rewrites, all
-in the one call, each with its `groom-moved` note. Nothing is read to ration
-them: the drain makes no planner-ledger read, and nothing is held in Intake to
-wait for room. An excluded card and a card in a repo the CEO switched off stay
-in Intake as `held back` rows, as they always have.
+**Every approved card moves on the drain, with no slot count, in paced
+groups** (DRE-8619, DRE-10530). The batch goes in its order, then the
+additions, then the accepted rewrites, all in the one call, each with its
+`groom-moved` note, and the moves are paced: a group of cards, a wait, the
+next group (below). Nothing is read to ration them: the drain makes no
+planner-ledger read, and nothing is held in Intake to wait for room. An
+excluded card and a card in a repo the CEO switched off stay in Intake as
+`held back` rows, as they always have.
+
+**The drain is paced, and its waiting is bounded** (DRE-10530). Each move into
+Planning dispatches that card's plan run within seconds. On 2026-12-13 a
+14-card DeltaSolv drain started 14 plan runs within ten seconds (8:58:35 to
+8:58:45 AM PT), and every one-off critic in that burst (10 of 10) was refused
+by the model before it read a word. So the drain moves at most `at_once`
+cards, waits `gap_seconds`, then moves the next group, and its waiting never
+adds up to more than `max_wait_seconds`, whatever the batch size. The three
+numbers live in `config/drain-pacing.json` (3, 90 s and 1,200 s as shipped),
+read beside the pipeline's own `scripts/`, never off the working directory.
+Every card the drain moves into Planning is counted and paced: the batch, the
+additions and the accepted rewrites alike. The rewrite writes before the moves
+and the Cancel moves after them dispatch no plan run and are not paced.
+
+With `n` cards to move there are `ceil(n / at_once)` groups and one wait
+between each two, each `min(gap_seconds, max_wait_seconds // waits)` seconds.
+At the shipped values the gap stays the full 90 s up to 42 cards. Above that
+it shrinks so the waiting fits 1,200 s. That is the price of a drain that
+always finishes inside its job: no value the reader accepts is above
+`groomer.DRAIN_WAIT_CEILING_SECONDS` (30 minutes), which leaves the drain at
+least 15 of the groom job's 45 minutes. A missing or invalid file never stops
+a drain: it drains at `groomer.DRAIN_PACE_FALLBACK`, the shipped file's own
+pace, and says so. Before its first move the drain prints one line in the run
+log, `drain-pace: <n> card(s) to Planning in groups of <at_once>, <gap> s
+apart, at most <max_wait_seconds> s of waiting (config/drain-pacing.json)`,
+with `— gap shortened from …` when the gap was cut to fit and `— fell back:
+<why>` when the file could not be used.
+
+**A drain stopped partway says so.** A canceled run signals the Groom step's
+shell, which forwards the signal to the drain as SIGTERM, and the drain turns
+SIGINT or SIGTERM into a refusal on the groom card: `🧺 groom-drain-refused:
+<id> — stopped partway: moved <k> of <n> to Planning; in flight when stopped,
+may have moved: <card>; still in Intake: <cards>; a drain of this batch again
+moves only the cards still in Intake`. The `in flight` part appears only when
+a card was mid-move. No drained record is written, so a person starts the
+same drain again — a `groom-drain` dispatch, or the workflow's `drain` mode —
+and it moves only what is still in Intake: the cards that moved are `already
+gone` rows. An accepted rewrite whose draft the stopped drain already wrote is
+moved by the next drain with the body it carries, not refused, and is not
+rewritten a second time. A signal before the moves, during the rewrite writes,
+during the Cancel moves or while the drained record is written ends the run
+red with no refusal: at each of those points either no card has moved to
+Planning or every one has, and the next drain of the same approval moves only
+what is still in Intake.
+
+**What the pacing costs in the `groomer` concurrency group.** The groom job
+runs in the group `groomer` with `cancel-in-progress: false`, and GitHub keeps
+one running and one pending run per group: a newer pending run replaces the
+older one. A paced drain now holds the group for its waiting, at most
+`max_wait_seconds` (1,200 s as shipped), plus its reads and writes. While it
+runs, a run pending behind it is canceled if a third groom run is queued
+before the drain ends — for example an Approve pressed shortly before 06:00 PT,
+the morning propose queued behind its drain, and a second Approve or a
+person's dispatch queued before the drain ends: that morning's propose is
+canceled and posts no proposal. The same holds the other way round: a drain
+pending behind a running drain is replaced by any newer groom run, and its
+approval stays undrained. We accept that risk and keep the group as it is.
+Every morning propose already holds the same group for its judged read, up to
+about 28 minutes, so this is not a new kind of exposure. A drain in a group of
+its own would let a propose read Intake while cards are still leaving it. And
+a displaced run loses no write. **A displaced run is a canceled run in the
+Actions list, and nothing raises an alert for it.** A person starts the lost
+run again by hand: a canceled propose with a `workflow_dispatch` in `propose`
+mode (or it runs as usual the next morning), a canceled drain by pressing the
+Approve again or with a `drain` dispatch — its approval still stands.
 
 Why there is no count. From DRE-5326 (2026-09-30, when one drain moved
 nineteen cards at once and the planners they started emptied the fleet's

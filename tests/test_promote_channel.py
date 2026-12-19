@@ -43,6 +43,7 @@ import yaml
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 import promote_channel  # noqa: E402
+import mirror_check  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "promote-channel.yml"
@@ -610,8 +611,11 @@ class MirrorWorkflowTest(unittest.TestCase):
     def test_the_check_has_its_own_time_limit_and_the_job_room_for_it(self):
         run = self.steps[self._index(
             lambda s: "mirror_check.py run" in str(s.get("run", "")))]
-        self.assertEqual(run.get("timeout-minutes"), 15)
-        self.assertGreater(self.wf["jobs"]["promote"]["timeout-minutes"], 15 + 10)
+        # The check's own allowance plus the minute it stops itself inside
+        # (DRE-11042: 26, for its 25; 15 for 14 until then).
+        step = mirror_check.BUDGET_SECONDS // 60 + 1
+        self.assertEqual(run.get("timeout-minutes"), step)
+        self.assertGreater(self.wf["jobs"]["promote"]["timeout-minutes"], step + 10)
 
     def test_a_setup_failure_reaches_the_check_as_blocked(self):
         for step in self._mirror_steps():

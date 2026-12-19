@@ -91,7 +91,10 @@ it and that refusal never fires now. Get it right and the gate is a no-op.
   operator/non-build cards — and a card filed `needs-human` carries `no-code`
   with it (`needs-human` requires `no-code`; the create seam refuses the lone
   label, DRE-3512), because a card a person finishes by hand may not also
-  describe a diff.
+  describe a diff. `no-code` does not mean "documents only": a documents card
+  that ships as a pull request does not need the label. Without it the card
+  closes when its pull request merges, and the merge-close guard and the lane
+  guard read only `no-code` cards (DRE-11324).
 - **`break-glass`** — the ONE sanctioned way past the card-validation gate at 2am
   (DRE-2737). **Operator-only**: applied by hand, in Linear, by a person; the
   pipeline's own label writes refuse it, so **no agent may apply it**. The
@@ -581,6 +584,39 @@ until that time; the first pass at or after it lifts the hold and starts
 does not parse, or a build card's merge time that cannot be read, gets one
 plain comment, and the proof is refused on every pass until it reads.
 
+**A card can wait for bureau-pipeline's `stable` channel (DRE-10856).** A
+`**Blocked by:**` relation is met the moment the blocking change merges to
+bureau-pipeline's `main`, but other repos run the pipeline from its `stable`
+tag, which can stand a day or more behind. On 2026-12-15 four cards of epic
+DRE-10847, in four repos, called a new shared step at `@stable` while `stable`
+was about 33 hours behind `main`. A card that needs a bureau-pipeline change
+live on `stable`, not only merged, says so on one line of its own, in one form:
+
+```
+**Waits for stable:** DRE-N
+```
+
+- `DRE-N` is the bureau-pipeline card whose merge this card needs. It must be
+  labeled `repo:bureau-pipeline`, because the `stable` tag carries only
+  bureau-pipeline's merges.
+- The line opens its own line, the way an `Observe after:` line does — inside
+  a list item or bold markup is fine — outside fenced code, at most once. After
+  the colon it names the card id alone: no second id, no note, no
+  parenthetical. Put any explanation on another line.
+
+The sweep's promotion (`promote_ready`, `scripts/reconcile.py`) reads the line
+on every card it is about to promote (`scripts/stable_wait.py`). It finds
+DRE-N's merged pull request on bureau-pipeline and asks whether `stable`
+carries its merge commit. Until it does — or while DRE-N has not merged — the
+card stays in Queued and gets one `🧾 promotion-wait: waits-for-stable`
+comment naming DRE-N. It is a declared wait, so no stall or overdue alarm is
+raised for it. The first pass after `stable` carries the merge promotes the
+card. A pass that cannot read DRE-N's pull request or the channel leaves the
+card in Queued for the next sweep, said in the run log rather than on the
+card. A line that does not parse, or names a card that is not labeled
+`repo:bureau-pipeline`, never holds a card: it is promoted as before, with one
+plain comment saying why the line was not read.
+
 **Proofs never wait on the CEO's sign-in (DRE-5391).** The CEO decided on
 2026-09-30 that a proof runs as soon as its build cards finish — the pipeline
 dispatches it (DRE-5920, below) — and the card closes on the evidence that run
@@ -697,6 +733,7 @@ The sandbox presses, the one list (DRE-7772):
 - `askLoopAgain` — ask a gone-quiet loop again
 - `saveThought` — save a thought for later
 - `askKpiWhy` — ask why a KPI moved
+- `setInitiativeProduct` — set an initiative's project
 
 The list is the copy of agent-bureau's `SANDBOX_PRESS_MUTATIONS`
 (`console/backend/proof_reader_presses.py`), which bureau-pipeline cannot read,
@@ -715,8 +752,10 @@ added the three loop presses, the three bullets after `confirmKpi`, for the
 Loops 3 epic (DRE-8700), and left the CEO's own answers off as well. DRE-9044
 (2026-11-03) added `saveThought`, the bullet after `askLoopAgain`, for the
 Loops 4 epic (DRE-8701), and left the CEO's own answers off again. DRE-9077
-(2026-11-03) added `askKpiWhy`, the last bullet, for the KPI page epic
-(DRE-8702), and left the CEO's own answers off as before. DRE-8704 removed
+(2026-11-03) added `askKpiWhy`, the bullet after `saveThought`, for the KPI
+page epic (DRE-8702), and left the CEO's own answers off as before. DRE-10254
+(2026-12-12) added `setInitiativeProduct`, the Initiatives page's Set project
+and the last bullet, for the Initiatives-by-project epic (DRE-10250). DRE-8704 removed
 the four task presses that opened the list — `createTask`, `snoozeTask`,
 `markTaskDone` and `makeTaskCard` — when Tasks retired under Loops, and
 DRE-9201 (2026-11-04) took them off this copy.
@@ -1129,7 +1168,8 @@ sweep never re-run a held card's build, fix, plan or review run on their own.
 Bookkeeping is the exception (Stage 2 #23, DRE-5620/5622): a held card's
 Linear Sync run, and its Merge Gate run, are retried by the medic, and limit
 recovery re-runs a held card's `sync` stage. Linear Sync starts no agent. The
-gate merges only on critic APPROVE and green CI, and the CEO decided on
+gate merges only on critic APPROVE and green CI (in a `prelaunch` repo on
+green CI alone, reviewed after: `standards/release-stage.md`), and the CEO decided on
 2026-10-02 that `needs-human` does not block merging (the gate never read
 that label). **One path does start agent work on a held card:** on a
 conflicted pull request the gate's conflict arm dispatches Agent Fix in
@@ -1170,6 +1210,109 @@ for a ceiling to be the reading, and more turns buys more of the same.
   those had to be derived from the code — slower and less reliable.
 - **Cancel the original, never Done.** No code shipped, and `Canceled` clears
   the blocker without claiming delivery.
+
+## A pre-launch project builds in batches (DRE-10828)
+The CEO decided this on 2026-12-14, under `group-prs`: "I don't think we need to
+be as granular as one code, one card = one PR. Definitely not in the pre-launch
+phase." He then agreed to "group and freeze". Both rules apply only to a repo
+whose effective stage is `prelaunch`. A repo marked `live`, or with no mark,
+reads every other section of this standard exactly as before. This is the one
+full statement of the rule; `standards/engineering.md` carries its short form
+for the roles that do not read this standard.
+
+**How to read the stage.** By `standards/release-stage.md` (DRE-10716), and
+only by it. That standard owns the effective-stage rule, and this section does
+not restate it.
+
+**What a batch is.** The work one planning pass groups for one lane, where a
+lane is one repo and one build role: the card's `repo:` label and its `agent:`
+label. In a `prelaunch` project, "one-PR-scoped" in `## Body` reads "one pull
+request per lane per batch". A batch is one card that holds more than one
+ruling (a requirement that could have been filed as a card of its own) or
+carries a `Batch closes:` line. It is a one-off when it is one lane's work, not
+an epic. Every other card in a `prelaunch` repo is an ordinary card: the batch
+rules below, the size limit included, do not change how it is planned, built or
+reviewed.
+
+**Its size limit, for a batch only.** The size limit binds only a batch: a card
+holding one ruling and no Batch closes: line is built and reviewed as it is
+today, whatever its size.
+Such a card above the line below is reviewed with the critic's `large`
+strategy, as it is today, and is never handed back for its size, because the
+limit exists to keep a review whole across several closed cards, and a
+single-ruling card closes only itself. A batch stays within the critic's
+one-pass line: at most `pr_size_strategy.LARGE_FILES` files and
+`pr_size_strategy.LARGE_LINES` changed lines (as of writing, 10 files and 1,500
+changed lines — the constants are the rule, not these numbers). The reason:
+above that line the critic runs its `large` strategy. It reviews from the
+changed-file list, file by file, until its turn budget runs out, and names the
+files it did not review. Its refusal line, `pr_size_strategy.OVERSIZED_FILES`
+and `pr_size_strategy.OVERSIZED_LINES`, is far above that, so a batch under the
+refusal line can still get only a partial review. A batch closes several
+cards, and in a `prelaunch` repo the review is how anyone learns a closed card
+was not delivered (`briefs/critic.md`, "A pre-launch pull request"). A partial
+review would leave some closed cards unread, and that is not acceptable for a
+batch: work that would go over the one-pass line is two batches. A batch also
+still fits one build run. The size tells in
+`## When a card is too big for one run` still apply to the batch as a whole,
+and the number of rulings in it is not one of them.
+
+**The batch line.** A batch card that absorbs other cards already filed names
+them on one `Batch closes:` line, and the builder copies that line into the
+pull request's body. The line's contract, as `scripts/batch_cards.py` declares
+it: one line opening with `Batch closes:` (bold or not, optionally in a list
+item, outside fenced code), followed only by card ids `DRE-<n>` separated by
+commas or spaces, at most 12, one such line per body —
+`**Batch closes:** DRE-101, DRE-102`. `scripts/batch_cards.py` is its one
+reader (`parse(text) -> BatchLine(ids, problem)`), and
+`python3 scripts/batch_cards.py check --body-file <path>` checks it. In a
+`prelaunch` repo the merge closes every card the line names, through the same
+`card-done` guards the branch's own card passes. In a `live` or unmarked repo
+the line closes nothing.
+
+Absorb only cards still in Intake.
+Absorb only a card that carries the batch card's repo: label.
+An Intake card with no `repo:` label, which is common (the groomer lists such
+cards as "(no repo label)"), is given the batch card's `repo:` label first
+(`linear_ops.py add-label`), and only then named on the line. A card labeled
+for another repo is not absorbed. The reason: the closer, the groomer's
+`rides-in-batch` rule and the Urgent fast path's hold each match a named card
+by its `repo:` label, so an unlabeled card on the line would be closed by none
+of them, held by none of them, and proposed, planned and built a second time.
+
+Why Intake only: a card in Planning is classified and routed to Queued by the
+planning run with nothing holding it, and a card already Queued or building
+would be built twice. Two automatic moves carry a card out of Intake, and in a
+`prelaunch` repo both leave an absorbed card where it is. The groomer keeps it
+off the Planning list for as long as its batch card is open, whatever lane the
+batch card waits in — Intake, Queued, Green Light, Hand-work, Triage, Planning,
+building or in review — because it reads the batch line of every open card
+(`rides-in-batch`, DRE-10833). The sweep's Urgent fast path leaves it in Intake
+(DRE-10831). The fast path's hold reads the batch line itself and no repo's
+stage, so it holds the card whichever repo's sweep meets it, and in a `live`
+repo a held card simply goes through the groomer. The one move nothing checks
+is a person moving an absorbed card to Planning by hand. Do not. If an
+absorbed card must be built on its own, take it off the batch line first.
+
+**The freeze.** Until the first version ships, a follow-up is built only when a
+first-version flow needs it. What a first-version flow is, and which findings
+it needs, is stated once, in `standards/engineering.md`'s section "A pre-launch
+project: one pull request per batch", because the critic and the fix agent read
+that standard and not this one. Any other follow-up is filed with the
+`polish-list` label: the project's polish list. Who files into it: the review
+follow-up writer, `scripts/review_follow_up.py`, puts the findings the critic
+sorted under its Polish heading on a card wearing the label (DRE-10842), and an
+agent or person filing a follow-up by hand applies the label the same way.
+While the project's stage is `prelaunch`, the sweep does not promote a card
+wearing it (DRE-10831) and the groomer does not propose one (DRE-10833). It
+moves again when the project is marked `live`, or when a person removes the
+label. The sweep's Urgent fast path never moves a card wearing it, in any stage
+(DRE-10831), because
+whichever repo's sweep meets the card cannot always read that card's project's
+stage. So raising a polish card to Urgent does nothing until a person removes
+the label, and in a `live` project the groomer still proposes it.
+`scripts/polish_list.py` will be the one reader of the label, shared by the
+sweep and the groomer (DRE-10831).
 
 ## An acceptance criterion the card cannot satisfy before merge (DRE-3075)
 

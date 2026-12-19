@@ -285,6 +285,17 @@ S. STACK (DRE-4103) — the OTHER open pull requests this branch carries.
    UNKNOWN holds: a listing that failed is never "no open pull requests",
    and a blipped or truncated commit record is never "carries none of
    them" (with nothing else open, the commit record is not needed at all).
+
+   Past 250 commits (DRE-10751) the compare's list is always truncated, so
+   on 2026-12-14 DeltaSolv #304 (305 commits, approved, green) held on
+   UNKNOWN with nothing that would ever clear it. There the gatherer asks
+   the same question another way — one ancestor read per other open pull
+   request — and this condition decides over those answers by the same
+   rule. A read that failed, an open pull request it never asked about, or
+   an answer for another head is UNKNOWN and holds. What the longer check
+   cost, and where it stopped, is said in a note — never in the reason,
+   which is the hold note's marker and must not change between wakes on
+   one head.
    The residual — a parent that moved on after the child branched — is in
    stacked_prs.py's docstring. Evaluated after 2 and 3 (the pull request's
    own REQUEST_CHANGES is the more direct answer) and before F and 4, whose
@@ -357,8 +368,10 @@ F. FIX RUN IN FLIGHT (DRE-4486) — the Agent Fix lane's own record for this
    `wait`, with no note posted. The note lands only for the case this
    condition exists for, where the draft flag is the ONE thing standing
    between the pull request and `main`. Condition 0 keeps its position
-   ahead of it: a conflicted draft still routes to the fix agent, because
-   the branch has to be reconciled with its base whatever the flag says.
+   ahead of it: the gate still dispatches the fix agent on a conflicted
+   draft, and the fix agent waits on a draft until it is marked ready
+   for review, ending with no work (DRE-10791, `resolve_fix_pr.sh` step
+   6b).
 
 W. WHAT'S NEW LINE (DRE-5511) — the pull request body's `What's new:` line
    (`standards/whats-new.md`), read by `whats_new.py`. The critic sends a
@@ -678,6 +691,25 @@ class Decision:
     #: with no scope record. The workflow then reads the card once and asks
     #: again with it (`verifier_scope=ask`).
     ask_verifier_scope: bool = False
+    #: The release stage (DRE-10719): True only when the caller passed no
+    #: stage and the decision stopped at condition 2, the only place a
+    #: `prelaunch` reading could change it. The workflow then reads the stage
+    #: once and asks again with it (`stage=ask`).
+    ask_stage: bool = False
+    #: True only on a `prelaunch` merge with no critic APPROVE bound to the
+    #: head: the review was not waited for, and the workflow says so after
+    #: the merge and runs the follow-up filer (`skipped_review=true`).
+    skipped_review: bool = False
+
+
+#: The release stages (DRE-10719, `standards/release-stage.md`), spelled as
+#: `release_stage.py read` prints them. Anything but `prelaunch` is `live`.
+STAGE_PRELAUNCH = "prelaunch"
+STAGE_LIVE = "live"
+#: The one decision-check answer a stage change merges on.
+STAGE_DECISION_VERIFIED = "verified"
+STAGE_DECISION_UNVERIFIED = "unverified"
+STAGE_DECISION_UNKNOWN = "unknown"
 
 
 @dataclass(frozen=True)
@@ -1467,8 +1499,91 @@ def stacked_reading(comments, qa_login: str, head_sha: str) -> Optional[str]:
     return f"the critic's latest verdict is {token or 'unreadable'}, not APPROVE"
 
 
+def _ancestry_cost(ancestry) -> str:
+    """The sentence that says what the longer check cost (DRE-10751)."""
+    return (
+        "this branch has more commits than GitHub's compare lists, so the "
+        "gate asked once per other open pull request whether this branch "
+        f"carries its head — {ancestry.reads} reads"
+    )
+
+
+def _unasked(stack, pr_number) -> list:
+    """The other open pull requests the longer check has no answer for."""
+    own = stacked_prs.own_number(pr_number)
+    return sorted(n for n, _ in stack.open_prs
+                  if n != own and n not in stack.ancestry.checked)
+
+
+def stack_note(stack, branch_commits, pr_number=None,
+               head_sha=None) -> Optional[str]:
+    """The run-log note for a decision taken after the longer check ran for
+    this head (DRE-10751) — what it cost, and what it found or where it
+    stopped; None when it did not run. The cost lives HERE and never in a
+    hold's reason: the reason is the hold note's marker, and the count of
+    other open pull requests changes from wake to wake on one head."""
+    if (stack is None or not stack.readable or branch_commits is not None
+            or stack.ancestry is None
+            or stack.ancestry.head_sha != head_sha):
+        return None
+    cost = _ancestry_cost(stack.ancestry)
+    if stack.ancestry.failed:
+        return f"{cost}, and a read failed ({stack.ancestry.failed}) (DRE-10751)"
+    unasked = _unasked(stack, pr_number)
+    if unasked:
+        named = ", ".join(f"#{n}" for n in unasked)
+        return f"{cost}, but never asked about {named} (DRE-10751)"
+    carried = sorted(n for n, c in stack.ancestry.checked.items() if c)
+    named = ", ".join(f"#{n}" for n in carried) or "none"
+    return f"{cost}; it carries {named} (DRE-10751)"
+
+
+def _carried(stack, branch_commits, pr_number, head_sha):
+    """`(carried, unknown)` — the open pull requests this branch carries,
+    from its commit list or, past the compare's cap, from the longer check's
+    answers (DRE-10751); or None and the UNKNOWN reason when neither can
+    say."""
+    if branch_commits is not None:
+        return stacked_prs.stacked_on(
+            stack.open_prs, pr_number, branch_commits), None
+    ancestry = stack.ancestry
+    if ancestry is None:
+        return None, (
+            "UNKNOWN: the record of this branch's commits is missing or "
+            "truncated, and other pull requests are open — the gate cannot "
+            "prove this branch carries none of their unapproved work, so it "
+            "holds (DRE-4103)"
+        )
+    # The two reasons below name no count and no failing read: both change
+    # from wake to wake on one head, and the reason is the hold note's
+    # marker. `stack_note` says them on the run log (DRE-10751).
+    if ancestry.failed:
+        return None, (
+            "UNKNOWN: this branch has more commits than GitHub's compare "
+            "lists, and a read failed while the gate asked the other open "
+            "pull requests about it — the gate cannot prove this branch "
+            "carries none of their unapproved work, so it holds (DRE-4103)"
+        )
+    if ancestry.head_sha != head_sha:
+        return None, (
+            f"UNKNOWN: the longer check was asked about {ancestry.head_sha[:8]}, "
+            f"not this head ({(head_sha or '?')[:8]}) — the gate cannot prove "
+            "this branch carries none of their unapproved work, so it holds "
+            "(DRE-4103)"
+        )
+    if _unasked(stack, pr_number):
+        return None, (
+            "UNKNOWN: this branch has more commits than GitHub's compare "
+            "lists, and the gate never asked about some of the other open "
+            "pull requests — the gate cannot prove this branch carries none "
+            "of their unapproved work, so it holds (DRE-4103)"
+        )
+    return stacked_prs.carried_by_ancestry(
+        stack.open_prs, pr_number, ancestry.checked), None
+
+
 def evaluate_stack(stack, branch_commits, pr_number,
-                   qa_login: str) -> Optional[Decision]:
+                   qa_login: str, head_sha=None) -> Optional[Decision]:
     """Condition S (DRE-4103). None = no open pull request this branch
     carries stands unapproved, proceed. Otherwise `hold`, naming each one
     and what stands on it: merging would land that work in the base too,
@@ -1486,6 +1601,9 @@ def evaluate_stack(stack, branch_commits, pr_number,
     reading that cannot be taken says UNKNOWN and holds: an unreadable
     listing is never "no open pull requests", and an incomplete commit
     record is never "carries none of them".
+
+    Past the compare's 250-commit cap the stack record's `ancestry` answers
+    instead (DRE-10751), only for `head_sha` — the head being decided.
     """
     if stack is None:
         return None
@@ -1497,23 +1615,14 @@ def evaluate_stack(stack, branch_commits, pr_number,
             "carries another pull request's unapproved work into the base, "
             "so it holds rather than assume it carries none (DRE-4103)",
         )
-    try:
-        own = int(pr_number)
-    except (TypeError, ValueError):
-        own = None
+    own = stacked_prs.own_number(pr_number)
     if not any(number != own for number, _ in stack.open_prs):
         return None  # nothing else is open, so nothing can be stacked under it
-    if branch_commits is None:
-        return Decision(
-            "hold",
-            "UNKNOWN: the record of this branch's commits is missing or "
-            "truncated, and other pull requests are open — the gate cannot "
-            "prove this branch carries none of their unapproved work, so it "
-            "holds (DRE-4103)",
-        )
+    carried, unknown = _carried(stack, branch_commits, pr_number, head_sha)
+    if unknown:
+        return Decision("hold", unknown)
     blockers = []
-    for number, head in stacked_prs.stacked_on(
-            stack.open_prs, pr_number, branch_commits):
+    for number, head in carried:
         if number not in stack.comments:
             reading = "UNKNOWN: its comment thread was never read"
         else:
@@ -1948,6 +2057,55 @@ def evaluate_proof_record(head_branch, proof, verdict=None, others=()) -> Option
     return Decision("hold", f"proof record not proven: {why} (DRE-6141)")
 
 
+def gated_as_prelaunch(stage, stage_change: bool, head_branch) -> bool:
+    """Does the prelaunch rule apply to this pull request (DRE-10719)?
+
+    Only when the stage reads exactly `prelaunch`, and never for the three
+    pull requests always gated as `live`: one that changes the stage mark,
+    which can never loosen its own gate; a proof-record branch, because a
+    proof closes on an approved record (DRE-5919); and one whose stage could
+    not be read, which the reader itself reads as `live`."""
+    import proof_record  # lazy: the leaf the PROOF close reads too
+
+    if stage != STAGE_PRELAUNCH or stage_change:
+        return False
+    return not proof_record.proof_record_branch(head_branch)
+
+
+def evaluate_stage_decision(stage_decision, reason="",
+                            unread: bool = False) -> Optional[Decision]:
+    """Condition G (DRE-10719): a pull request that changes `stage` or
+    `stage_decisions` merges only when the CEO's decision it proposes reads
+    `verified` (`release_stage.py verify-decision`). None = proceed.
+
+    Anything else — `unverified`, `unknown`, an unrecognized answer or no
+    answer at all — is `human`, the way condition D decides a change that
+    waits for a person: the critic judges the change as code and holds no
+    Linear key, so no verdict and no wake changes this answer. The reader's
+    reason is quoted on one line, and the pull request supplies part of what
+    it quotes (the decision's words), so no verdict marker survives in it.
+
+    `unread` is a pull request whose file list may name the release.json and
+    one side of which could not be read, so whether it changes the stage is
+    not known. That is a `hold`, never `human`: nothing needs a person, and
+    the next evaluation reads both sides again (as condition 3's unreadable
+    scope holds)."""
+    if unread:
+        why = " ".join(without_verdict_markers(reason or "").split())
+        return Decision("hold", "stage mark unread: "
+                        + (why or "the release.json could not be read")
+                        + " — holding; the next evaluation reads it again")
+    if stage_decision == STAGE_DECISION_VERIFIED:
+        return None
+    status = (STAGE_DECISION_UNVERIFIED if stage_decision == STAGE_DECISION_UNVERIFIED
+              else STAGE_DECISION_UNKNOWN)
+    why = " ".join(without_verdict_markers(reason or "").split())
+    if not why:
+        why = ("no decision check was read" if stage_decision is None
+               else f"the check answered {stage_decision!r}")
+    return Decision("human", f"stage change: the CEO's decision is {status} — {why}")
+
+
 def decide(*args, owners=None, **kwargs) -> Decision:
     """The whole gate — `_decide`'s conditions, then condition O (DRE-4341)
     over `owners`, `code_owner_hold.read_owners`'s answer. Every decision
@@ -1988,9 +2146,14 @@ def _decide(
     base_ref=None,
     default_branch=None,
     pr_files=None,
+    stage=None,
+    stage_change: bool = False,
+    stage_decision=None,
+    stage_decision_reason: str = "",
+    stage_unread: bool = False,
 ) -> Decision:
     """The whole gate: conditions 0 → D → 1 → 2 → 3 → B → P → S → F → 4 → W
-    → O, first blocker wins.
+    → O → G, first blocker wins.
     `review_suites` is the verified-origin record from review_suite_ids();
     the default (empty — nothing excluded) is the fail-closed direction.
     `head_branch` / `pr_author` / `pr_commits` are the dependabot-policy
@@ -2081,7 +2244,33 @@ def _decide(
     changed files, read only for a genuine Dependabot PR whose commits name
     no update type. Its `proved from the diff:` notes lead the notes of every
     decision after D, ahead of the finished-check notes. The default (None)
-    reproduces the pre-DRE-9525 behavior."""
+    reproduces the pre-DRE-9525 behavior.
+
+    `stage` is the repo's effective release stage (DRE-10719), as
+    `release_stage.py read` prints it from the default branch. `prelaunch`
+    makes condition 2 not required — the critic verdict's absence,
+    staleness or a standing rejection neither waits nor holds — and leaves
+    every other condition as it is, in its place. Condition 3 decides as
+    under `live` once the critic's APPROVE is bound; with none, only a
+    Verifier verdict bound to the head is read, and one that does not pass
+    holds. `gated_as_prelaunch` names the pull requests always gated as
+    `live` whatever the stage. Any other value is `live`. The default (None)
+    is `live` too, and a decision that stopped at condition 2 then asks for
+    the stage (`ask_stage`), because there and only there a `prelaunch`
+    reading changes the answer: past 2 the two stages decide alike, reason
+    and carry included.
+
+    `stage_change` / `stage_decision` / `stage_decision_reason` are condition
+    G's record: whether the pull request changes `stage` or
+    `stage_decisions` in its release.json (`release_stage.changes_stage`), and
+    the decision check's answer for the decision it proposes. A decision
+    passed alone is a stage change. `stage_unread` is one whose release.json
+    could not be read on both sides: gated as a stage change, and held. Evaluated LAST, after O, so a stage
+    change waits for a person only once every other condition said merge.
+    The defaults reproduce the pre-DRE-10719 behavior."""
+    stage_change = bool(stage_change or stage_unread
+                        or stage_decision is not None)
+    prelaunch = gated_as_prelaunch(stage, stage_change, head_branch)
     blocked = evaluate_conflict(merge_state)
     if blocked:
         return blocked
@@ -2109,34 +2298,69 @@ def _decide(
     # Verdicts honoured across a head change, collected as they are read so
     # the carry can be reported wherever the decision lands.
     carried = []
+    # Notes a later condition owes every decision after it (DRE-10751).
+    late_notes = []
+
+    def _unread_stage(decision: Decision) -> Decision:
+        """DRE-10719: a stop at condition 2 with no stage read asks for it —
+        the one place a `prelaunch` reading would decide differently. A stop
+        at 3 never asks: condition 3 decides alike in both stages whenever
+        the critic's APPROVE is bound to the head."""
+        if stage is None and gated_as_prelaunch(STAGE_PRELAUNCH, stage_change,
+                                                head_branch):
+            decision.ask_stage = True
+        return _noted(decision)
 
     critic = latest_verdict_record(comments, qa_login, CRITIC_MARKER)
     critic_line = first_line(None if critic is None else critic.get("body"))
     blocked = evaluate_critic(
         critic_line, head_sha, head_content_id, pr_commit_shas
     )
-    if blocked:
-        return _noted(blocked)
-    critic_sha = verdict_sha(critic_line)
-    if critic_sha and critic_sha != head_sha:
-        carried.append(f"critic@{critic_sha}")
-
+    # DRE-10719: under `prelaunch` condition 2 is not required. A critic
+    # APPROVE bound to the head is still honoured exactly as under `live`;
+    # anything short of one is a merge that skipped the review, which honours
+    # no critic verdict, so nothing is carried.
+    reviewed = blocked is None
+    if blocked and not prelaunch:
+        return _unread_stage(blocked)
     verifier_line = first_line(
         latest_verdict_comment(comments, qa_login, VERIFIER_MARKER)
     )
-    blocked, note = evaluate_verifier(
-        verifier_line, head_sha, head_content_id, pr_commit_shas,
-        scope=verifier_scope,
-    )
-    if blocked:
-        return _noted(blocked)
     verifier_sha = verdict_sha(verifier_line)
-    # Only a verdict that CARRIED is reported as carried: one the Verifier
-    # no longer gates was ignored, not honoured (DRE-7165).
-    if verifier_sha and verifier_sha != head_sha and carries_content(
-        verifier_line, verifier_sha, head_content_id, pr_commit_shas
-    ):
-        carried.append(f"verifier@{verifier_sha}")
+    note = ""
+    if reviewed:
+        critic_sha = verdict_sha(critic_line)
+        if critic_sha and critic_sha != head_sha:
+            carried.append(f"critic@{critic_sha}")
+
+        # Condition 3 decides exactly as under `live` in both stages once the
+        # critic's APPROVE is bound: `standards/release-stage.md` lets a
+        # prelaunch merge go without the critic, never past a Verifier FAIL.
+        blocked, note = evaluate_verifier(
+            verifier_line, head_sha, head_content_id, pr_commit_shas,
+            scope=verifier_scope,
+        )
+        if blocked:
+            return _noted(blocked)
+        # Only a verdict that CARRIED is reported as carried: one the Verifier
+        # no longer gates was ignored, not honoured (DRE-7165).
+        if verifier_sha and verifier_sha != head_sha and carries_content(
+            verifier_line, verifier_sha, head_content_id, pr_commit_shas
+        ):
+            carried.append(f"verifier@{verifier_sha}")
+    elif verifier_sha and (verifier_sha == head_sha or carries_content(
+            verifier_line, verifier_sha, head_content_id, pr_commit_shas)):
+        # A prelaunch merge that skipped the review still stops at a Verifier
+        # verdict bound to this head that does not pass: the review is not
+        # waited for, but a standing FAIL of this very head is never merged
+        # past. A verdict for an earlier head, or none, is the review not yet
+        # done — the Verifier verifies an approved head — and is not read.
+        blocked, _ = evaluate_verifier(
+            verifier_line, head_sha, head_content_id, pr_commit_shas,
+            scope=verifier_scope,
+        )
+        if blocked:
+            return _noted(blocked)
 
     def _decided(decision: Decision) -> Decision:
         """Attach the carry record to whatever the gate finally decides —
@@ -2144,6 +2368,7 @@ def _decide(
         if carried:
             decision.carried = carried
             decision.content_id = head_content_id
+        decision.notes.extend(late_notes)
         return _noted(decision)
 
     # Condition B (DRE-8503): the verdicts say merge, but a merge into a
@@ -2156,7 +2381,11 @@ def _decide(
     # record whose rows were not all seen working proves nothing.
     # The critic's acceptance of a wording-only row is read only in the
     # verdict condition 2 just bound (DRE-7949).
-    bound = {"body": critic.get("body") or "", "url": critic.get("html_url")}
+    # DRE-10719: built only from a verdict that is there. A prelaunch merge
+    # can reach here with none, and P acts only on a proof-record branch,
+    # which is always gated as `live`, so the empty record never decides.
+    bound = ({} if critic is None
+             else {"body": critic.get("body") or "", "url": critic.get("html_url")})
     others = [c.get("body") or "" for c in comments
               if (c.get("user") or {}).get("login") != qa_login]
     blocked = evaluate_proof_record(head_branch, proof, bound, others)
@@ -2165,7 +2394,13 @@ def _decide(
 
     # Condition S (DRE-4103): this pull request's own verdicts say merge, but
     # a merge also lands every open pull request its branch carries.
-    blocked = evaluate_stack(stack, branch_commits, pr_number, qa_login)
+    blocked = evaluate_stack(stack, branch_commits, pr_number, qa_login,
+                             head_sha)
+    # DRE-10751: past the compare's cap, what the longer check cost is said
+    # on whatever is decided from here on.
+    late_note = stack_note(stack, branch_commits, pr_number, head_sha)
+    if late_note:
+        late_notes.append(late_note)
     if blocked:
         return _decided(blocked)
 
@@ -2197,7 +2432,23 @@ def _decide(
     if blocked:
         return _decided(blocked)
 
-    if carried:
+    # Condition G (DRE-10719), last: a change to the stage mark merges only
+    # on a verified CEO decision, in every repo, whatever its stage.
+    if stage_change:
+        blocked = evaluate_stage_decision(stage_decision, stage_decision_reason,
+                                          unread=stage_unread)
+        if blocked:
+            return _decided(blocked)
+
+    if not reviewed:
+        # The verdict is named by its first line with every verdict marker
+        # taken out: this reason may be quoted into a comment the gate reads.
+        named = " ".join(without_verdict_markers(critic_line or "").split())
+        reason = (
+            "CI green — prelaunch: merged without waiting for review "
+            f"(critic: {named or 'no verdict'}) — merge as qa-bot"
+        )
+    elif carried:
         reason = (
             f"CI green + critic APPROVE bound to {critic_sha or head_sha}, "
             f"carried to head {head_sha}: the PR's own changes are unchanged "
@@ -2206,6 +2457,7 @@ def _decide(
     else:
         reason = f"CI green + critic APPROVE bound to {head_sha} — merge as qa-bot"
     decision = _decided(Decision("merge", reason))
+    decision.skipped_review = not reviewed
     if note:
         decision.notes.append(note)
     # DRE-2416: freshness is not a gate, but a behind-base merge is
@@ -2343,6 +2595,32 @@ def build_parser() -> argparse.ArgumentParser:
                         help="the repository's default_branch, as GitHub "
                              "reports it. Empty or unreadable with --base-ref "
                              "passed is UNKNOWN, and holds")
+    # The release stage (DRE-10719) — optional; omitting it decides as
+    # `live` and, on a stop at condition 2, prints `stage=ask`.
+    parser.add_argument("--stage", default=None,
+                        help="the repo's effective stage as `release_stage.py "
+                             "read --repo` prints it from the default branch: "
+                             "prelaunch does not wait for the critic; "
+                             "anything else is live")
+    parser.add_argument("--stage-change", action="store_true",
+                        help="the pull request changes `stage` or "
+                             "`stage_decisions` in its release.json "
+                             "(release_stage.changes_stage) — gated as live, "
+                             "and merged only on a verified decision")
+    parser.add_argument("--stage-decision", default=None,
+                        help="`release_stage.py verify-decision`'s answer for "
+                             "the decision the pull request proposes "
+                             "(verified | unverified | unknown), passed only "
+                             "on a stage change; passed, it is one. Anything "
+                             "but verified waits for a person")
+    parser.add_argument("--stage-decision-reason", default="",
+                        help="the decision check's own reason= line, quoted "
+                             "in the decision's reason")
+    parser.add_argument("--stage-unread", action="store_true",
+                        help="the pull request's release.json could not be "
+                             "read on both sides, so whether it changes the "
+                             "stage is unknown — gated as a stage change, and "
+                             "held until a read succeeds")
     return parser
 
 
@@ -2700,6 +2978,10 @@ def main(argv=None) -> int:
         verifier_scope=verifier_scope,
         base_ref=args.base_ref, default_branch=args.default_branch,
         pr_files=pr_files,
+        stage=args.stage, stage_change=args.stage_change,
+        stage_decision=args.stage_decision,
+        stage_decision_reason=args.stage_decision_reason,
+        stage_unread=args.stage_unread,
     )
     if body_note:
         decision.notes.append(body_note)
@@ -2730,6 +3012,14 @@ def main(argv=None) -> int:
     # The workflow reads the card once and runs the decision again with it.
     if decision.ask_verifier_scope:
         print("verifier_scope=ask")
+    # DRE-10719: only on a stop at condition 2 decided with no --stage.
+    # The workflow reads the stage once and runs the decision again with it.
+    if decision.ask_stage:
+        print("stage=ask")
+    # DRE-10719: only on a prelaunch merge with no critic APPROVE bound to
+    # the head — the workflow's after-merge note and follow-up filer.
+    if decision.skipped_review:
+        print("skipped_review=true")
     return 0
 
 

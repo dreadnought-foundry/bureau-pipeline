@@ -36,6 +36,10 @@ payload), it selects, identity-filters, and renders into one markdown file:
     line — STATUS_OVERRIDE when a decision answers the latest blocker
     (implement per it, do not re-escalate) or STATUS_UNANSWERED when the
     blocker is still the newest relevant item (hold; do not re-derive it).
+    One exception reads the pull request rather than the thread (DRE-10840):
+    STATUS_ANSWERED_BY_PUSH when the latest blocker is a conflict-budget
+    hold, the head has moved off the commit it was held at, and GitHub
+    positively reports no conflict (see conflict_hold_answered_by_push).
     No blocker → no decision scope: a stray "**Operator decision**" comment
     with nothing to answer steers nothing.
 
@@ -51,7 +55,9 @@ Contract with agent-fix.yml:
   argv: --comments-file (raw REST payload of
     GET /repos/{repo}/issues/{pr}/comments — a flat array, or the
     array-of-pages `gh api --paginate --slurp` emits), --worker-login,
-    --out (the markdown file the fix prompt reads); or --answer-format
+    --out (the markdown file the fix prompt reads), and optionally
+    --head-sha and --merge-state (the pull request's head and GitHub's
+    mergeStateStatus, resolve_fix_pr.sh's outputs — DRE-10840); or --answer-format
     alone, which prints ANSWER_FORMAT (the copy-pasteable instructions
     every parking blocker comment quotes) and exits; or --decision-trigger
     with --comments-file/--worker-login, which decides whether a
@@ -195,6 +201,56 @@ STATUS_OVERRIDE = (
 STATUS_UNANSWERED = (
     "STATUS: the latest blocker is UNANSWERED — hold; do not re-derive or "
     "repeat it."
+)
+
+# A conflict-budget hold answered by a push (DRE-10840). Twice on 2026-12-14
+# (DeltaSolv PRs #378 and #350, cards DRE-10678 and DRE-10677) the conflict
+# budget ran out, a person merged main into the branch by hand, the pull
+# request stopped being conflicted — and the fix agent still refused the
+# critic's findings because "the prior blocker still awaits the operator's
+# answer". The conflict the hold asked about was already resolved, by a
+# person, on the branch.
+#
+# So the hold reads as answered when the latest blocker is this hold, no
+# Operator decision follows it (a decision still wins), the head is any
+# commit other than the one the hold was posted at, and GitHub POSITIVELY
+# reports no conflict. Ancestry is not checked: GitHub's merge state already
+# describes the new head itself, and resolve_fix_pr.sh's standing-hold check
+# releases a hold on any other head the same way (DRE-7506).
+#
+# CONFLICT_HOLD_PREFIX is the hold's own opening, as resolve_fix_pr.sh posts
+# it (pinned by tests/test_resolve_fix_pr.py). HELD_AT_RE is the same
+# pattern the standing-hold check reads the held commit with; a hold posted
+# before DRE-7506 carries no such line and is never released here.
+CONFLICT_HOLD_PREFIX = f"{BLOCKER_PREFIX} Conflict-resolution budget exhausted"
+HELD_AT_RE = re.compile(r"^Held at commit ([0-9a-f]{40})\.", re.M)
+_HEAD_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# The merge states GitHub reports only after it has computed the merge and
+# found no conflict. DIRTY keeps the hold, and so does every state that means
+# GitHub has not worked it out yet — UNKNOWN (common right after a push),
+# DRAFT, empty, absent, or any value not listed here. The run never waits or
+# reads again: the next fix run reads the state afresh. That run can, because
+# the rule reads past the loop's own repeats of the hold (is_hold_repeat) — a
+# run that read UNKNOWN and repeated the hold does not disarm it.
+NOT_CONFLICTED_STATES = frozenset(
+    {"CLEAN", "UNSTABLE", "BLOCKED", "BEHIND", "HAS_HOOKS"}
+)
+# The loop's own restatement of a standing hold: the 🛑 receipt
+# report_fix_result.sh posts ("🛑 Fix attempt N blocked: <reason>") when the
+# agent followed step 1b and wrote that the prior blocker still awaits the
+# operator's answer. HOLD_REPEAT_PHRASE is step 1b's own wording (pinned by
+# tests/test_fix_thread_context.py against agent-fix.yml); the match is on
+# the first line only, case-insensitive, with either apostrophe.
+HOLD_REPEAT_PHRASE = "still awaits the operator's answer"
+_FIX_ATTEMPT_BLOCKED_RE = re.compile(
+    rf"^{re.escape(BLOCKER_PREFIX)} Fix attempt \d+ blocked:")
+# The words step 1b of the fix prompt keys on (pinned by
+# tests/test_fix_thread_context.py against agent-fix.yml).
+ANSWERED_BY_PUSH_PHRASE = "was answered by a push"
+STATUS_ANSWERED_BY_PUSH = (
+    "STATUS: the conflict-budget hold at {held} " + ANSWERED_BY_PUSH_PHRASE
+    + " — the head is now {head} and GitHub reports {state}, not a conflict. "
+    "Go on to the findings; do not repeat the hold."
 )
 
 
@@ -388,6 +444,64 @@ def decision_consumed(comments, decision: dict, worker_login: str) -> bool:
         for i, c in enumerate(comments)
         if i > at
     )
+
+
+def is_hold_repeat(c: dict, worker_login: str) -> bool:
+    """True for the loop's own repeat of a standing hold (DRE-10840): a
+    worker-bot "🛑 Fix attempt N blocked:" whose first line says the prior
+    blocker still awaits the operator's answer. It restates the hold before
+    it, so it is not a new question. Author-gated, like is_noop_notice."""
+    line = first_line(c.get("body")).replace("\u2019", "'")
+    return (
+        _is_worker(c, worker_login)
+        and bool(_FIX_ATTEMPT_BLOCKED_RE.match(line))
+        and HOLD_REPEAT_PHRASE in line.lower()
+    )
+
+
+def _latest_hold_index(comments, worker_login: str) -> int:
+    """_latest_blocker_index, reading past the loop's own repeats of a
+    standing hold (is_hold_repeat): the newest blocker that asks something."""
+    latest = -1
+    for i, c in enumerate(comments):
+        if (_is_worker(c, worker_login)
+                and first_line(c.get("body")).startswith(BLOCKER_PREFIX)
+                and not is_hold_repeat(c, worker_login)):
+            latest = i
+    return latest
+
+
+def conflict_hold_answered_by_push(
+    comments, worker_login: str, head_sha: Optional[str],
+    merge_state: Optional[str],
+) -> Optional[str]:
+    """The commit a conflict-budget hold was posted at, when a push has
+    answered that hold (DRE-10840); None in every other case.
+
+    All five must hold: no Operator decision answers the latest blocker; the
+    latest blocker, read past the loop's own repeats of it (_latest_hold_index),
+    opens with CONFLICT_HOLD_PREFIX; its own `Held at commit <sha>.` line
+    names the held commit; the head is a full sha other than that one; and
+    GitHub's merge state is one it reports only without a conflict. Anything
+    missing or unrecognized keeps the hold, exactly as before this rule."""
+    if operator_decision(comments, worker_login) is not None:
+        return None
+    latest = _latest_hold_index(comments, worker_login)
+    if latest < 0:
+        return None
+    body = comments[latest].get("body") or ""
+    if not first_line(body).startswith(CONFLICT_HOLD_PREFIX):
+        return None
+    held = HELD_AT_RE.search(body)
+    if held is None:
+        return None
+    if not head_sha or not _HEAD_SHA_RE.match(head_sha):
+        return None
+    if head_sha == held.group(1):
+        return None
+    if merge_state not in NOT_CONFLICTED_STATES:
+        return None
+    return held.group(1)
 
 
 def standing_decision(comments, worker_login: str) -> Optional[dict]:
@@ -584,10 +698,26 @@ def _heading(c: dict) -> str:
     return f"{login} — {when}"
 
 
-def render(comments, worker_login: str) -> str:
+def _status(comments, worker_login: str, decision, head_sha, merge_state) -> str:
+    """The one status line under the blockers: a decision overrides; a
+    conflict hold a push answered is released (DRE-10840); else unanswered."""
+    if decision:
+        return STATUS_OVERRIDE
+    held = conflict_hold_answered_by_push(
+        comments, worker_login, head_sha, merge_state)
+    if held:
+        return STATUS_ANSWERED_BY_PUSH.format(
+            held=held, head=head_sha, state=merge_state)
+    return STATUS_UNANSWERED
+
+
+def render(comments, worker_login: str, head_sha: Optional[str] = None,
+           merge_state: Optional[str] = None) -> str:
     """The markdown the fix prompt reads. Sections are selected here by
     identity + ordering; bodies are fenced data. The prompt — never the
-    fenced text — grants each section its authority."""
+    fenced text — grants each section its authority. `head_sha` and
+    `merge_state` are the pull request's, as resolve_fix_pr.sh read them;
+    without both a conflict hold is never read as answered (DRE-10840)."""
     blockers = prior_blockers(comments, worker_login)
     decision = operator_decision(comments, worker_login)
     context = human_context(comments, worker_login)
@@ -611,7 +741,10 @@ def render(comments, worker_login: str) -> str:
         ]
         for i, c in enumerate(blockers, 1):
             out += [f"### Blocker {i} — {_heading(c)}", _fenced(c.get("body")), ""]
-        out += [STATUS_OVERRIDE if decision else STATUS_UNANSWERED, ""]
+        out += [
+            _status(comments, worker_login, decision, head_sha, merge_state),
+            "",
+        ]
     else:
         out += [
             "## Prior fix-loop blocker comments",
@@ -678,6 +811,11 @@ def main(argv=None) -> int:
     # had one, and the render path's argv must not move under the workflow
     # steps and product-repo stubs that already call it.
     parser.add_argument("--decision-trigger", action="store_true")
+    # The pull request's head and GitHub's merge state, from
+    # resolve_fix_pr.sh's outputs (DRE-10840). Optional: every other caller
+    # renders exactly what it rendered before.
+    parser.add_argument("--head-sha")
+    parser.add_argument("--merge-state")
     args = parser.parse_args(argv)
 
     if args.answer_format:
@@ -736,16 +874,27 @@ def main(argv=None) -> int:
         return 2
 
     with open(args.out, "w", encoding="utf-8") as fh:
-        fh.write(render(comments, args.worker_login))
+        fh.write(render(
+            comments, args.worker_login, args.head_sha, args.merge_state))
 
-    # Counts only — never bodies (DRE-1996 log-amplification rule).
+    # Counts only — never bodies (DRE-1996 log-amplification rule). The
+    # answered-by-a-push receipt carries two shas and a state word: A was
+    # matched as 40 hex, B as 40 hex from GitHub's API, and the state is one
+    # of NOT_CONFLICTED_STATES (DRE-10840).
     decision = operator_decision(comments, args.worker_login)
+    held = conflict_hold_answered_by_push(
+        comments, args.worker_login, args.head_sha, args.merge_state)
+    receipt = (
+        f", conflict hold at {held[:8]} answered by push to "
+        f"{args.head_sha[:8]} ({args.merge_state})"
+        if held else ""
+    )
     print(
         f"fix-thread: {len(prior_blockers(comments, args.worker_login))} "
         f"prior blocker(s), operator decision "
         f"{'present' if decision else 'absent'}, "
         f"{len(human_context(comments, args.worker_login))} human context "
-        f"comment(s) → {args.out}"
+        f"comment(s){receipt} → {args.out}"
     )
     return 0
 

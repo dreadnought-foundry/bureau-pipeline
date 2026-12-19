@@ -27,6 +27,12 @@ release that has not happened on this repo — no build card of the card's epic
 has merged here — so no time can be read yet. That one does not clear on the
 next sweep by itself, so the card says what ends it.
 
+An eighth came with DRE-10856: `waits-for-stable`, said once when a card's
+own `**Waits for stable:** DRE-N` line names a merge bureau-pipeline's
+`stable` tag does not carry yet, or a card that has not merged
+(`scripts/stable_wait.py`). It is a declared wait too, never clocked: a stuck
+channel raises its own alert (`scripts/channel_hold.py`).
+
 `SAYS_WHY` is every opener a Queued card's thread may carry as the sweep's
 answer for why it has not moved: this module's, the hold stamp, the agent
 blocker's marker, and the ten refusals that already post once. The PROOF card
@@ -69,11 +75,15 @@ OBSERVE_AFTER = "observe-after"
 #: absolute time on the line. Its own key, so the time is still told once
 #: the release happens.
 OBSERVE_AFTER_RELEASE = "observe-after-release"
+#: The card's own `Waits for stable:` line names a merge bureau-pipeline's
+#: `stable` tag does not carry yet (DRE-10856): a declared wait for the
+#: channel, which the first pass after `stable` carries the merge ends.
+WAITS_FOR_STABLE = "waits-for-stable"
 
 #: Every reason the comment may name, in the order `promote_ready` meets them
 #: at the budget exit and after it.
 REASONS = (WIP_CAP, HELD, EPIC_NOT_ACTIVE, EPIC_GATE, EPIC_CAP_QUEUED, OBSERVE_AFTER,
-           OBSERVE_AFTER_RELEASE)
+           OBSERVE_AFTER_RELEASE, WAITS_FOR_STABLE)
 
 # `reconcile` owns these two, and importing it here would be a cycle — it
 # imports this module. `tests/test_promotion_wait.py` pins both to the
@@ -163,13 +173,16 @@ def budget_reason(labels, bodies, epic_admits: bool) -> str | None:
 def notice(reason: str, card: str, *, epic: str | None = None,
            epic_lane: str | None = None, active: int | None = None,
            cap: int | None = None, at: str | None = None,
-           line: str | None = None, repo: str | None = None) -> str:
+           line: str | None = None, repo: str | None = None,
+           named: str | None = None, sha: str | None = None) -> str:
     """The comment for `reason`: its first line the contract's, then what the
     card waits on and what releases it, in plain words. `at` and `line` are
     `observe-after`'s: the time in PT and the card's line as written, quoted
     in parentheses as the dispatcher's own hold quotes it — a relative line
     carries em-dashes of its own. `observe-after-release` takes `line`,
     `epic` and `repo`, the repo whose build merge the line counts from.
+    `waits-for-stable` takes `line`, `named` — the card the line names — and
+    `sha`, that card's merge commit, None while it has not merged.
 
     `observe-after` is said once per card, with the time read on the pass
     that said it. A relative line's time counts from the epic's newest build
@@ -227,6 +240,17 @@ def notice(reason: str, card: str, *, epic: str | None = None,
                     "ahead. If the epic's builds ship on another repo, their merges "
                     "never count here: a person rewrites the line with an "
                     "absolute time, `Observe after: <YYYY-MM-DD> <HH:MM> PT`.")
+    elif reason == WAITS_FOR_STABLE:
+        first = (f"{card} is ready, and its card says it waits until "
+                 f"bureau-pipeline's `stable` tag carries {named}'s merge.")
+        state = (f"`stable` does not carry {named}'s merge {sha[:7]} yet" if sha
+                 else f"{named} has not merged yet")
+        waits = (f"its own `Waits for stable:` line (`{line}`): {state}. Until "
+                 "then the change it needs is not live where this card's build "
+                 "would call it, so it stays in Queued.")
+        releases = (f"bureau-pipeline's `stable` tag moving to a commit that "
+                    f"carries {named}'s merge. The first sweep after that "
+                    "promotes it as usual.")
     else:  # EPIC_CAP_QUEUED — key() refused anything else above
         first = f"{card} waits on its epic {epic}, which the epic cap has queued in line."
         waits = (f"a place under the epic cap for epic {epic}, which waits its "

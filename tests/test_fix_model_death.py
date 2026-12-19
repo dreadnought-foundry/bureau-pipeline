@@ -270,7 +270,7 @@ class CliTest(unittest.TestCase):
 
 def report_step() -> str:
     src = step_shell.workflow_source(WORKFLOW)
-    m = re.search(r"name:\s*Report\b(.*?)(?:\n      - name:|\Z)", src, re.S)
+    m = re.search(r"name:\s*Report\n(.*?)(?:\n      - name:|\Z)", src, re.S)
     if not m:
         raise AssertionError("'Report' step not found in agent-fix.yml")
     return m.group(1)

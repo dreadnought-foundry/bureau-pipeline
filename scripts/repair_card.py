@@ -285,15 +285,23 @@ def card_labels(repo_slug: str) -> list[str]:
 
 
 def card_body(*, workflow_name: str, run_url: str, head_sha: str,
-              repo_slug: str, attempt: int, failing_tests=()) -> str:
+              repo_slug: str, attempt: int, failing_tests=(),
+              broke_main=None) -> str:
     """The card, in the plain English a person reads on the board.
 
     `failing_tests` are the ids `failed_tests.failed_tests` read off the
     failed log (DRE-6870). With none, the body is exactly what it was before
-    they were read."""
+    they were read.
+
+    `broke_main` is the one line `red_main_repair.py breakers` wrote — the
+    merges that broke main, or why none is named (DRE-10718). It goes on its
+    own line, as `**Broke main:** …`, directly under the "What happened"
+    paragraph. With none, or an empty one, the body is exactly today's."""
     listed = [FAILING_TESTS_HEADING, "",
               *(f"- {_code(test_id)}" for test_id in failing_tests),
               ""] if failing_tests else []
+    named = broke_main_markdown(broke_main)
+    breaker = [named, ""] if named else []
     return "\n".join([
         f"**Repo:** {repo_slug}",
         "",
@@ -305,6 +313,7 @@ def card_body(*, workflow_name: str, run_url: str, head_sha: str,
         "critic reviews and the merge gate merges — nobody merges it by hand "
         "(adr-red-main-auto-repair).",
         "",
+        *breaker,
         f"- The failed run: {run_url}",
         f"- Repair attempt {attempt} of 2 for this commit.",
         "",
@@ -327,6 +336,21 @@ def card_body(*, workflow_name: str, run_url: str, head_sha: str,
     ]) + "\n"
 
 
+#: How the card body opens the line `red_main_repair.breakers` writes.
+BROKE_MAIN_LABEL = "**Broke main:**"
+
+
+def broke_main_markdown(line) -> str:
+    """`**Broke main:** …` for one `Broke main:` line, or "" for none.
+
+    One line, always: whatever followed a newline is dropped, so the file
+    can never add a second line to the card."""
+    first = (str(line or "").strip().splitlines() or [""])[0].strip()
+    for label in (BROKE_MAIN_LABEL, red_main_repair.BROKE_MAIN):
+        first = first.removeprefix(label).strip()
+    return f"{BROKE_MAIN_LABEL} {first}" if first else ""
+
+
 def verdict_why(run_url: str, attempt: int) -> str:
     """Why this card is not the fleet's to dispatch, in one sentence."""
     return (
@@ -347,7 +371,7 @@ def attempt_note(run_url: str, attempt: int) -> str:
 
 def open_card(*, repo_slug: str, workflow_name: str, head_sha: str,
               run_url: str, attempt: int, fallback_branch: str,
-              ops=None, failing_tests=()) -> dict:
+              ops=None, failing_tests=(), broke_main=None) -> dict:
     """File (or find) the repair's card and name its branch. NEVER raises.
 
     Returns `{card, card_url, branch, card_owed, note}`. `card_owed` is the
@@ -356,6 +380,8 @@ def open_card(*, repo_slug: str, workflow_name: str, head_sha: str,
 
     `failing_tests` ride into a NEW card's body (DRE-6870). A card found open
     is attempt 2 at the same commit, and keeps the list attempt 1 wrote.
+    `broke_main` rides into a new card's body the same way, and a card found
+    open keeps the body it was filed with (DRE-10718).
     """
     ops = ops or _Ops()
     title = card_title(workflow_name, head_sha)
@@ -380,7 +406,8 @@ def open_card(*, repo_slug: str, workflow_name: str, head_sha: str,
             title,
             card_body(workflow_name=workflow_name, run_url=run_url,
                       head_sha=head_sha, repo_slug=repo_slug, attempt=attempt,
-                      failing_tests=failing_tests),
+                      failing_tests=failing_tests,
+                      broke_main=broke_main),
             repo_slug=repo_slug,
             labels=card_labels(repo_slug),
             lane=LANE,
@@ -1299,6 +1326,20 @@ def _logged_failing_tests(path: str) -> list[str]:
     return failed_tests.failed_tests(log_text)
 
 
+def _broke_main_line(path: str):
+    """The `Broke main:` line in the file at `path`, or None — never a raise:
+    a naming step that wrote nothing must not cost the repair its card."""
+    if not path:
+        return None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError as exc:
+        print(f"repair card: the Broke main line {path} could not be read "
+              f"({exc}) — the card names no merge", file=sys.stderr)
+        return None
+
+
 def _settle_cli(args) -> int:
     """`settle` by hand. Exit 1 only on a write the board refused — an UNKNOWN
     is a reading this run did not get, said out loud, and not a failure."""
@@ -1325,6 +1366,9 @@ def main(argv: list[str]) -> int:
     o.add_argument("--log-file", default="",
                    help="the failed run's saved log; its failing test ids "
                         "are listed on a new card (DRE-6870)")
+    o.add_argument("--broke-main-file", default="",
+                   help="the line `red_main_repair.py breakers` wrote; it "
+                        "goes under What happened on a new card (DRE-10718)")
     s = sub.add_parser("settle")
     s.add_argument("--repo", required=True, help="the card's repo slug")
     s.add_argument("--github-repo", default=os.environ.get("REPO", ""),
@@ -1363,6 +1407,7 @@ def main(argv: list[str]) -> int:
             head_sha=args.head_sha, run_url=args.run_url, attempt=args.attempt,
             fallback_branch=args.fallback_branch,
             failing_tests=_logged_failing_tests(args.log_file),
+            broke_main=_broke_main_line(args.broke_main_file),
         )
     sys.stdout.write(outputs(result))
     print(

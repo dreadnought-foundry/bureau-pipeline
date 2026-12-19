@@ -1,4 +1,4 @@
-"""The Delegated Acts run and its three stubs (DRE-10080).
+"""The Delegated Acts run and its acts' stubs (DRE-10080).
 
 `.github/workflows/delegated-acts.yml` is the wiring the three acts of
 DRE-9959 run on: hourly on a minute no other workflow here fires on, and on a
@@ -10,8 +10,11 @@ carries neither. A dispatch that names `restore_card` makes the `Mandate
 cancel` step run only `restore "$RESTORE_CARD"`, the input reaching the shell
 through env and never through an expression in a `run:` script.
 
-Every act is still a stub: `scripts/self_answer.py`, `scripts/mandate_intake.py`
-and `scripts/mandate_cancel.py` print one line and exit 0 for every command.
+`scripts/self_answer.py` (DRE-10082, tests/test_self_answer.py),
+`scripts/mandate_intake.py` (DRE-10083, tests/test_mandate_intake.py) and
+`scripts/mandate_cancel.py` (DRE-10084, tests/test_mandate_cancel.py) are all
+built; no stub is left. The cancel is held to reading Linear only through its
+module, never with no switch set to write.
 
 Every test reads the LIVE files. Each step's shell is EXECUTED under bash with
 a stub `python3` on the PATH that records every call, so the commands a step
@@ -321,6 +324,9 @@ def test_one_acts_failure_does_not_cost_the_next_act_its_pass():
 # ── the stubs ───────────────────────────────────────────────────────────── #
 
 COMMANDS = (["sweep"], ["replay", "--post"])
+#: The steps whose module is still a stub: none — DRE-10082 built the
+#: self-answer, DRE-10083 the Intake exit, DRE-10084 the mandate cancel.
+STUBS: dict = {}
 
 
 def _stub(module: str, argv: list[str], env: dict | None = None):
@@ -331,9 +337,9 @@ def _stub(module: str, argv: list[str], env: dict | None = None):
 
 
 @pytest.mark.parametrize("argv", COMMANDS, ids=" ".join)
-@pytest.mark.parametrize("name", list(STEPS))
+@pytest.mark.parametrize("name", list(STUBS))
 def test_each_stub_prints_its_one_line_and_exits_zero(name, argv):
-    module, switch, tag = STEPS[name]
+    module, switch, tag = STUBS[name]
     for live in ("", "true"):
         done = _stub(module, argv, {switch: live})
         assert done.returncode == 0, done.stdout + done.stderr
@@ -341,18 +347,26 @@ def test_each_stub_prints_its_one_line_and_exits_zero(name, argv):
         assert done.stderr == ""
 
 
-def test_the_cancel_stub_takes_a_restore_and_prints_the_same_line():
+def test_the_cancel_act_is_no_longer_a_stub_and_names_no_card_with_none_set():
     module, switch, tag = STEPS["Mandate cancel"]
-    done = _stub(module, ["restore", "DRE-4242"], {switch: "true"})
+    done = _stub(module, ["sweep"], {switch: "", "GROOM_PROPOSAL_CARD": ""})
     assert done.returncode == 0, done.stdout + done.stderr
-    assert done.stdout == f"{tag} {STUB_WORDS}\n"
+    assert done.stdout == (f"{tag} shadow — no proposal card: GROOM_PROPOSAL_CARD names "
+                           "none; nothing read, nothing moved\n")
+    assert STUB_WORDS not in (ROOT / module).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("name", list(STEPS))
-def test_each_stub_spells_its_tag_as_one_constant_and_imports_no_linear_client(name):
+def test_each_act_spells_its_tag_as_one_constant(name):
     module, _switch, tag = STEPS[name]
     source = (ROOT / module).read_text(encoding="utf-8")
     assert re.search(rf'^TAG = "{re.escape(tag)}"$', source, re.M), module
+
+
+@pytest.mark.parametrize("name", list(STUBS))
+def test_each_stub_imports_no_linear_client(name):
+    module, _switch, _tag = STUBS[name]
+    source = (ROOT / module).read_text(encoding="utf-8")
     assert "linear_ops" not in source and "door_reads" not in source, module
 
 
@@ -382,8 +396,27 @@ def test_the_proof_reach_declares_each_steps_log_lines():
         when = entry["when"]
         assert "DRE-10080" in when and "delegated-acts.yml" in when, tag
         assert f"`{name}`" in when, (tag, name)
-        assert f"`{tag} {STUB_WORDS}`" in when, tag
+        if name in STUBS:
+            assert f"`{tag} {STUB_WORDS}`" in when, tag
+        elif name == "Mandate cancel":
+            assert f"`{tag} {STUB_WORDS}`" in when, tag
+            assert "Until DRE-10084 replaced the stub" in when, tag
+            assert "Since DRE-10084" in when, tag
+        else:
+            assert STUB_WORDS not in when, tag
     assert proof_reach.check(ROOT) == []
+
+
+def test_the_self_answer_spells_its_tag_as_one_constant():
+    source = (ROOT / STEPS["Self-answer"][0]).read_text(encoding="utf-8")
+    assert re.search(r'^TAG = "self-answer:"$', source, re.M)
+
+
+def test_the_built_intake_exit_spells_its_tag_as_one_constant():
+    module, _switch, tag = STEPS["Mandate Intake exit"]
+    source = (ROOT / module).read_text(encoding="utf-8")
+    assert re.search(rf'^TAG = "{re.escape(tag)}"$', source, re.M), module
+    assert STUB_WORDS not in source
 
 
 # ── the watcher and the receipts check ──────────────────────────────────── #
@@ -401,6 +434,19 @@ def test_the_medic_watches_it_and_says_why_a_retry_is_safe():
     found = re.search(r"#\s*Delegated Acts \(DRE-10080\)(.*?)(?:\n#\s*\n|\Z)", header, re.S)
     assert found, "the medic stub's header has no Delegated Acts paragraph"
     assert "Retrying it is safe" in found.group(1)
+
+
+def test_the_header_calls_each_stub_a_stub_and_no_built_act_one():
+    # The header is what an operator reads to judge a re-run or a switch: an act
+    # it calls a stub reads as writing nothing, so it must name exactly STUBS.
+    header = WORKFLOW.read_text(encoding="utf-8").split("\nname:", 1)[0]
+    flat = re.sub(r"\s*\n#\s*", " ", header)
+    named = re.findall(r"THE ([A-Z][A-Z -]*?) IS STILL A STUB", flat)
+    assert sorted(n.lower() for n in named) == sorted(n.lower() for n in STUBS), named
+    assert "STILL STUBS" not in flat
+    for name in STEPS:
+        if name not in STUBS:
+            assert f"THE {name.upper()} IS STILL A STUB" not in flat, name
 
 
 def test_the_header_carries_the_premortem_the_cost_and_how_to_stop_it():

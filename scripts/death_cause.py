@@ -95,7 +95,8 @@ _BODY_FIELDS = ("result", "errors")
 
 # throttled — the ACCOUNT was rate-limited. The status, the body's own
 # sentence, or the API's error type.
-_THROTTLED_STATUSES = ("429",)
+#: Public: `execution_result.refusal_reading` reads it as a busy status.
+THROTTLED_STATUSES = ("429",)
 _THROTTLED_SIGNATURES = (
     "would exceed your account's rate limit",
     "rate_limit_error",
@@ -202,7 +203,7 @@ def cause(record: dict | None) -> str | None:
         return REVOKED
     if any(sig in lowered for sig in _CAPPED_SIGNATURES):
         return CAPPED
-    if status in _THROTTLED_STATUSES or any(
+    if status in THROTTLED_STATUSES or any(
         sig in lowered for sig in _THROTTLED_SIGNATURES
     ):
         return THROTTLED

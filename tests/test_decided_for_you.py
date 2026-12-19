@@ -11,6 +11,15 @@ What this file proves:
 * the four writers' REAL output for a sample card is each read as its kind —
   the planner's one-off stamp, the PARKED routing verdict, the mid-epic
   addition verdict and the Alarm Repair's `repaired` receipt;
+* the three delegated acts' receipts (DRE-10079, epic DRE-9959) — the
+  self-answer, the mandate Intake exit and the groomer's cancellation — are
+  read as `self-answered`, `intake-exit` and `groomer-canceled`. Their writers
+  land in sibling cards, so until then each is held to the receipt first line
+  the epic's contract states, composed through `pipeline_act.receipt` exactly
+  as its poster will compose it; the sibling that lands the writer swaps the
+  contract's line for its real output here;
+* each new kind's `words` is the contract's sentence word for word, read from
+  the file, because the CEO's morning email shows it under each row;
 * their near neighbors are not: a hand stamp, an epic stamp, a FLEET verdict,
   a mid-epic amendment and the other three Alarm Repair receipts;
 * every opener and requires string in the table is a line prefix of what its
@@ -45,6 +54,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import alarm_repair  # noqa: E402
 import decided_for_you  # noqa: E402
 import mid_epic  # noqa: E402
+import pipeline_act  # noqa: E402
 import planning_shape  # noqa: E402
 import routing_verdict  # noqa: E402
 
@@ -84,12 +94,75 @@ def _repaired() -> str:
         alarm_repair.PIPELINE)
 
 
+# The three delegated acts (DRE-9959). Their posters are sibling cards, so the
+# body is the receipt the epic's contract states — its first line and the
+# lines after it — composed through `pipeline_act.receipt` as each poster
+# will compose it, trailer and all.
+
+
+def _self_answered() -> str:
+    return pipeline_act.receipt("self-answer", (
+        "🤝 self-answer: DRE-1234 — took its own recommendation under the "
+        "mandate of Loops\n"
+        "**Recommendation taken:** Keep it a week\n"
+        "**Check:** agreed — the export can be switched back on in a minute.\n"
+        "**Asked:** 2026-12-09 08:00 PT"))
+
+
+def _intake_exit() -> str:
+    return pipeline_act.receipt("mandate-intake", (
+        "🚪 mandate-intake: DRE-1234 — left Intake for Planning without a batch "
+        "approval, under the mandate of Loops\n"
+        "**Proposal:** a1b2c3d4"))
+
+
+def _groomer_canceled() -> str:
+    return pipeline_act.receipt("mandate-cancel", (
+        "🗑 mandate-cancel: DRE-1234 — canceled by the groomer under the mandate "
+        "of Loops; restorable until 2027-01-08 PT\n"
+        "**Reason:** shipped already under DRE-1200\n"
+        "**From:** Intake\n"
+        "**Week:** 3 of 10 for Loops\n"
+        "**To restore:** write on this card in the console (Write on this card) "
+        "by 2027-01-08 PT and it goes back to Intake"))
+
+
+def _restored() -> str:
+    return pipeline_act.receipt(
+        "mandate-cancel-restored", "↩️ mandate-cancel-restored: DRE-1234 — back to Intake")
+
+
 #: Each kind's writer, by kind id — the outputs the table is held to.
 WRITERS = {
     "one-off": _one_off,
     "parked": _parked,
     "mid-epic-addition": _addition,
     "alarm-repaired": _repaired,
+    "self-answered": _self_answered,
+    "intake-exit": _intake_exit,
+    "groomer-canceled": _groomer_canceled,
+}
+
+#: The three new kinds' `words`, word for word as the contract's
+#: Decided-for-you bullet gives them (DRE-9959).
+CONTRACT_WORDS = {
+    "self-answered": (
+        "A build agent's question waited four hours under your mandate, a "
+        "separate check agreed the answer could be undone, and the pipeline "
+        "took the agent's own recommendation in your place."),
+    "intake-exit": (
+        "This card was filed under an initiative you signed a mandate for, so "
+        "it left Intake for Planning without waiting for your batch approval."),
+    "groomer-canceled": (
+        "The groomer canceled this card under your mandate, and any word from "
+        "you on it in the console within 30 days puts it back in Intake."),
+}
+
+#: The three new kinds' openers, as the contract's bullet names them.
+CONTRACT_OPENERS = {
+    "self-answered": "🤝 self-answer:",
+    "intake-exit": "🚪 mandate-intake:",
+    "groomer-canceled": "🗑 mandate-cancel:",
 }
 
 
@@ -131,9 +204,46 @@ class TestTable:
             assert isinstance(kind["requires"], list)
             assert kind["opener"].strip() and kind["words"].strip()
 
-    def test_the_four_kinds_today_in_order(self):
+    def test_the_seven_kinds_today_in_order(self):
+        # The three delegated acts' kinds come after the four that were there.
         assert [k["id"] for k in decided_for_you.kinds()] == [
-            "one-off", "parked", "mid-epic-addition", "alarm-repaired"]
+            "one-off", "parked", "mid-epic-addition", "alarm-repaired",
+            "self-answered", "intake-exit", "groomer-canceled"]
+
+    def test_the_four_kinds_that_were_there_are_unchanged(self):
+        before = {
+            "one-off": ("🧩 planning-shape: **one-off** —",
+                        ["**Stamped by:** `planner`"],
+                        "The planning run judged this card a one-off and sent "
+                        "it straight to be built, with no plan for you to "
+                        "approve."),
+            "parked": ("🧭 routing-verdict: **PARKED** —", [],
+                       "The planning run judged this card well-formed and "
+                       "decided not to build it, so it waits until a person "
+                       "revives it."),
+            "mid-epic-addition": ("🔎 mid-epic-verdict: filed as an **addition** to",
+                                  [], "This card joined an epic you had already "
+                                  "approved, without asking you for a new green "
+                                  "light."),
+            "alarm-repaired": ("🔩 alarm-repair: repaired ·", [],
+                               "The Alarm Repair fixed an open alarm by itself."),
+        }
+        rows = {k["id"]: (k["opener"], k["requires"], k["words"])
+                for k in decided_for_you.kinds()}
+        for kind, row in before.items():
+            assert rows[kind] == row, kind
+
+    def test_the_new_kinds_words_are_the_contracts_sentences(self):
+        doc = json.loads(CONFIG.read_text(encoding="utf-8"))
+        rows = {k["id"]: k for k in doc["kinds"]}
+        for kind, words in CONTRACT_WORDS.items():
+            assert rows[kind]["words"] == words, kind
+
+    def test_the_new_kinds_openers_and_requires_are_the_contracts(self):
+        rows = {k["id"]: k for k in decided_for_you.kinds()}
+        for kind, opener in CONTRACT_OPENERS.items():
+            assert rows[kind]["opener"] == opener, kind
+            assert rows[kind]["requires"] == [], kind
 
     def test_kinds_reads_the_file(self):
         doc = json.loads(CONFIG.read_text(encoding="utf-8"))
@@ -144,6 +254,9 @@ class TestTable:
         assert requires["parked"] == []
         assert requires["mid-epic-addition"] == []
         assert requires["alarm-repaired"] == []
+        assert requires["self-answered"] == []
+        assert requires["intake-exit"] == []
+        assert requires["groomer-canceled"] == []
         assert len(requires["one-off"]) == 1
 
     def test_kinds_hands_out_a_copy(self):
@@ -378,6 +491,34 @@ class TestDecisionsOn:
             planning_shape.shape_on([c["body"] for c in thread])
         assert decided_for_you.decisions_on(thread) == []
 
+    def test_the_three_delegated_acts_are_events(self):
+        for kind in ("self-answered", "intake-exit", "groomer-canceled"):
+            assert decided_for_you.LIVENESS[kind] is decided_for_you.LIVENESS[
+                "mid-epic-addition"], kind
+
+    def test_a_later_restore_does_not_un_happen_a_cancellation(self):
+        thread = [_pipeline(_groomer_canceled()), _person("put it back please"),
+                  _pipeline(_restored())]
+        assert decided_for_you.kind_of(_restored()) is None
+        assert decided_for_you.decisions_on(thread) == [
+            ("groomer-canceled", _words("groomer-canceled"))]
+
+    def test_the_other_delegated_act_receipts_are_not_decisions(self):
+        bodies = [
+            _restored(),
+            pipeline_act.receipt("mandate-cancel-tally",
+                                 "🗑 mandate-cancel-tally: a1b2c3d4\nLoops: DRE-1, DRE-2"),
+            pipeline_act.receipt("self-answer-replay",
+                                 "🔁 self-answer-replay: window 2026-11-10 to "
+                                 "2026-12-09 PT · read 4 questions · fingerprint ab12"),
+            pipeline_act.receipt("reversible-check", (
+                "⏪ reversible-check: DRE-1234 — agreed\n"
+                "**Question asked:** 2026-12-09 08:00 PT\n"
+                "**Recommendation checked:** Keep it a week\n"
+                "⏪ Reversible: agreed — it can be undone")),
+        ]
+        assert [decided_for_you.kind_of(b) for b in bodies] == [None] * 4
+
     def test_events_have_no_liveness_question(self):
         # A filed addition and a finished repair happened; a later receipt on
         # the card does not un-happen them.
@@ -389,7 +530,8 @@ class TestDecisionsOn:
     def test_the_docstring_names_the_kinds_with_no_liveness_question(self):
         doc = decided_for_you.decisions_on.__doc__
         for name in ("routing_verdict.retired_fingerprints",
-                     "planning_shape.shape_on", "mid-epic-addition", "alarm-repaired"):
+                     "planning_shape.shape_on", "mid-epic-addition", "alarm-repaired",
+                     "self-answered", "intake-exit", "groomer-canceled", "restore"):
             assert name in doc
 
     def test_every_kind_has_a_declared_liveness_rule(self):
@@ -486,7 +628,7 @@ class TestTableShapeIsEnforced:
 
     def test_the_real_table_loads_again_afterwards(self):
         assert decided_for_you.CONFIG == str(CONFIG)
-        assert len(decided_for_you.kinds()) == 4
+        assert len(decided_for_you.kinds()) == 7
 
 
 # --------------------------------------------------------------------------- #

@@ -37,7 +37,7 @@ WHAT THIS SUITE PINS.
   * The `dispatch-pool:` line names every slot's reading and the rule.
   * The fake hook is header-shaped and cannot express a `/rate_limit` body.
   * The harness probes the sandbox repo its tokens are scoped to; every other
-    consumer probes the repo it runs in, and all eight still pass the selector's
+    consumer probes the repo it runs in, and all ten still pass the selector's
     choice downstream.
   * DRE-2013's degradation is intact: no pool secrets, slot 1, no request.
 """
@@ -78,6 +78,8 @@ CONSUMERS = (
     "agent-fix.yml",
     "plan.yml",
     "harness.yml",
+    "medic.yml",
+    "linear-sync.yml",
 )
 
 
@@ -547,7 +549,7 @@ class EveryConsumerStillPassesTheChoiceDownstreamTest(unittest.TestCase):
                 return i, s
         raise AssertionError(f"{name}: no dispatch_pool.py select step")
 
-    def test_all_eight_consumers_select_and_feed_a_mint_from_the_choice(self):
+    def test_all_ten_consumers_select_and_feed_a_mint_from_the_choice(self):
         # Every pick, not only the first: Verify has a read pick, `read_pool`,
         # beside its worker pick (DRE-9545).
         for name in CONSUMERS:

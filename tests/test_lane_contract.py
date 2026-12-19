@@ -143,6 +143,7 @@ class TestTheFileExists:
             "operator", "reconcile.py", "groomer.py", "plan.yml", "hygiene.py",
             "model-adoption.yml",
             "delegated-acts.yml",  # DRE-9959: the groomer's cancel under a mandate
+            "infra_approval.py",  # DRE-10155: a held or superseded delete question
         )
 
     def test_every_lanes_permitted_writers_are_defined_in_the_glossary(self):

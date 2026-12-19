@@ -72,6 +72,7 @@ class TestTheEighthClassIsDeclared:
             "hygiene.py",
             "model-adoption.yml",
             "delegated-acts.yml",  # DRE-9959: the groomer's cancel under a mandate
+            "infra_approval.py",  # DRE-10155: a held or superseded delete question
         )
 
 

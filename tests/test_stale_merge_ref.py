@@ -918,5 +918,37 @@ class NoIoTest(unittest.TestCase):
             self.assertNotIn(forbidden, source)
 
 
+# --------------------------------------------------------------------------
+# DRE-10707 — the one-line note on the pull request
+# --------------------------------------------------------------------------
+def test_pr_note_is_one_line_opening_with_the_marker():
+    main_sha = "c" * 40
+    note = smr.pr_note(
+        main_sha=main_sha,
+        inherited=["Console backend (pytest)", "scripts unit tests"])
+    assert "\n" not in note.strip()
+    assert note.startswith(smr.marker(main_sha))
+    assert "Console backend (pytest)" in note and "scripts unit tests" in note
+    assert "updated onto the repaired `main`" in note
+    assert main_sha[:8] in note
+
+
+def test_pr_note_keeps_a_check_name_on_one_line():
+    note = smr.pr_note(main_sha="c" * 40,
+                       inherited=["weird\nname"])
+    assert "\n" not in note.strip()
+    assert "weird name" in note
+
+
+def test_pr_note_carries_no_anchor_and_no_verdict_marker():
+    """The anchor is pinned exactly once in this file, in receipt_detail; a
+    verdict-shaped string is an approval credential only the critic writes."""
+    note = smr.pr_note(main_sha="c" * 40, inherited=["test"])
+    assert smr.ANCHOR_PHRASE not in note
+    for marker in ("VERDICT:", "QA Critic", "QA Verifier"):
+        assert marker not in note
+    assert not note.startswith("🛑")
+
+
 if __name__ == "__main__":
     unittest.main()

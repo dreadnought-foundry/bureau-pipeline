@@ -227,3 +227,66 @@ def test_an_error_envelope_names_the_stream_in_its_message(monkeypatch):
     assert "denials=1" in message
     assert len(message) < 1600, "bounded: it rides a log line and a receipt"
     assert caught.value.record is not None, "the record still reaches the fallback reader"
+
+
+# --------------------------------------------------------------------------- #
+# D. the call is given no tools, so its one turn cannot go on one (DRE-10265)  #
+# --------------------------------------------------------------------------- #
+
+# A fake Claude Code on the `CLASSIFY_AGENT_CLI` seam, built from DRE-10251's failure (agent-bureau plan runs
+# 49011823567 and 49012498643, 2026-12-12). Started WITHOUT an empty `--tools`, it writes what those runs recorded:
+# an init with 25 tools, one assistant turn spent on a Bash `tool_use`, then `error_max_turns` at `num_turns` 2.
+# Started WITH `--tools ""`, it writes an init with no tools and the JSON answer.
+_FAKE_CLI = r'''
+import json, sys
+
+argv = sys.argv[1:]
+sys.stdin.read()
+model = argv[argv.index("--model") + 1] if "--model" in argv else "unknown"
+no_tools = any(a == "--tools" and i + 1 < len(argv) and argv[i + 1] == "" for i, a in enumerate(argv))
+
+
+def emit(event):
+    print(json.dumps(event))
+
+
+if not no_tools:
+    emit({"type": "system", "subtype": "init", "model": model, "permissionMode": "default",
+          "tools": ["Tool%d" % i for i in range(24)] + ["Bash"], "mcp_servers": []})
+    emit({"type": "assistant", "message": {"id": "m1", "stop_reason": "tool_use", "content": [
+        {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}})
+    emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "x"}]}})
+    emit({"type": "result", "subtype": "error_max_turns", "is_error": True, "num_turns": 2,
+          "permission_denials": []})
+    sys.exit(1)
+
+answer = json.dumps({"shape": "one-off", "why": "one file, one pull request, and no decision in it",
+                     "tells": [1, 2], "decision": False})
+emit({"type": "system", "subtype": "init", "model": model, "permissionMode": "default", "tools": [],
+      "mcp_servers": []})
+emit({"type": "assistant", "message": {"id": "m1", "stop_reason": "end_turn",
+                                       "content": [{"type": "text", "text": answer}]}})
+emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": answer,
+      "modelUsage": {model: {"inputTokens": 10, "outputTokens": 10}}})
+'''
+
+
+def test_the_cli_argv_empties_the_tool_set_and_keeps_the_one_turn(monkeypatch):
+    monkeypatch.delenv(planning_classify.AGENT_CLI_ENV, raising=False)
+    argv = planning_classify._cli_argv(TOP)
+    assert "--tools" in argv, "`--allowedTools` only pre-approves tools; `--tools` decides which exist"
+    assert argv[argv.index("--tools") + 1] == ""
+    assert argv[argv.index("--max-turns") + 1] == "1"
+
+
+def test_a_card_classified_through_the_real_argv_gets_a_shape_not_a_bash_call(monkeypatch, tmp_path):
+    fake = tmp_path / "fake_claude.py"
+    fake.write_text(_FAKE_CLI, encoding="utf-8")
+    monkeypatch.setenv(planning_classify.AGENT_CLI_ENV, f"{sys.executable} {fake}")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-token")
+    decision = planning_classify.classify(_card(), model=TOP)
+    assert "error_max_turns" not in (decision.refusal or ""), decision.refusal
+    assert not decision.transport, decision.refusal
+    assert decision.refusal is None, decision.refusal
+    assert decision.shape == "one-off"

@@ -283,11 +283,12 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event.workflow_run.event != 'pull_request'
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
-    # 10 until DRE-6496. The mirror check's own step is capped at 15, and the
-    # clone and the install before it take minutes of their own; the rest of
-    # the job is the ten it always had.
-    timeout-minutes: 35
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
+    # 10 until DRE-6496. The mirror check's own step is capped at 26 (15
+    # until DRE-11042), and the clone and the install before it take minutes
+    # of their own; the rest of the job is the ten it always had. 46 = 26 +
+    # those twenty, so the step's limit sits inside the job's.
+    timeout-minutes: 46
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -693,12 +694,15 @@ jobs:
       # line, the harness's duration shape, so the budget is measured on live
       # runs rather than assumed, and under it one line per suite with both
       # runs' totals side by side (DRE-6670). The App token is deliberately
-      # not in this step's environment.
+      # not in this step's environment. DRE-11042: 26 minutes, for the check's
+      # 25 — a first pass and one console re-read on the slowest runner
+      # measured (run 49698990492), with margin; `BUDGET_SECONDS` in
+      # scripts/mirror_check.py carries the figures.
       - name: Run agent-bureau's mirror tests against the candidate
         id: mirror
         if: steps.proof.outputs.promote == 'true'
         continue-on-error: true
-        timeout-minutes: 15
+        timeout-minutes: 26
         env:
           CANDIDATE: ${{ steps.resolve.outputs.candidate }}
           CHANNEL_HEAD: ${{ steps.ancestry.outputs.head }}
@@ -1079,6 +1083,67 @@ jobs:
           MOVER: ${{ github.actor }}
         run: |
           echo "::warning title=Run summary not written::Say what happened failed, so this run has no summary. The run itself: outcome ${OUTCOME:-none}, promoted ${PROMOTED:-false}, candidate ${CANDIDATE:0:7}, mover ${MOVER}. Decide's log holds the reason and the mirror line."
+
+      # A STALE CHANNEL FAILS THE RUN (DRE-10930). From 2026-12-13 3:22 PM PT
+      # the harness's critic could not sign in, no commit on main after
+      # 48fafde carried a green `integration-harness` status, and every run
+      # here concluded `success` while promoting nothing (`no-harness-stamp`)
+      # — the run list looked healthy while main drifted 134 commits past
+      # `stable`. So a run on main or a dispatch that did not promote asks
+      # how long the oldest change `stable` lacks has waited, and fails when
+      # it is more than `promote_channel.STALE_AFTER_HOURS` with nothing newer
+      # proven. The verdict and its one error line are
+      # `promote_channel.staleness`; a hold by hand stays green.
+      #
+      # After every receipt, so they are all written first, and just before
+      # the blocked check, which keeps the last word on its own two outcomes:
+      # a run it fails is already red for a reason the medic still retries,
+      # so this step does not run for them. The held-since time is `channel_hold.py since` — the oldest
+      # unpromoted FIRST-PARENT commit's committer time, never the age of
+      # `stable`'s own commit — read through GitHub's API on this job's own
+      # token, the way Channel Watch reads it: this checkout is depth 1 with
+      # no tags, so `stable` is not a ref here and git cannot answer. No
+      # fetch-depth, no tag fetch, no git command. `proven` reads whether a
+      # first-parent commit `stable` lacks carries a green stamp, and is
+      # skipped when there is no time to weigh it against.
+      #
+      #   Q1 WHO INITIATES. This job, on the triggers it already has.
+      #   Q2 WHICH SECRETS STORE. None: `github.token`, whose `contents`,
+      #      `statuses` and `actions: read` cover the ref, compare, status and
+      #      run-list reads.
+      #   Q3 RETRY / RE-RUN. A re-run reads the same channel and says the
+      #      same thing; the medic reads the error line as `channel_stale`
+      #      and neither re-runs nor diagnoses it (medic.yml).
+      #   Q4 COMMAND LIMITS. The compare is paged as Channel Watch pages it.
+      #   Q5 CRASH MID-FLOW. A reading that crashes or cannot read prints
+      #      `unknown`, and an unread time is one warning and a green run.
+      - name: Is the channel stale?
+        if: >-
+          steps.decide.outputs.promote != 'true' &&
+          steps.decide.outputs.outcome != 'mirror-check-blocked' &&
+          steps.decide.outputs.outcome != 'unit-suite-unproven' &&
+          (github.event_name == 'workflow_dispatch' ||
+           github.event.workflow_run.head_branch == 'main')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTED: ${{ steps.decide.outputs.promote }}
+          OUTCOME: ${{ steps.decide.outputs.outcome }}
+          HOLD: ${{ vars.CHANNEL_HOLD }}
+          PYTHONPATH: scripts
+        run: |
+          SINCE_LINE="$(python3 scripts/channel_hold.py since --repo "$GITHUB_REPOSITORY" || true)"
+          echo "${SINCE_LINE:-the held-since reading printed nothing}"
+          PROVEN_LINE=""
+          case "$SINCE_LINE" in
+            *"since=none "*|*"since=unknown "*|"") ;;
+            *)
+              PROVEN_LINE="$(python3 scripts/channel_hold.py proven --repo "$GITHUB_REPOSITORY" || true)"
+              echo "${PROVEN_LINE:-the proof reading printed nothing}"
+              ;;
+          esac
+          python3 -m promote_channel stale \
+            --promote "$PROMOTED" --outcome "$OUTCOME" --hold "$HOLD" \
+            --hold-since "$SINCE_LINE" --hold-proven "$PROVEN_LINE"
 
       # A BLOCKED CHECK FAILS THE RUN (DRE-6622). From 02:26 to 08:45 PT on
       # 2026-10-10 the mirror check could not run — no pytest in its

@@ -29,11 +29,15 @@
 # A REPO WHOSE SWEEP STOPS (DRE-9866): the same read of every workflow file
 # finds each roster repo's sweep — a scheduled workflow whose job calls
 # bureau-pipeline's reusable reconcile.yml, at any ref — and reads its newest
-# run on the default branch, of any event. Older than `silent_after_minutes`
-# in config/sweep-watch.json, it raises ONE console alert per repository,
-# `nightly_watch:<roster-slug>:sweep_silent`, at WARN, beside any nightly
-# alert that hour, and the first hour that finds a fresher run resolves it.
-# It re-runs nothing: a person answers it with one re-run of the sweep.
+# FULL sweep on the default branch (DRE-10741, scripts/sweep_clock.py's
+# `last_full_sweep`): a `schedule` or `workflow_dispatch` run, or a
+# `repository_dispatch` run whose `arm` job ran — never a single-card pass.
+# Older than `silent_after_minutes` in config/sweep-watch.json, it raises ONE
+# console alert per repository, `nightly_watch:<roster-slug>:sweep_silent`,
+# at WARN, beside any nightly alert that hour, and the first hour that finds
+# a full sweep inside it resolves it. It re-runs nothing: the Sweep Clock
+# (sweep-clock.yml) starts sweeps, so this alert means even the clock is not
+# keeping the repo swept, and a person answers it with one re-run.
 #
 # THE ONE STOP RULE (DRE-10148): the same hourly leg, with the same owner's
 # token, runs `scripts/infra_rule_fleet.py check --owner <owner>` in its last
@@ -90,7 +94,8 @@
 #      Actions API does not carry, so this reads each workflow's contents at
 #      the default branch: roughly one read per workflow per repo per hour,
 #      against an installation's 5,000/hour. A repo's sweep adds one run
-#      listing per hour, and no second file read (DRE-9866). A refusal is never substituted
+#      listing per hour, and no second file read (DRE-9866), plus at most ten
+#      jobs listings to tell a full sweep from a single-card pass (DRE-10741). A refusal is never substituted
 #      for an answer. A GitHub server error (HTTP 5xx) is retried by the
 #      watcher itself, at most gh_read_retry's three attempts with its
 #      backoff between, and at most two retry waits in the whole run, so an
@@ -135,7 +140,7 @@ jobs:
   # than typed.
   owners:
     name: Read the roster
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     outputs:
       owners: ${{ steps.read.outputs.owners }}
@@ -148,7 +153,7 @@ jobs:
   watch:
     name: Watch ${{ matrix.owner }}
     needs: owners
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 15
     # Every permission the workflow grants, and `id-token: write`: the OIDC
     # token the console's notice door reads (DRE-7456). A job-level block

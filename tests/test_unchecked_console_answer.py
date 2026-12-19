@@ -452,11 +452,19 @@ def test_the_new_kind_is_distinct_from_every_other():
 #: one, its text withheld, never stands for it (DRE-9055). `bug_level.py`
 #: reads the CEO's re-rating of a bug's level, and an unchecked one opening
 #: `bug-level:` raises `CannotTell` — never a count (DRE-9962).
+#: `infra_question.py` reads the CEO's deploy-or-hold on an infrastructure
+#: delete, and an unchecked answer is no answer and withholds an older one of
+#: his (DRE-10165).
+#: `self_answer.py` never answers a question over a console answer newer than
+#: it, and an unchecked one may be his: the card is skipped, never answered
+#: (DRE-10082).
 OTHER_READERS = {
     "answer_into_card.py": "tests/test_answer_into_card.py::"
     "test_an_unchecked_receipt_is_never_transcribed_and_says_could_not_check",
     "bug_level.py": "tests/test_bug_level.py::"
     "test_an_unchecked_rerating_raises_cannot_tell",
+    "delegated_acts.py": "tests/test_delegated_acts.py::"
+    "test_an_unchecked_console_answer_is_never_the_question_nor_the_verdict",
     "design_answer.py": "tests/test_design_answer.py::"
     "test_an_unchecked_answer_is_unknown_never_asked",
     "epic_growth.py": "tests/test_epic_growth.py::"
@@ -467,6 +475,10 @@ OTHER_READERS = {
     "test_an_unchecked_answer_after_his_holds_the_dispatch_and_says_why",
     "groom_verify_agent.py": "tests/test_groom_verify_agent.py::"
     "test_an_unchecked_console_answer_reads_withheld_and_shows_none_of_its_text",
+    "infra_question.py": "tests/test_infra_question.py::"
+    "test_an_unchecked_answer_after_his_deploy_withholds_it",
+    "mandate_cancel.py": "tests/test_mandate_cancel.py::"
+    "test_an_unchecked_console_answer_restores_nothing_and_says_why",
     "groom_priority.py": "tests/test_groom_priority.py::"
     "test_an_unchecked_console_confirmation_keeps_the_band_and_names_the_card",
     "parts_provisional.py": "tests/test_parts_provisional.py::"
@@ -481,6 +493,10 @@ OTHER_READERS = {
     "test_an_answer_that_could_not_be_checked_discharges_nothing",
     "reconcile.py": "tests/test_hand_work_age.py::"
     "test_an_unchecked_answer_after_it_spends_nothing_and_says_why",
+    "release_stage.py": "tests/test_release_stage.py::"
+    "test_an_unchecked_console_answer_is_unknown_not_unverified",
+    "self_answer.py": "tests/test_self_answer.py::"
+    "test_an_unchecked_console_answer_after_the_question_is_never_answered_over",
 }
 
 

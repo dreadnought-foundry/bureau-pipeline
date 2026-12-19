@@ -110,8 +110,8 @@ moved onto them (asked in mode `on` only; `shadow` sends them nothing, as
 `pull-request`. `fallbacks()` keeps the same `(reader, read, reason)` in order
 for the sweep's alert. Mode `off` never asks the door and mode `shadow` reads
 Linear by design, so neither prints it; a skip (below) is not a fallback; and
-`planning_order()`, `split_history()`, `groom_removals()` and `open_alerts()`
-have no Linear copy to fall back to, so they never print it.
+`planning_order()`, `split_history()`, `groom_removals()`, `open_alerts()`
+and `mandates()` have no Linear copy to fall back to, so they never print it.
 
 The client never names a skip, because a skip reads nothing. A reader that has
 no phase to skip and reads the Linear copy on a `linear-hold` anyway must name
@@ -253,6 +253,11 @@ because the door serves relations when it is left out):
       — every open console alert at WARN or CRITICAL (DRE-8632), outside the
         envelope below: `{"schema", "read_at", "alerts"}`. Read exactly as
         /split-history is (`open_alerts()` says why).
+  GET /mandates
+      — every initiative's mandate as the console records it (DRE-10261),
+        outside the envelope below: `{"schema", "read_at", "mandates"}`.
+        Read exactly as /alerts is (`mandates()` says why); `mandate.read`
+        is its one reader (DRE-10263).
 
 Envelope (HTTP 200 whenever the caller is authenticated):
   {"schema": "bureau-read/1", "verdict": "FRESH"|"UNKNOWN",
@@ -2069,6 +2074,50 @@ def open_alerts() -> dict:
         if missing:
             kind = row.get("kind") if isinstance(row.get("kind"), str) else None
             raise _malformed(f"/alerts: {kind or 'an alert'} lacks "
+                             f"{', '.join(missing)}")
+    _state["served"] += 1
+    return answer
+
+
+# ── Every initiative's mandate (DRE-10263) ──────────────────────────────────
+#: `GET /mandates` — the console's own record of each initiative's mandate
+#: (agent-bureau's `console/backend/pipeline_read.py`, DRE-10261). It takes no
+#: query parameter. Until a console release serving it is live the door
+#: answers 404, which is a failed read, never "no mandates".
+MANDATES_PATH = "/mandates"
+#: Five minutes, as the open alerts: the sweep reads it once a pass, and a
+#: revoked mandate is to stop starting epics within a pass or two.
+MANDATES_MAX_AGE = 300
+#: Every key of one served entry — the contract's entry, exactly.
+#: `carried_from` is the Linear comment a signed mandate was carried from, or
+#: null; `ends` is `standing` or `YYYY-MM-DD`; `status` `draft`, `signed` or
+#: `revoked`; `by` who pressed, `at` when.
+MANDATE_FIELDS = ("initiative_id", "initiative", "status", "epics", "cards_per_epic",
+                  "repos", "ends", "kept_acts", "by", "at", "record_id", "carried_from")
+
+
+def mandates() -> dict:
+    """Every initiative's mandate, as the console records it — the whole
+    answer, or ReadUnknown naming what was wrong. Never part of one.
+
+    Read exactly as `open_alerts` is: the board reads' token,
+    `X-Bureau-Max-Age` and refusal handling, one failure and the door is not
+    asked again this run, asked whatever `BUREAU_READ` says (the mandates
+    have no Linear copy behind them), and the answer outside the lane
+    envelope. An entry missing any of `MANDATE_FIELDS` is malformed, never
+    skipped: a skipped signed mandate would read as none, silently."""
+    answer = _get(MANDATES_PATH, {}, max_age=MANDATES_MAX_AGE, any_mode=True)
+    if not isinstance(answer, dict) or answer.get("schema") != SCHEMA:
+        raise _malformed(f"/mandates: schema is not {SCHEMA!r}")
+    if not isinstance(answer.get("mandates"), list):
+        raise _malformed("/mandates: mandates is not a list")
+    for row in answer["mandates"]:
+        if not isinstance(row, dict):
+            raise _malformed("/mandates: a mandate is not an object")
+        missing = [f for f in MANDATE_FIELDS if f not in row]
+        if missing:
+            name = row.get("initiative") if isinstance(row.get("initiative"), str) else None
+            raise _malformed(f"/mandates: {name or 'a mandate'} lacks "
                              f"{', '.join(missing)}")
     _state["served"] += 1
     return answer

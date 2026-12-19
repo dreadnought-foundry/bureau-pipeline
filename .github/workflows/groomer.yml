@@ -181,7 +181,7 @@ on:
 
 jobs:
   groom:
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     # READ OFF THE CALL'S OWN CEILING, not guessed (DRE-3153). DRE-3259 sizes
     # the judged read's wall clock from the census and names the widest one as
     # `groom_judgement.MAX_WALL_CLOCK_SECONDS` — `wall_clock_seconds(
@@ -409,8 +409,33 @@ jobs:
             # the approved proposal comment on the card, so there is nothing
             # for --capacity/--batch-cycles/--priority to shape. `--lane` is
             # only the fallback for a record whose own lane line is unreadable.
+            #
+            # A STOPPED DRAIN SAYS SO (DRE-10530). A cancel signals this shell,
+            # never the drain under it, so the drain runs in the background and
+            # the trap forwards INT and TERM to it as SIGTERM: a background job
+            # starts with SIGINT ignored. The drain writes to a named pipe that
+            # `tee` reads, so `$!` is the pid of the drain itself. Every wait is
+            # guarded against errexit and repeated while a trap cut it short, so
+            # the drain writes its refusal and the step summary still runs; the
+            # last line of the step exits with the status of the drain.
+            rm -f drain.out
+            mkfifo drain.out
+            tee proposal.txt < drain.out &
+            TEE=$!
             python3 .bureau-pipeline/scripts/groomer.py drain \
-              --card "$CARD" --lane "$LANE" | tee proposal.txt
+              --card "$CARD" --lane "$LANE" > drain.out &
+            DRAIN=$!
+            TRAPPED=0
+            trap 'TRAPPED=1; kill -TERM "$DRAIN" 2>/dev/null || true' INT TERM
+            while :; do
+              TRAPPED=0
+              DRAIN_RC=0
+              wait "$DRAIN" || DRAIN_RC=$?
+              [ "$TRAPPED" = 1 ] || break
+            done
+            trap - INT TERM
+            wait "$TEE" || true
+            rm -f drain.out
           else
             # COMPUTE, NEVER POST (DRE-4972). `--card` reads the card's whole
             # thread — a held repo, an excluded card, an open decline — and
@@ -463,6 +488,10 @@ jobs:
             echo
             cat proposal.txt
           } >> "$GITHUB_STEP_SUMMARY"
+          # The status of the drain (DRE-10530), after the summary is written:
+          # a refused or stopped drain still ends the step red, and a propose,
+          # which never sets DRAIN_RC, ends as it always has.
+          exit "${DRAIN_RC:-0}"
 
       # `overwrite` (DRE-9689): a re-run of failed jobs replaces the earlier
       # attempt's artifact instead of adding a second one with the same name.
@@ -566,7 +595,7 @@ jobs:
   lookup:
     needs: groom
     if: ${{ inputs.mode != 'drain' && needs.groom.outputs.verify_matrix != '' && needs.groom.outputs.verify_matrix != '[]' }}
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 9
     strategy:
       # One owner's missing installation never cancels the other owners'.
@@ -647,7 +676,7 @@ jobs:
   routing:
     needs: groom
     if: ${{ inputs.mode != 'drain' && needs.groom.outputs.verify_matrix != '' && needs.groom.outputs.verify_matrix != '[]' }}
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     strategy:
       # One owner's refused installation never cancels the other owners'.
@@ -727,7 +756,7 @@ jobs:
   verify:
     needs: [groom, lookup, routing]
     if: ${{ always() && inputs.mode != 'drain' && needs.groom.result == 'success' && needs.groom.outputs.verify_matrix != '' && needs.groom.outputs.verify_matrix != '[]' }}
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -1101,7 +1130,7 @@ jobs:
   post:
     needs: [groom, verify]
     if: ${{ always() && inputs.mode != 'drain' && needs.groom.result == 'success' }}
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 10
     # The groom job's rule (DRE-7974): a replay posts nothing, so it never
     # waits in `groomer-post` behind, or in front of, the morning's post.

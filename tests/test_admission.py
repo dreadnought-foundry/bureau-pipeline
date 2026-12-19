@@ -174,6 +174,140 @@ def test_a_person_step_beside_an_open_proof_counts_in_both_columns():
 
 
 # --------------------------------------------------------------------------- #
+# count — what is not a step a person must take (DRE-10417)                    #
+# --------------------------------------------------------------------------- #
+# On 12-12 the count read 75 against a cap of 70, and 20 of the 53
+# person-steps were nothing a person could take: 16 cards in Intake (15 of
+# them `hand-built`) and the 4 standing notice cards that never close.
+
+def _standing_file(tmp_path, *idents) -> str:
+    """A `config/hand-work-age.json` in its committed shape, naming `idents`."""
+    path = tmp_path / "hand-work-age.json"
+    path.write_text(json.dumps({
+        "_readme": "a fixture", "hours": 24,
+        "standing": [{"card": i, "why": "a fixture notice card"} for i in idents],
+    }), encoding="utf-8")
+    return str(path)
+
+
+def test_the_intake_lane_is_a_lane_of_the_contract():
+    assert admission.INTAKE_LANE == "Intake"
+    assert admission.INTAKE_LANE in lane_contract.lane_names()
+
+
+def test_a_hand_built_card_in_intake_is_not_a_person_step():
+    rec = card("DRE-1", state=admission.INTAKE_LANE, labels=("hand-built",))
+    assert admission.count([rec]) == admission.Count(0, 0, 0)
+    # the pair: the same card planned and queued is still a person-step
+    queued = card("DRE-1", state="Queued", labels=("hand-built",))
+    assert admission.count([queued]) == admission.Count(1, 0, 1)
+
+
+@pytest.mark.parametrize("mark", ["operator-step", "no-code", "hand-built"])
+def test_a_card_in_intake_is_not_a_person_step_whatever_its_marks(mark):
+    rec = card("DRE-1", state=admission.INTAKE_LANE, labels=(mark,))
+    assert admission.count([rec]).person_steps == 0
+
+
+def test_with_at_a_card_in_intake_then_and_today_is_not_a_person_step():
+    rec = card("DRE-1", state=admission.INTAKE_LANE, labels=("hand-built",),
+               created="2026-10-20T00:00:00.000Z")
+    assert admission.count([rec], at="2026-11-01T12:00:00.000Z").person_steps == 0
+
+
+def test_standing_cards_are_read_from_the_committed_hand_work_age_file():
+    assert admission.STANDING_PATH == str(ROOT / "config" / "hand-work-age.json")
+    with open(admission.STANDING_PATH, encoding="utf-8") as fh:
+        declared = {row["card"] for row in json.load(fh)["standing"]}
+    assert declared  # the committed list is not empty
+    assert admission.standing_cards() == frozenset(declared)
+
+
+def test_the_committed_standing_cards_in_hand_work_are_not_person_steps():
+    with open(admission.STANDING_PATH, encoding="utf-8") as fh:
+        declared = sorted(row["card"] for row in json.load(fh)["standing"])
+    records = [card(i, state=PERSON_LANE) for i in declared]
+    assert admission.count(records) == admission.Count(0, 0, 0)
+
+
+def test_a_card_the_standing_file_names_drops_out_and_one_it_does_not_stays(
+        monkeypatch, tmp_path):
+    """The list is the file, read on every call — point the reader at another
+    file and the card it names drops out, while its neighbour stays."""
+    monkeypatch.setattr(admission, "STANDING_PATH", _standing_file(tmp_path, "DRE-50"))
+    records = [card("DRE-50", state=PERSON_LANE), card("DRE-51", state=PERSON_LANE)]
+    assert admission.count(records) == admission.Count(1, 0, 1)
+    # the same file now names the other card: read again, not cached
+    _standing_file(tmp_path, "DRE-51")
+    assert admission.count(records) == admission.Count(1, 0, 1)
+    _standing_file(tmp_path)
+    assert admission.count(records) == admission.Count(2, 0, 2)
+
+
+def test_a_standing_card_carrying_a_person_mark_is_not_a_person_step(monkeypatch, tmp_path):
+    monkeypatch.setattr(admission, "STANDING_PATH", _standing_file(tmp_path, "DRE-50"))
+    rec = card("DRE-50", state="Queued", labels=("operator-step",))
+    assert admission.count([rec]).person_steps == 0
+
+
+def test_the_code_names_no_standing_card():
+    """The list lives in the reviewed config, never as identifiers in code."""
+    source = (ROOT / "scripts" / "admission.py").read_text(encoding="utf-8")
+    with open(admission.STANDING_PATH, encoding="utf-8") as fh:
+        for row in json.load(fh)["standing"]:
+            assert row["card"] not in source
+
+
+@pytest.mark.parametrize("content", [
+    None,                                    # the file is missing
+    "{not json",                             # it is not JSON
+    json.dumps({"hours": 24}),               # it has no standing list
+    json.dumps({"standing": [{"why": "no card"}]}),  # an entry with no card
+    json.dumps({"standing": "DRE-50"}),      # the list is not a list of entries
+])
+def test_an_unread_standing_list_excludes_nothing_and_says_so_once(
+        monkeypatch, tmp_path, capsys, content):
+    path = tmp_path / "hand-work-age.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(admission, "STANDING_PATH", str(path))
+    records = [card("DRE-50", state=PERSON_LANE), card("DRE-51", state=PERSON_LANE),
+               card("DRE-52", labels=("operator-step",))]
+    assert admission.standing_cards() == frozenset()
+    capsys.readouterr()
+    # the count is what it is without the exclusion: every card counted
+    assert admission.count(records) == admission.Count(3, 0, 3)
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1, err
+    assert "standing" in err and "no card is excluded" in err
+
+
+def test_operator_step_and_workbench_cards_in_hand_work_still_count(monkeypatch, tmp_path):
+    """Every other rule stays: an `operator-step` card and an unmarked
+    WORKBENCH card waiting in Hand-work are each a person-step, beside a
+    standing card the list names that is not."""
+    monkeypatch.setattr(admission, "STANDING_PATH", _standing_file(tmp_path, "DRE-50"))
+    records = [card("DRE-50", state=PERSON_LANE),
+               card("DRE-60", state=PERSON_LANE, labels=("operator-step",)),
+               card("DRE-61", state=PERSON_LANE)]
+    assert admission.count(records) == admission.Count(2, 0, 2)
+
+
+def test_a_standing_or_intake_card_leaves_the_unproven_epic_rule_alone(monkeypatch, tmp_path):
+    monkeypatch.setattr(admission, "STANDING_PATH", _standing_file(tmp_path, "DRE-50"))
+    records = [proof("DRE-11", "DRE-10"),
+               card("DRE-50", state=PERSON_LANE),
+               card("DRE-12", state=admission.INTAKE_LANE, labels=("hand-built",))]
+    assert admission.count(records) == admission.Count(0, 1, 1)
+
+
+def test_the_hand_work_age_readme_says_admission_reads_standing():
+    with open(admission.STANDING_PATH, encoding="utf-8") as fh:
+        readme = json.load(fh)["_readme"]
+    assert "scripts/admission.py" in readme
+
+
+# --------------------------------------------------------------------------- #
 # count — at a past time                                                       #
 # --------------------------------------------------------------------------- #
 
@@ -332,15 +466,18 @@ def test_the_committed_cap_is_a_positive_whole_number_with_its_pt_time():
     assert doc["why"].strip()
 
 
-def test_the_committed_cap_is_the_ceos_approval_of_the_plan():
-    """No console-signed answer naming a cap is on DRE-9942 or DRE-9938, so
-    the CEO accepted the plan's recommended 70 when he approved DRE-9942 —
-    its move from Green Light to In Progress, 2026-12-09 07:26 PT."""
+def test_the_committed_cap_is_the_ceos_own_number():
+    """The cap was 70 from 2026-12-09 07:26 PT, the plan's recommendation,
+    accepted when the CEO approved DRE-9942. On 2026-12-15 08:38 PT he raised
+    it to 87 by name (DRE-10857), so the epics he had approved could start
+    while 74 were open. The file keeps both: the number now, and where the
+    old one came from."""
     doc = admission.load()
-    assert doc["cap"] == 70
-    assert doc["decided"] == "2026-12-09 07:26 PT"
+    assert doc["cap"] == 87
+    assert doc["decided"] == "2026-12-15 08:38 PT"
     assert doc["decided_by"] == "the CEO"
-    assert "DRE-9942" in doc["why"]
+    assert "DRE-10857" in doc["why"]
+    assert "DRE-9942" in doc["why"] and "70" in doc["why"]
 
 
 def test_load_reads_the_default_path():

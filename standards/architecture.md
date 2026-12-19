@@ -10,7 +10,8 @@ Linear card → relay Lambda → repository_dispatch on the product repo
       agent-task   card → engineer/frontend/devops agent → PR (author = bureau-bot)
       qa-review    PR → adversarial critic → plain-English verdict
       verify       UI/multi-system PR → independent scenario test → PASS/FAIL
-      merge-gate   CI green + verdict APPROVE → qa-bot merges
+      merge-gate   CI green + verdict APPROVE → qa-bot merges (prelaunch: CI green
+                   → merges, reviewed after — standards/release-stage.md)
       linear-sync  merge event → card Done (GitHub's truth, not an agent claim)
       plan         epic → collision-free sub-issues + plan comment
       medic        failed run → classify → retry once (never into a park or a
@@ -94,8 +95,9 @@ critic verdicts.** Nobody human reads a diff or clicks merge in the normal flow.
 ## Two-robot safety (enforced by identity)
 `agent-bureau-bot` **authors** PRs; `agent-bureau-qa-bot` **merges**. Author ≠
 merger is enforced by *different GitHub identities*, not a policy a bot could
-ignore. Merge happens only on **CI green AND critic verdict APPROVE**; the card
-goes Done off GitHub's merge event.
+ignore. Merge happens only on **CI green AND critic verdict APPROVE** — in a
+`live` repo; a `prelaunch` repo merges on CI green and is reviewed after
+(`standards/release-stage.md`) — and the card goes Done off GitHub's merge event.
 
 ## Operator does DevOps (the load-bearing boundary)
 Agents have **no cloud credentials.** The DevOps agent *authors* CDK / CI /
@@ -160,6 +162,42 @@ identity is denied above. The decision is recorded in
 - **AWS shape (CDK, us-west-2):** App Runner + Aurora Serverless v2 (RETAIN) +
   Cognito (invite-only) + Route53/ACM (CloudFront certs us-east-1). All infra is
   code in `infra/`.
+
+## The release time on `/health` (DRE-11220)
+Every app's account block shows when the release it is running was cut
+(`standards/design.md`, "The account block", is the display half). This is the
+field it reads, and it is the same in every app.
+
+- **The field.** `built_at` on the app's unauthenticated `GET /health` JSON,
+  an ISO 8601 time with its offset, for example
+  `"built_at": "2026-12-16T19:35:12Z"`, beside whatever release and commit
+  fields the app already serves. It is stamped once, by the step that cuts the
+  release, never at request time. A server that does not know the time omits
+  the field — never a request-time or made-up value.
+- **What "Released" means when the build and the release are apart.**
+  `built_at` is the moment the release now running was cut. Where an app
+  builds a fresh image inside every release and never reuses one, the build
+  and the release are minutes apart and the two words agree. Where a release
+  can reuse an image built earlier, the build time could mislead by hours or
+  days, so that app stamps `built_at` when the release is cut, as a setting on
+  the running service, not when the image was built. Two cases are named, and
+  there is no exception to the rule:
+  - **the agent-bureau console** — its release reuses the image CI already
+    built when the console's source did not change (DRE-2969 found one built
+    eight hours earlier);
+  - **the web-service release lane every new app gets** (agent-bureau's
+    `scaffold/lanes/web-service.sh`) — it builds one image per commit and
+    reuses it when the same commit is released again, as on a rerun after a
+    failed release, which can come a day later. So the lane writes `BUILT_AT`
+    onto the running service when it cuts the release, never into the image.
+- **A rollback.** Where a rollback restores a release that carries its own
+  `built_at` — a per-release image, or a revision whose `BUILT_AT` setting is
+  restored with it — that earlier release's time stands, because it is the
+  moment that release was cut. Where a rollback replaces the running release
+  without cutting a new one and without restoring that release's own setting,
+  the rollback step clears `BUILT_AT` on the running service, so the time is
+  never left at the newer release's time. The version shows with no time until
+  the next release stamps a fresh one.
 
 ## Naming rule that bites (DRE-1494)
 Two disjoint vocabularies, never mixed:

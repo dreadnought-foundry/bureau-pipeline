@@ -190,14 +190,15 @@ jobs:
     # that matcher, the sweep through it and the medic's `card_from_log` must
     # never read a shadow as the card's own run.
     name: "${{ inputs.shadow && 'bureau-shadow' || 'bureau-card' }}: ${{ github.event.client_payload.identifier }}"
-    # The LONG chain (DRE-3350), never agent-task.yml's build lane. The build
-    # lane (DRE-4846) puts the caller's own CI variable in front for exactly
-    # the jobs that run a product's test suite, and a proof run runs none — it
-    # observes and writes one record (briefs/proof.md). Widening that lane is a
-    # decision tests/test_runs_on_switchable.py reserves, and nothing here needs
-    # the heavy class: this job sits on the chain the medic's `diagnose`, a
-    # twenty-minute Claude run, already uses.
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # HEAVY (DRE-10979): this job sets up the product's Node and Python and
+    # starts a local run of the released commit for its `Local screen:` rows,
+    # which is a product's app running on the runner.
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn's on-demand 4-CPU machine at `runs-on`, Blacksmith's
+    # 4-vCPU machine at `blacksmith`, and our own heavy machines at anything
+    # else (DRE-10979, `tests/test_runner_order.py`).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
     # The total-runtime cap, agent-task.yml's (DRE-2074: 45 minutes murdered
     # legitimately long builds). A proof run killed here leaves its
     # `🧠 model-attempt` run id on the card, which is what the run-state

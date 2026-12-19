@@ -32,6 +32,7 @@ os.environ.setdefault("LINEAR_API_KEY", "test-key")
 
 import admission  # noqa: E402
 import auto_start  # noqa: E402
+import bureau_read  # noqa: E402
 import door_reads  # noqa: E402
 import epic_cap  # noqa: E402
 import epic_initiative  # noqa: E402
@@ -125,7 +126,8 @@ class Board:
         self.cards: dict[str, dict] = {}
         self.children: dict[str, list] = {}
         self.projects: dict[str, str | None] = {}
-        self.mandate_comments: list[dict] = []
+        #: The console's mandate records, as the read door serves them.
+        self.mandates: list[dict] = []
         self.sent: list[str] = []
         self.paged: list[str] = []
         self.writes: list[tuple[str, dict]] = []
@@ -156,13 +158,26 @@ class Board:
             "comments": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []},
             "trashed": None})
 
-    def mandate_note(self, initiative, obj, at, user=CEO, cid=None):
-        body = f"```mandate\n{json.dumps(obj)}\n```"
-        self.mandate_comments.append({
-            "id": cid or f"c-{len(self.mandate_comments)}", "createdAt": at, "body": body,
-            "user": {"id": user},
-            "initiative": {"id": INITIATIVES.get(initiative, f"init-{initiative}"),
-                           "name": initiative}})
+    def mandate_note(self, initiative, obj, at, cid=None):
+        """A mandate record on `initiative`, as `/mandates` serves it: `obj`'s
+        limits, signed `at` (DRE-10263). A key `obj` lacks is served null."""
+        self.mandates.append({
+            "initiative_id": INITIATIVES.get(initiative, f"init-{initiative}"),
+            "initiative": obj.get("initiative", initiative),
+            **{k: obj.get(k) for k in ("status", "epics", "cards_per_epic", "repos",
+                                       "ends", "kept_acts")},
+            "by": "the CEO", "at": at,
+            "record_id": cid or f"r-{len(self.mandates)}", "carried_from": None})
+
+    @property
+    def mandate_records(self) -> list[dict]:
+        """The records `mandate.read` groups from `mandates`."""
+        return [mandate.record(e) for e in self.mandates]
+
+    def door_mandates(self):
+        """`bureau_read.mandates()`: the door's whole answer, never Linear."""
+        return {"schema": bureau_read.SCHEMA, "read_at": "2026-12-13T00:00:00Z",
+                "mandates": json.loads(json.dumps(self.mandates))}
 
     # -- answering --------------------------------------------------------- #
 
@@ -189,8 +204,6 @@ class Board:
 
     def gql_paged(self, query, variables=None, *, connection="issues"):
         self.paged.append(query)
-        if "MandateCommentsEvery" in query:
-            return [dict(c) for c in self.mandate_comments]
         if "completedAt" in query:
             return [json.loads(json.dumps(r)) for r in self.records]
         raise AssertionError(f"an unexpected paged Linear read: {query[:200]}")
@@ -335,7 +348,11 @@ def board(monkeypatch, tmp_path):
     b = base_board()
     monkeypatch.setattr(linear_ops, "gql", b.gql)
     monkeypatch.setattr(linear_ops, "gql_paged", b.gql_paged)
-    monkeypatch.setattr(green_light_reply, "ceo_user_ids", lambda *a, **k: frozenset({CEO}))
+    monkeypatch.setattr(bureau_read, "mandates", b.door_mandates)
+    # The console's owner rule is the signature (DRE-10263): the replay never
+    # reads the CEO's Linear ids.
+    monkeypatch.setattr(green_light_reply, "ceo_user_ids",
+                        lambda *a, **k: pytest.fail("the replay read the CEO ids"))
     viewer = Calls(lambda: b.viewer)
     monkeypatch.setattr(linear_ops, "viewer_id", viewer)
     b.viewer_calls = viewer
@@ -875,17 +892,17 @@ def test_an_initiative_with_no_signed_mandate_uses_its_draft(board, capsys, monk
     assert re.search(rf"{DSM} — draft \(committed\)( ·|$)", used)
 
 
-def test_a_malformed_signed_comment_is_named_beside_the_draft(board, capsys, monkeypatch):
+def test_a_malformed_signed_record_is_named_beside_the_draft(board, capsys, monkeypatch):
     board.mandate_note(DSM, _signed(DSM, cards_per_epic=13), "2026-12-10T17:30:00.000Z")
     spy = spy_decide(monkeypatch)
     _, body, _ = run(board, capsys)
     (inputs,), _ = spy.calls[0]
     assert inputs.mandate.cards_per_epic == 12  # the draft
-    reason = mandate.live(DSM, board.mandate_comments, ceo_ids={CEO}, on=datetime(
+    reason = mandate.live(DSM, board.mandate_records, on=datetime(
         2026, 11, 2, tzinfo=timezone.utc)).reason
     assert reason.startswith("malformed:")
     used = line_of(body, "Mandates used:")
-    assert (f"{DSM} — draft (committed); comment of 2026-12-10 09:30 PT not used: {reason}"
+    assert (f"{DSM} — draft (committed); record of 2026-12-10 09:30 PT not used: {reason}"
             in used)
     assert re.search(r"Forge — draft \(committed\)( ·|$)", used)
 
@@ -979,12 +996,38 @@ def test_a_signed_mandate_added_later_posts_again(board, capsys):
     assert board.posted()[0].splitlines()[0] != board.posted()[1].splitlines()[0]
 
 
-def test_any_mandate_comment_on_any_initiative_changes_the_fingerprint(board, capsys):
+def test_any_mandate_record_on_any_initiative_changes_the_fingerprint(board, capsys):
     _, before, _ = run(board, capsys)
     board.mandate_note("Some other initiative", {"initiative": "Some other initiative",
                                                  "status": "draft"}, "2026-12-10T17:30:00.000Z")
     _, after, _ = run(board, capsys)
     assert before.splitlines()[0] != after.splitlines()[0]
+
+
+def _two_records(at_b="2026-12-11T10:00:00.000Z"):
+    """Two console records, as `mandate.read()` groups them: no `body`, no `user`."""
+    def rec(rid, iid, name, at):
+        return {"id": rid, "createdAt": at, "initiative": {"id": iid, "name": name},
+                "status": "signed", "epics": 1, "cards_per_epic": 12,
+                "repos": ["foundry"], "ends": "standing", "kept_acts": [],
+                "by": "the CEO", "carried_from": None}
+    return {"i-a": [rec("rec-a", "i-a", "A", "2026-12-10T10:00:00.000Z")],
+            "i-b": [rec("rec-b", "i-b", "B", at_b)]}
+
+
+def test_the_fingerprint_hashes_every_record_with_no_body():
+    """A record carries no `body`: filtered through a comment parser it would
+    hash nothing and never change (DRE-10263)."""
+    cfg, cap_doc = replay.load_config(), admission.load()
+    groups = _two_records()
+    assert [r["id"] for r in replay.mandate_comments(groups)] == ["rec-a", "rec-b"]
+    fp = replay.fingerprint(cfg, cap_doc, groups)
+    for drop in ("i-a", "i-b"):
+        fewer = {k: v for k, v in groups.items() if k != drop}
+        assert replay.fingerprint(cfg, cap_doc, fewer) != fp, f"{drop} is not in the hash"
+    assert replay.fingerprint(cfg, cap_doc, {}) != fp
+    moved = _two_records(at_b="2026-12-12T10:00:00.000Z")
+    assert replay.fingerprint(cfg, cap_doc, moved) != fp
 
 
 def test_post_with_no_body_file_posts_nothing(board, capsys):

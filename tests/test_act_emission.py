@@ -323,13 +323,7 @@ def _drive_rereview_receipt(mp):
     )
 
 
-@site("merge-ref-refreshed", "merge-ref-refreshed")
-def _drive_merge_ref_refresh(mp):
-    """DRE-3144. The body is `stale_merge_ref.receipt_detail()` — this drives
-    the sweep's write path, so the capture covers the PUT succeeding first and
-    the receipt being composed from the decision the module returned."""
-    mp.setattr(reconcile, "STALE_MERGE_REFRESH_CAP", 3)
-    _pr_recorder(mp)
+def _merge_ref_refresh(mp):
     reconcile._refresh_one_merge_ref(
         {"number": 7, "headRefName": "agent/DRE-1-slug",
          "headRefOid": "d34db33fcafe1234", "comments": []},
@@ -342,6 +336,30 @@ def _drive_merge_ref_refresh(mp):
             behind_by=2,
         ),
     )
+
+
+@site("merge-ref-refreshed", "merge-ref-refreshed")
+def _drive_merge_ref_refresh(mp):
+    """DRE-3144. The CARD's body is `stale_merge_ref.receipt_detail()` — this
+    drives the sweep's write path, so the capture covers the PUT and the pull
+    request's note succeeding first and the card's receipt being composed
+    from the decision the module returned. The console reads the card, so
+    its wording is the one DRE-10707 kept."""
+    mp.setattr(reconcile, "STALE_MERGE_REFRESH_CAP", 3)
+    mp.setattr(reconcile.subprocess, "run", lambda *_a, **_k: SimpleNamespace(
+        returncode=0, stdout="", stderr=""))
+    _card_recorder(mp)
+    _merge_ref_refresh(mp)
+
+
+@site("merge-ref-refreshed/pr-note", "merge-ref-refreshed")
+def _drive_merge_ref_refresh_pr_note(mp):
+    """DRE-10707. The PULL REQUEST's note is one line,
+    `stale_merge_ref.pr_note()`, opening with the marker the next sweep's
+    `marker in body` read finds."""
+    mp.setattr(reconcile, "STALE_MERGE_REFRESH_CAP", 3)
+    _pr_recorder(mp)
+    _merge_ref_refresh(mp)
 
 
 @site("reviewer-unavailable", "reviewer-unavailable")
@@ -681,6 +699,33 @@ def _drive_alarm_repair(mp):
     alarm_repair.claim("DRE-1", "pipeline_stuck:DRE-1", "2026-11-01T10:00:00Z")
 
 
+@site("reversible-check", "reversible-check")
+def _drive_reversible_check(mp):
+    """The reversible check's verdict (DRE-10081): one marked question on a
+    Green Light card, the model agreeing, and the real `run` posting through
+    its default poster, so the capture is what the posting call composes.
+    Frozen from its first render: there was no earlier wording to read it
+    off."""
+    import reversible_check  # noqa: PLC0415 — only this driver needs it
+    import spoken_thread  # noqa: PLC0415
+
+    question = "\n".join([
+        "🔎 Finding: two consumers still read the old export",
+        "❓ Question: Keep the old export for a month, or remove it now?",
+        "💡 Recommendation: keep the old export for a month",
+        "⏪ Reversible: asked — a rebuild undoes it",
+    ])
+    voices = [spoken_thread.Voice(spoken_thread.PIPELINE, "the pipeline",
+                                  "2026-12-11T16:00:00.000Z", question)]
+    card = {"identifier": "DRE-1", "title": "Retire the old export",
+            "description": "Remove the old CSV export.", "children": {"nodes": []}}
+    _card_recorder(mp)
+    reversible_check.run(
+        board=lambda: [card], read_thread=lambda _identifier: voices,
+        call=lambda _model, _prompt, **_k: '{"agree": true, "why": "a rebuild undoes it"}',
+        model="test-model", per_run=1)
+
+
 @site("operator-agent", "operator-agent")
 def _drive_operator_agent(mp):
     """The Operator Agent's one comment left (DRE-9730): `do-close`'s
@@ -849,6 +894,420 @@ def _drive_proof_gap_filed(mp):
         [("The nightly reads the repo variable", "out-of-reach",
           "Not observed. cause: out-of-reach — `gh variable get` answered 403")],
         repo_slug="bureau-pipeline", records=[])
+
+
+def _infra_question_board(mp, fingerprint: str):
+    """One open delete question on agent-bureau's console surface, asked at
+    commit 3b11dec for `fingerprint`, its thread empty; and the recorder."""
+    import infra_question  # noqa: PLC0415 — only these drivers need it
+
+    sha = "3b11dec6" + "4f" * 16
+    description = (f"🛑 infra-delete-question: console at {sha[:7]} · base=console/v1.4.0 · "
+                   f"fingerprint={fingerprint}\n\n- ConsoleStack/LegacyQueue "
+                   f"(AWS::SQS::Queue, removed)\ncommit: {sha}\nRun: https://x/runs/1")
+    node = {"identifier": "DRE-1", "description": description,
+            "title": "agent-bureau: console infrastructure delete waits for the CEO — 1 resource(s)",
+            "createdAt": "2026-12-12T18:00:00.000Z", "state": {"name": "Green Light"},
+            "comments": {"pageInfo": {"hasNextPage": False}, "nodes": []}}
+    mp.setattr(infra_question.linear_ops, "repo_cards_by_title_prefix",
+               lambda *_a, **_k: [{**node, "state": "Green Light"}])
+    mp.setattr(infra_question.door_reads, "cards", lambda *_a, **_k: [node])
+    mp.setattr(infra_question.linear_ops, "viewer_id", lambda: "user-pipeline")
+    mp.setattr(infra_question.linear_ops, "create_card", lambda *_a, **_k: {
+        "identifier": "DRE-3", "url": "https://linear.app/dreadnoughtfoundry/issue/DRE-3/x"})
+
+    def record(_identifier, body, *_flags):
+        raise _Posted(body)
+    mp.setattr(infra_question.linear_ops, "cmd_comment", record)
+    return infra_question
+
+
+_INFRA_STOP = {"stack": "ConsoleStack", "logical_id": "LegacyQueue", "type": "AWS::SQS::Queue",
+               "action": "Remove", "replacement": None, "why": "removed"}
+
+
+@site("infra-delete-question-move", "infra-delete-question-move")
+def _drive_infra_question_moved(mp):
+    """The delete question moved to a newer commit of the same release
+    (DRE-10165): the card asked at 3b11dec, asked again at 9c0ffee. Frozen
+    from its first render: there was no earlier wording to read it off."""
+    infra_question = _infra_question_board(mp, "a1" * 32)
+    infra_question.ask(repo="agent-bureau", surface="console", base="console/v1.4.0",
+                       sha="9c0ffee1" + "2d" * 16, fingerprint="a1" * 32,
+                       stops=[_INFRA_STOP], recommendation="hold", run_url="https://x/runs/2",
+                       descends=lambda _sha, _of: True)
+
+
+@site("infra-delete-supersede", "infra-delete-supersede")
+def _drive_infra_question_superseded(mp):
+    """The delete question superseded by a new one for different deletes in
+    the same release (DRE-10165): the new card is filed, then the old one is
+    told. Frozen from its first render: there was no earlier wording to read
+    it off."""
+    infra_question = _infra_question_board(mp, "b2" * 32)
+    infra_question.ask(repo="agent-bureau", surface="console", base="console/v1.4.0",
+                       sha="3b11dec6" + "4f" * 16, fingerprint="a1" * 32,
+                       stops=[_INFRA_STOP], recommendation="hold", run_url="https://x/runs/2",
+                       descends=lambda _sha, _of: True)
+
+
+def _mandate_intake_recorder(mp):
+    """The mandate Intake exit posts through the `lops` it is handed, which
+    is the module's own `linear_ops` in production; the recorder stands in
+    for exactly that call."""
+    import mandate_intake  # noqa: PLC0415 — only these drivers need it
+
+    def posted(_identifier, body, *_flags):
+        raise _Posted(body)
+
+    return mandate_intake, SimpleNamespace(
+        cmd_comment=posted, comment_records=lambda *_a, **_k: [])
+
+
+@site("mandate-intake", "mandate-intake")
+def _drive_mandate_intake(mp):
+    """The mandate Intake exit's live move (DRE-10083): the receipt is the
+    first write, before the cycle and the lane. Frozen from its first
+    render: there was no earlier wording to read it off."""
+    import mandate  # noqa: PLC0415
+
+    mandate_intake, lops = _mandate_intake_recorder(mp)
+    signed = mandate.Mandate(
+        initiative="Loops", epics=2, cards_per_epic=12, repos=("bureau-pipeline",),
+        ends=mandate.STANDING, kept_acts=(), standing=True, comment_id="m1",
+        signed_at="2026-11-01T16:00:00.000Z")
+    mandate_intake._move(lops, "DRE-1", {"id": "uuid-1", "identifier": "DRE-1"},
+                         signed, "a1b2c3d4", "cycle-uuid-42")
+
+
+@site("mandate-intake-replay", "mandate-intake-replay")
+def _drive_mandate_intake_replay(mp):
+    """The window replay posted on `post_on` (DRE-10083), over a window with
+    no Intake proposal in it, at a fixed config so a later change to the
+    committed window is not read as a reworded receipt. Frozen from its
+    first render: there was no earlier wording to read it off."""
+    import delegated_acts  # noqa: PLC0415
+    import groom_memory  # noqa: PLC0415
+
+    mandate_intake, lops = _mandate_intake_recorder(mp)
+    cfg = delegated_acts.config()
+    cfg["window"] = {"from": "2026-11-10", "to": "2026-12-09",
+                     "zone": "America/Los_Angeles"}
+    cfg["post_on"] = "DRE-2"
+    mp.setattr(mandate_intake.delegated_acts, "config", lambda *_a, **_k: cfg)
+    mp.setattr(groom_memory, "STANDING_CARDS", ("DRE-3",))
+    mandate_intake.replay(post=True, lops=lops, env={"GROOM_PROPOSAL_CARD": "DRE-4"})
+
+
+def _self_answer_recorder(mp):
+    import self_answer  # noqa: PLC0415 — only these drivers need it
+
+    def posted(_identifier, text, *_flags):
+        raise _Posted(text)
+
+    mp.setattr(self_answer.linear_ops, "cmd_comment", posted)
+    return self_answer
+
+
+@site("self-answer", "self-answer")
+def _drive_self_answer(mp):
+    """The self-answer's receipt (DRE-10082): the build agent's question took
+    its own recommendation under the mandate. Frozen from its first render:
+    there was no earlier wording to read it off."""
+    self_answer = _self_answer_recorder(mp)
+    self_answer.answer("DRE-1", initiative="Loops", label="Keep it a week",
+                       why="the export can be switched back on in a minute.",
+                       asked_at=datetime(2026, 12, 12, 15, 0, tzinfo=UTC))
+
+
+@site("self-answer-replay", "self-answer-replay")
+def _drive_self_answer_replay(mp):
+    """The self-answer's window replay (DRE-10082), over a window that holds
+    no card, with no draft and no mandate comment, so the fingerprint is the
+    committed window's alone. Frozen from its first render."""
+    import admission  # noqa: PLC0415
+    import delegated_acts  # noqa: PLC0415
+    import door_reads  # noqa: PLC0415
+    import mandate  # noqa: PLC0415
+
+    self_answer = _self_answer_recorder(mp)
+    mp.setattr(delegated_acts, "draft_mandates", lambda: {})
+    mp.setattr(mandate, "read", lambda *_a, **_k: {})
+    mp.setattr(door_reads, "linear_cards", lambda *_a, **_k: [])
+    mp.setattr(door_reads, "linear_lane_history", lambda *_a, **_k: [])
+    mp.setattr(admission, "read_between", lambda *_a, **_k: [])
+    self_answer.replay(post=True, now=datetime(2026, 12, 12, 20, 0, tzinfo=UTC))
+
+
+def _infra_deploy_desk(mp):
+    """The deploy driver's deferral card on agent-bureau's console surface,
+    open with no comment, and the recorder (DRE-10150)."""
+    import infra_deploy  # noqa: PLC0415 — only these drivers need it
+
+    mp.setattr(infra_deploy.linear_ops, "find_open_prefix",
+               lambda _prefix: {"identifier": "DRE-2", "comments": {"nodes": []}})
+
+    def record(_identifier, body, *_flags):
+        raise _Posted(body)
+    mp.setattr(infra_deploy.linear_ops, "cmd_comment", record)
+    return infra_deploy
+
+
+@site("infra-deploy-ask", "infra-deploy-ask")
+def _drive_infra_deploy_asked(mp):
+    """The deploy stopped and asked on DRE-3, so the open deferral card is
+    told where the question is (DRE-10150). Frozen from its first render:
+    there was no earlier wording to read it off."""
+    infra_deploy = _infra_deploy_desk(mp)
+    infra_deploy._note_asked(key="agent-bureau", surface="console", sha="3b11dec6" + "4f" * 16,
+                             card="DRE-3", out=lambda _line: None)
+
+
+@site("infra-deploy-failure", "infra-deploy-failure")
+def _drive_infra_deploy_failed(mp):
+    """The deploy's apply failed its smoke checks and rolled back, on the
+    first try at the commit (DRE-10150). Frozen from its first render: there
+    was no earlier wording to read it off."""
+    infra_deploy = _infra_deploy_desk(mp)
+    mp.setattr(infra_deploy, "read_runs", lambda *_a: [])
+    infra_deploy._fail(
+        repo="dreadnought-foundry/agent-bureau", key="agent-bureau", surface="console",
+        sha="3b11dec6" + "4f" * 16, step="smoke",
+        what="`infra-apply-failed: smoke — the health check went red`",
+        production=infra_deploy._ROLLED_BACK, question=None, branch="main",
+        env={"GITHUB_RUN_ID": "48600000002", "GITHUB_REPOSITORY": "dreadnought-foundry/agent-bureau",
+             "GITHUB_SERVER_URL": "https://github.com"},
+        out=lambda _line: None)
+
+
+@site("infra-deploy-start", "infra-deploy-start")
+def _drive_infra_deploy_started(mp):
+    """The train started the console's infrastructure deploy at 3b11dec, so
+    the open deferral card is told it runs by itself (DRE-10151). Frozen from
+    its first render: there was no earlier wording to read it off."""
+    import release_train  # noqa: PLC0415 — only this driver needs it
+
+    mp.setattr(release_train.linear_ops, "find_open_prefix",
+               lambda _prefix: {"identifier": "DRE-2", "description": "",
+                                "comments": {"nodes": []}})
+
+    def record(_identifier, body, *_flags):
+        raise _Posted(body)
+    mp.setattr(release_train.linear_ops, "cmd_comment", record)
+    release_train._note_started(
+        key="agent-bureau", surface="console", sha="3b11dec6" + "4f" * 16,
+        url="https://github.com/dreadnought-foundry/agent-bureau/actions/runs/48600000003")
+
+
+def _infra_approval_pass(mp, tmp: Path, answer: str):
+    """One pass of the sweep's infra approval step (DRE-10155) over one
+    delete question for agent-bureau's console surface, answered `answer` in
+    Linear by the CEO, with the recorder in place of the comment write."""
+    import infra_approval  # noqa: PLC0415 — only these drivers need it
+    import infra_question  # noqa: PLC0415
+
+    release = tmp / "release.json"
+    release.write_text(json.dumps({"surfaces": {"console": {
+        "tag_series": ["console-v*"], "paths": [], "script": "infra/release.sh",
+        "infra": {"script": "infra/infra.sh"}}}}), encoding="utf-8")
+    title = "agent-bureau: console infrastructure delete waits for the CEO — 1 resource(s)"
+    node = {"identifier": "DRE-3", "title": title, "state": {"name": "Green Light"},
+            "labels": {"nodes": [{"name": "repo:agent-bureau"}, {"name": "no-code"}]},
+            "description": ("🛑 infra-delete-question: console at 3b11dec · "
+                            "base=console/v1.4.0 · fingerprint=" + "a1" * 32 + "\n\n"
+                            "commit: 3b11dec6" + "4f" * 16),
+            "comments": {"pageInfo": {"hasNextPage": False}, "nodes": [
+                {"body": answer, "createdAt": "2026-12-12T18:30:00.000Z",
+                 "user": {"id": "user-ceo"}}]}}
+    mp.setattr(infra_approval.door_reads, "board", lambda *_a, **_k: [node])
+    mp.setattr(infra_approval.linear_ops, "viewer_id", lambda: "user-pipeline")
+    mp.setattr(infra_approval.linear_ops, "cmd_state", lambda *_a, **_k: True)
+    mp.setattr(infra_question, "ceo_ids", lambda: frozenset({"user-ceo"}))
+    mp.setattr(infra_approval, "dispatch", lambda *_a, **_k: (
+        "https://github.com/dreadnought-foundry/agent-bureau/actions/runs/48600000004"))
+
+    def record(_identifier, body, *_flags):
+        raise _Posted(body)
+    mp.setattr(infra_approval.linear_ops, "cmd_comment", record)
+    infra_approval.run(repo="dreadnought-foundry/agent-bureau", slug="agent-bureau",
+                       data_path=release, branch="main", out=lambda _line: None)
+
+
+@site("infra-deploy-dispatch", "infra-deploy-dispatch")
+def _drive_infra_deploy_dispatched(mp):
+    """The CEO answered deploy on DRE-3, so the sweep started the console's
+    deploy at 3b11dec (DRE-10155). Frozen from its first render: there was no
+    earlier wording to read it off."""
+    import tempfile  # noqa: PLC0415
+
+    with tempfile.TemporaryDirectory() as tmp:
+        _infra_approval_pass(mp, Path(tmp), "deploy")
+
+
+@site("infra-delete-hold", "infra-delete-hold")
+def _drive_infra_delete_held(mp):
+    """The CEO answered hold on DRE-3, so the sweep canceled it (DRE-10155).
+    Frozen from its first render: there was no earlier wording to read it
+    off."""
+    import tempfile  # noqa: PLC0415
+
+    with tempfile.TemporaryDirectory() as tmp:
+        _infra_approval_pass(mp, Path(tmp), "hold")
+
+
+#: The groomer's cancellation inside a live mandate (DRE-10084): four acts,
+#: each driven through the real posting function of scripts/mandate_cancel.py
+#: at a fixed clock. Frozen from their first render: there was no earlier
+#: wording to read them off.
+_MANDATE_NOW = datetime(2026, 12, 12, 20, 0, tzinfo=UTC)
+
+
+def _mandate_ops(**extra):
+    def posted(_identifier, text, *_flags):
+        raise _Posted(text)
+    return SimpleNamespace(cmd_comment=posted, **extra)
+
+
+@site("mandate-cancel", "mandate-cancel")
+def _drive_mandate_cancel(mp):
+    import mandate_cancel  # noqa: PLC0415 — only these drivers need it
+    mandate_cancel.cancel(
+        "DRE-1", initiative="Loops", reason="shipped already under DRE-90", week=11, cap=10,
+        check="Verified against main: **obsolete** — the export was retired in PR 812; "
+              "scripts/export.py:3 — removed",
+        restore_days=30, now=_MANDATE_NOW, lops=_mandate_ops())
+
+
+@site("mandate-cancel-restored", "mandate-cancel-restored")
+def _drive_mandate_cancel_restored(mp):
+    import mandate_cancel  # noqa: PLC0415
+    import spoken_thread  # noqa: PLC0415
+    receipt = ("🗑 mandate-cancel: DRE-1 — canceled by the groomer under the mandate of "
+               "Loops; restorable until 2027-01-11 PT\n**From:** Intake")
+    mp.setattr(spoken_thread, "read", lambda _card: [spoken_thread.Voice(
+        spoken_thread.PIPELINE, "the pipeline", "2026-12-10T20:00:00Z", receipt)])
+    card = {"id": "uuid-1", "identifier": "DRE-1", "state": {"name": "Canceled"},
+            "archivedAt": None}
+    mandate_cancel.restore("DRE-1", "dispatch", now=_MANDATE_NOW, restore_days=30,
+                           lops=_mandate_ops(get_issue=lambda *_a, **_k: card,
+                                             reopen_canceled=lambda *_a, **_k: True))
+
+
+@site("mandate-cancel-tally", "mandate-cancel-tally")
+def _drive_mandate_cancel_tally(mp):
+    import mandate_cancel  # noqa: PLC0415
+    mandate_cancel.post_tally(_mandate_ops(), "DRE-2", "abc1234def",
+                              {"Loops": ["DRE-1", "DRE-3"], "Growth": ["DRE-4"]})
+
+
+@site("mandate-cancel-replay", "mandate-cancel-replay")
+def _drive_mandate_cancel_replay(mp):
+    import mandate_cancel  # noqa: PLC0415
+    mp.setenv("GROOM_PROPOSAL_CARD", "DRE-2")
+    mandate_cancel.replay(post=True, now=_MANDATE_NOW, lops=_mandate_ops(
+        comment_records=lambda *_a, **_k: []))
+
+
+#: The seven-day success reading (DRE-10442): two acts, each driven through
+#: `success_reading.run` at a fixed clock and a fixed config, with every read
+#: stubbed so the driver stops at the `linear_ops.cmd_comment` write. 00:30 PST
+#: on 2026-12-09, so yesterday is 2026-12-08. Frozen from their first render:
+#: there was no earlier wording to read them off.
+_READING_NOW = datetime(2026, 12, 9, 8, 30, tzinfo=UTC)
+_READING_CFG = {
+    "card": "DRE-9946", "threshold_card": "DRE-9960",
+    "threshold_line": "Hand-work threshold: at most 5 cards",
+    "acts_max": 0, "mandated_done_min": 1, "hand_work_max": 5, "board_late_hours": 6,
+    "day1_search_days": 7, "give_up_days": 30,
+}
+
+
+def _reading_seams(mp, thread: list[dict]):
+    """DRE-9946's thread is `thread`; DRE-9960 carries the threshold, recorded
+    on 2026-11-28; the write raises `_Posted`."""
+    import success_reading  # noqa: PLC0415 — only these drivers need it
+
+    threshold = {"body": "Plan\n\n- Hand-work threshold: at most 5 cards (today: 3)",
+                 "authored_by_pipeline": True, "created_at": "2026-11-28T18:30:00Z"}
+
+    def records(identifier, *, whole_thread=False):
+        return [dict(r) for r in (thread if identifier == "DRE-9946" else [threshold])]
+
+    def posted(_identifier, body, *_flags):
+        raise _Posted(body)
+
+    mp.setattr(success_reading.linear_ops, "comment_records", records)
+    mp.setattr(success_reading.linear_ops, "cmd_comment", posted)
+    return success_reading
+
+
+@site("success-reading-day", "success-reading-day")
+def _drive_success_reading_day(mp):
+    """A thread with no day posted and one live day, 2026-12-08, the first
+    since the daily run started: the pass posts it as day 1."""
+    import ceo_identity_acts  # noqa: PLC0415
+    import mandate  # noqa: PLC0415
+    import person_waits  # noqa: PLC0415
+
+    sr = _reading_seams(mp, [])
+    first_run = "2026-12-07T18:00:00Z"
+    lines = ("self-answer: live — 0 questions read, 0 answered, 0 left for the CEO",
+             "mandate-intake: live — proposal p-1: 0 rows under a mandate, 0 moved",
+             "mandate-cancel: live — proposal p-1: 0 Cancel rows under a mandate, 0 canceled")
+
+    def gh(argv):
+        if argv[:3] == ["gh", "run", "list"] and "success-reading.yml" in argv:
+            before = argv[argv.index("--created") + 1][1:]
+            return json.dumps([{"databaseId": 1, "createdAt": first_run}]
+                              if first_run < before else [])
+        if argv[:3] == ["gh", "run", "list"]:
+            return json.dumps([{"databaseId": 101, "event": "schedule", "status": "completed",
+                                "conclusion": "success", "createdAt": "2026-12-08T16:39:00Z"}])
+        assert argv == ["gh", "run", "view", "101", "--log"], argv
+        return "".join(f"read\tstep\t2026-12-08T16:39:01.0000000Z {x}\n" for x in lines)
+
+    signed = mandate.Mandate(
+        initiative="Loops", epics=2, cards_per_epic=12, repos=("bureau-pipeline",),
+        ends=mandate.STANDING, kept_acts=(), standing=True, comment_id="m1",
+        signed_at="2026-11-01T16:00:00.000Z")
+    mp.setattr(sr, "_gh", gh)
+    mp.setattr(sr.ceo_identity_acts, "day", lambda on: {
+        "day": on.isoformat(), "total": 0, "acts": [],
+        "by_kind": {k: 0 for k in ceo_identity_acts.KINDS},
+        "not_read": ceo_identity_acts.not_read()})
+    mp.setattr(sr, "read_completed", lambda day: [
+        {"identifier": "DRE-100", "labels": {"nodes": [{"name": "repo:bureau-pipeline"}]}}])
+    mp.setattr(sr.delegated_acts, "mandates_for",
+               lambda cards, *, on: {c["identifier"]: signed for c in cards})
+    mp.setattr(sr.person_waits, "read", lambda day, now: {
+        "hand_work": {"count": 2}, "limits": person_waits.LIMITS, "waiting": [
+            {"card": "DRE-301", "lane": "Green Light", "on_list": True, "why": "Green Light",
+             "when": "at the reading"},
+            {"card": "DRE-302", "lane": "Hand-work", "on_list": True, "why": "kept act aws",
+             "when": "at the reading"}]})
+    sr.run(post=True, now=_READING_NOW, cfg=dict(_READING_CFG))
+
+
+@site("success-reading-verdict", "success-reading-verdict")
+def _drive_success_reading_verdict(mp):
+    """A thread already carrying days 1 to 7, 2026-12-02 to 2026-12-08, each
+    met on all five conditions: the pass reads nothing more and posts the
+    verdict."""
+    import pipeline_act as acts  # noqa: PLC0415
+
+    conditions = ("no off-list card", "acts by his identities", "mandated Done", "Hand-work",
+                  "acts live")
+    thread = [{"body": acts.receipt("success-reading-day", "\n".join(
+        [f"📏 success-reading: day {n} of 7 — 2026-12-0{n + 1} PT", "", "Conditions:",
+         *(f"- {c}: met" for c in conditions)])), "authored_by_pipeline": True,
+        "created_at": f"2026-12-0{n + 2}T08:30:00Z"} for n in range(1, 8)]
+    sr = _reading_seams(mp, thread)
+
+    def no_gh(argv):
+        raise AssertionError(f"the verdict pass reads no run: {argv}")
+
+    mp.setattr(sr, "_gh", no_gh)
+    sr.run(post=True, now=_READING_NOW, cfg=dict(_READING_CFG))
 
 
 #: The hygiene agent's seventeen acts (DRE-5368, DRE-6180, DRE-6451, DRE-8648, DRE-8650, DRE-9294). The core composes every one of

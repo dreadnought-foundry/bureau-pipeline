@@ -59,28 +59,43 @@ and prose carries words.
 
 ## 2. `detect()`
 
-The first matching signature in table order, or None. The credential shape is
-NOT a regex — it is the run's own execution record (`is_error`, one turn or
-none, $0, sub-second) — and it is read through the two shipped readers,
-`medic_retry.execution_from_log()` and
-`check_agent_result.has_service_outage_signature()`, never re-derived here.
-A second opinion about what a refused credential looks like is exactly how
-`alerts._advanced_recently` and `project_rollups.is_stale` came to disagree
-about one field.
+The first matching signature in table order, or None. The credential row is
+NOT a regex — `_credential_refused()` reads it, in this order:
 
-WHAT THAT COSTS TODAY, said out loud: `execution_result._DIAGNOSTIC_FIELDS` —
-the whitelist the gate prints under `FAILURE_HEADER` — carries `subtype`,
-`api_error_status`, `stop_reason`, `terminal_reason`, `errors` and `result`,
-and none of the three NUMBERS the outage signature reads. So a real log
-carries the credential record only when those numbers are in the block, and
-until they are, a refused credential is caught off the `result`/`errors` line
-instead. Widening that whitelist is a change to the gate, which this card does
-not own.
+  1. the run's own sentence, `_REFUSED_401` (the vendor's 401 line, below);
+  2. the run's execution record, through `death_cause.cause()` — a record it
+     reads as `revoked` is the credential (DRE-10667);
+  3. an explicit `api_error_status` of 401 on that record;
+  4. the record's shape (`is_error`, one turn or none, $0, sub-second),
+     through `check_agent_result.has_service_outage_signature()`.
 
-That line changed under us (DRE-5056). Claude Code 2.1.28x reports a dead
-credential as `Failed to authenticate. API Error: 401 …` and no longer says
-`authentication_error` at all, so on 2026-09-25 a revoked token detected as
-nothing and the review was never held. That sentence now names
+The record itself is `medic_retry.execution_from_log()`'s. Readings 2 and 4
+are the shipped readers', never re-derived here: a second opinion about what a
+refused credential looks like is exactly how `alerts._advanced_recently` and
+`project_rollups.is_stale` came to disagree about one field.
+
+Reading 3 is the one rule written here, and it is not that second opinion.
+It is the record-field form of the rule `_REFUSED_401` already ships for the
+sentence — an explicit 401 is the credential and nothing else, a 429 is a
+rate limit and a 5xx is capacity — and `death_cause` cannot answer it:
+`death_cause.cause()` needs an authentication signature beside the 401,
+because a proxy can answer a bare one. Here the status is the Claude action's
+own field, not a proxy's reply, and a false positive costs a more informative
+note rather than a wrong action. The two readers differ on a bare 401 on
+purpose, and this paragraph is where that is written down.
+
+The record reaches the log because the critic's result gate prints it under
+`execution_result.FAILURE_HEADER`, through the `_DIAGNOSTIC_FIELDS` whitelist:
+`subtype`, `api_error_status`, `stop_reason`, `terminal_reason`, `errors` and
+`result`. Readings 2 and 3 use only those fields. Reading 4 needs the three
+NUMBERS the outage signature reads, which the whitelist does not carry, so it
+fires only on a log whose block has them; widening that whitelist is a change
+to the gate, which this module does not own.
+
+The vendor's sentence changed under us (DRE-5056). Claude Code 2.1.28x
+reports a dead credential as `Failed to authenticate. API Error: 401 …` and
+no longer says `authentication_error` at all, so on 2026-09-25 a revoked
+token detected as nothing and the review was never held. That sentence now names
 `credential-refused` directly, at any duration — an explicit 401 is the
 credential, where the record's sub-second limit is only inferring it — and
 `authentication-error` stays for the older logs that carry its word.
@@ -100,6 +115,14 @@ that repository, and it is how a second repository's crash is seen at all. A
 note that dropped the phrase would blind the fleet alarm for exactly the crash
 class this epic names — so the phrase comes first and the environment detail
 after it, and a test reads medic.yml and asserts the phrase is still there.
+
+The **renewed-mid-review note** (DRE-10862) is the medic's note for a review
+our own token renewal cut off, posted instead of the evidence note or the
+rate-limit line. It opens with the same phrase, so it is still one note per
+failed run, and carries `credential_rotation.RENEWED_MID_REVIEW_LINE` below
+its first line so the fleet alarm counts it as no outcome. It carries no
+`EVIDENCE_MARKER`, because the runner was not broken. Like the evidence note,
+it is a report and declared `not-an-act`.
 
 Both READS of that note live here too — `evidence_for_head` for "is there one
 for this head" and `signature_from_evidence` for "what does it say the cause
@@ -127,6 +150,7 @@ CLI:
 
     reviewer_environment.py detect <log-file>
     reviewer_environment.py note --card C --sha S --signature SLUG --run-url U
+    reviewer_environment.py renewed-note --card C --run-url U
     reviewer_environment.py hold --card C --sha S --signature SLUG --count N \\
         [--subject S] [--repo OWNER/NAME --pr N]
 """
@@ -143,6 +167,8 @@ from typing import NamedTuple
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import check_agent_result  # noqa: E402
+import credential_rotation  # noqa: E402
+import death_cause  # noqa: E402
 import medic_retry  # noqa: E402
 import pipeline_act  # noqa: E402
 import review_rerun  # noqa: E402
@@ -215,8 +241,8 @@ SIGNATURES: tuple[Signature, ...] = (
     Signature(
         "credential-refused",
         None,
-        "Claude started and was refused before its first turn: the credential "
-        "this run holds is not accepted",
+        "Claude started and was refused: the credential this run holds is not "
+        "accepted (an HTTP 401, or a token the API reports as revoked)",
         _CREDENTIAL_CHECK,
     ),
     Signature(
@@ -342,11 +368,24 @@ def execution_record(log_text: str | None) -> dict | None:
 
 
 def _credential_refused(log_text: str | None) -> bool:
-    """Did Claude start and get refused before its first turn?
+    """Did Claude start and get refused for its credential?
 
     The run's own sentence decides first: a line saying the API answered 401
     (`_REFUSED_401`) names the credential whatever the record's numbers say,
     because it names the cause instead of inferring it from a shape.
+
+    Then the record's own answer (DRE-10667). On 2026-12-14 seven DeltaSolv
+    reviews died on `api_error_status: 401` and "Failed to authenticate: OAuth
+    token revoked." — a sentence `_REFUSED_401` does not match — and the
+    critic's neutral marker in the same log made each one a critic infra
+    crash, so the medic told the card it was a rate limit and needed no
+    action. The critic read the same record as `revoked`. So the record is
+    read by the module that answered the critic, `death_cause.cause`, and an
+    explicit 401 in the record's own status field counts on its own, for the
+    reason `_REFUSED_401` gives: a 401 is the credential and nothing else.
+    `death_cause` deliberately does not accept a bare 401 (a proxy can answer
+    one); this reader does, because the field is the Claude action's own —
+    the module docstring, section 2, says why the two differ.
 
     Otherwise both halves are the shipped readers': the record is
     `medic_retry`'s and the shape is `check_agent_result`'s, sub-second limit
@@ -359,6 +398,10 @@ def _credential_refused(log_text: str | None) -> bool:
     record = execution_record(log_text)
     if not record or record.get("is_error") is not True:
         return False
+    if death_cause.cause(record) == death_cause.REVOKED:
+        return True
+    if str(record.get("api_error_status") or "").strip() == "401":
+        return True
     return check_agent_result.has_service_outage_signature(record)
 
 
@@ -417,6 +460,39 @@ def evidence_note(signature: Signature, sha: str, run_url: str = "") -> str:
         "\n\n"
         "What failed is the runner's environment, not the work: the run never "
         f"reached a verdict and nothing in this pull request was rejected.{run}"
+    )
+
+
+def renewed_mid_review_note(run_url: str = "") -> str:
+    """What the medic leaves on the card for a review our own token renewal
+    cut off (DRE-10862), INSTEAD of the evidence note or the rate-limit line.
+
+    On 2026-12-15 four such reviews got one of those two, and the fleet
+    alarm counted all four as crashes and filed DRE-10860. This note:
+
+      * opens with `CRITIC_UNAVAILABLE_MARKER`, so it is still exactly one
+        note per failed run and every reader of that first line sees it;
+      * names the renewal on its first line, and says neither "rate limit"
+        nor that the medic will retry, because it does not;
+      * carries `credential_rotation.RENEWED_MID_REVIEW_LINE` on a line of
+        its own below the first, which `reviewer_down.witness_from_comments`
+        reads to count it as no outcome;
+      * carries no `EVIDENCE_MARKER`, so `evidence_for_head` never counts a
+        renewal toward an environment hold: the runner was not broken.
+    """
+    run = f"\n\nThe failed run: {run_url}" if (run_url or "").strip() else ""
+    return (
+        f"{CRITIC_UNAVAILABLE_MARKER} — this review was cut off because its "
+        "Claude sign-in was renewed while it ran (token renewed mid-review). "
+        "Nothing is broken and nothing was rejected, and no credential action "
+        "is needed."
+        "\n\n"
+        "The review never reached a verdict, so nothing in this pull request "
+        "has been judged. A re-run of the review on the renewed sign-in is "
+        "the remedy."
+        "\n\n"
+        f"{credential_rotation.RENEWED_MID_REVIEW_LINE}"
+        f"{run}"
     )
 
 
@@ -637,10 +713,21 @@ def _cmd_detect(args) -> int:
 
 
 def _cmd_note(args) -> int:
-    signature = by_slug(args.signature)
+    """Both of the medic's notes, `note` and `renewed-note` (DRE-10862).
+
+    One post, so the registry's one `not-an-act` declaration for this file
+    names it: the renewed note is the evidence note's sibling, posted in its
+    place, and the same report in every sense the declaration gives.
+    """
+    signature = None if args.command == "renewed-note" else by_slug(args.signature)
     _linear_ops().cmd_comment(
-        args.card, evidence_note(signature, args.sha, args.run_url)
+        args.card,
+        evidence_note(signature, args.sha, args.run_url) if signature
+        else renewed_mid_review_note(args.run_url),
     )
+    if signature is None:
+        print(f"reviewer-environment: renewed-mid-review note on {args.card}")
+        return 0
     print(f"reviewer-environment: evidence note on {args.card} "
           f"({signature.slug} @{args.sha[:8]})")
     return 0
@@ -673,6 +760,12 @@ def main(argv=None) -> int:
     n.add_argument("--signature", required=True)
     n.add_argument("--run-url", default="")
     n.set_defaults(fn=_cmd_note)
+
+    r = sub.add_parser("renewed-note",
+                       help="the medic's note for a review a token renewal cut off")
+    r.add_argument("--card", required=True)
+    r.add_argument("--run-url", default="")
+    r.set_defaults(fn=_cmd_note)
 
     h = sub.add_parser("hold", help="the hold receipt, on the PR and the card")
     h.add_argument("--card", required=True)

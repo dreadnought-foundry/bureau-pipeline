@@ -116,11 +116,31 @@
 # `phase` says which. The receipt line is unchanged — the outcome is printed
 # as its own `release-train: [<surface>] decision recorded: …` line, never
 # appended to the line agent-bureau's console parses. Nothing about it can
-# change a decision or fail a run. Two runs are deliberately NOT recorded: the
-# shell no-op below when the CI run that triggered this train did not conclude
-# `success` (the matrix is `[]` before the plan runs, and the Record already
-# holds that CI run's own `workflow_run` failure), and the `channel` command
-# `promote-channel.yml` runs, which is not a train run.
+# change a decision or fail a run. Three runs are deliberately NOT recorded:
+# the shell no-op below when the CI run that triggered this train did not
+# conclude `success` (the matrix is `[]` before the plan runs, and the Record
+# already holds that CI run's own `workflow_run` failure), the `channel`
+# command `promote-channel.yml` runs, which is not a train run, and a dispatch
+# naming `rollback_to` with no `surface` (DRE-10627), which names no surface.
+#
+# A ROLLBACK BY HAND (DRE-10627, epic DRE-10224). A dispatch naming `surface`
+# and `rollback_to` plans a rollback of that one surface: held by the brake
+# exactly as a release is, refused for a target that is not an older tag of
+# the surface's series or a surface with no `rollback_script`, and held by
+# nothing else. Its premortem (standards/vendor-boundaries.md):
+#
+#   Q1 WHO INITIATES. A `workflow_dispatch` on the caller's stub, as whichever
+#      identity the caller uses — agent-bureau's console, in its own cards.
+#   Q2 WHICH SECRETS STORE. The caller's, as a release: its own release role,
+#      and the job's `github.token` as GH_TOKEN in `Run the surface`, holding
+#      the stub's `deployments: write` the rollback script records with.
+#   Q3 RETRY / RE-RUN. A re-run re-reads the tags and the brake, in the plan
+#      and again in the surface job.
+#   Q4 COMMAND LIMITS. A stub that does not declare `rollback_to` makes GitHub
+#      reject the dispatch with 422 before any run — the safe failure.
+#   Q5 CRASH MID-FLOW. A crash mid-script leaves the surface wherever the
+#      script left it, which the script's own read-back reports; the train
+#      cut no tag, so the next run reads the surface as it did before.
 #
 # THE PREMORTEM FOR THAT MESSAGE (standards/vendor-boundaries.md), because it
 # crosses the same boundary:
@@ -209,6 +229,16 @@ on:
         type: string
         required: false
         default: ""
+      rollback_to:
+        description: >-
+          A rollback by hand (DRE-10627), read only beside a non-empty
+          `surface`: the tag of that surface's series, older than its newest,
+          to put it back to. The surface job runs the surface's declared
+          `rollback_script` with VERSION set to it and cuts no tag. Held by
+          the brake and by nothing else. Empty is today's dispatch.
+        type: string
+        required: false
+        default: ""
       aws_region:
         description: The region the caller's release role is assumed in.
         type: string
@@ -230,6 +260,16 @@ on:
         required: false
       BUREAU_APP_PRIVATE_KEY:
         required: false
+      # Expo's access token and the EAS project ID, for a surface that
+      # publishes a phone app's over-the-air update (DRE-10342). DeltaSolv's
+      # `mobile` surface is the first caller. Optional: a stub that passes
+      # neither hands the train empty strings. The train reads neither; both
+      # reach the surface script's environment through the `Run the surface`
+      # step's env and no other step.
+      EXPO_TOKEN:
+        required: false
+      EAS_PROJECT_ID:
+        required: false
 
 jobs:
   # A RE-ARMED run's first job (DRE-3559), and skipped on every other event.
@@ -250,18 +290,15 @@ jobs:
   wait:
     name: Wait until ${{ github.event.inputs.not_before }}
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.not_before != ''
-    # The SHORT-job lane (DRE-4606). This job is `release_train.py wait` and
-    # nothing else — no Claude call, no build, no test suite — and it SLEEPS:
-    # on the long chain it held a 20-minute-Claude-job runner for up to seventy
-    # minutes doing nothing. `plan` below is 16 SECONDS and drew from the same
-    # pool: on 2026-09-22 between 13:00 and 13:17 PT Portico's waited 26
-    # minutes for a `bureau-light` slot while all three heavy runners sat idle
-    # and ineligible, and over 2026-09-18 22:00 PT → 2026-09-22 13:00 PT its
-    # queue wait was p90 44 minutes, max 81, across 109 jobs. A repo routes its
-    # short jobs elsewhere by setting `BUREAU_SHORT_RUNS_ON`; with it unset
-    # this is the same chain it has always been, so nothing changes until a
-    # repo opts in (`tests/test_short_runs_on_lane.py`).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT (DRE-4606, DRE-10979). This job is `release_train.py wait` and
+    # nothing else — no Claude call, no build, no test suite — and it SLEEPS,
+    # up to seventy minutes, so it must never hold a heavy machine.
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn at `runs-on`, Blacksmith at `blacksmith`, and our own
+    # light machines at anything else (DRE-10979,
+    # `tests/test_runner_order.py`).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     # Above release_train.WAIT_CEILING_MINUTES (60) plus the slack and the two
     # checkouts; tests/test_release_train_re_arm.py holds it there.
     timeout-minutes: 70
@@ -302,10 +339,10 @@ jobs:
     # group is the collapse working, and plans nothing.
     needs: wait
     if: ${{ !cancelled() && needs.wait.result != 'cancelled' }}
-    # The short lane, same as `wait` above (DRE-4606). This job only DECIDES —
-    # two checkouts, then `release_train.py` over the caller's own
-    # `github.token`; it assumes no cloud role and cuts nothing.
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `wait` above (DRE-10979). This job only DECIDES — two
+    # checkouts, then `release_train.py` over the caller's own `github.token`;
+    # it assumes no cloud role and cuts nothing.
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -411,6 +448,9 @@ jobs:
           # Through env, never interpolated into the shell line — the tests.yml
           # rule: a crafted dispatch input must not become shell input.
           SURFACE: ${{ inputs.surface }}
+          # A rollback by hand (DRE-10627), the same way: refused here with
+          # no SURFACE, and under either brake, before any surface job exists.
+          ROLLBACK_TO: ${{ inputs.rollback_to }}
           # The CI-completion event (DRE-3263): the commit CI ran on and how
           # it concluded. Both empty on the schedule and on a dispatch.
           EVENT: ${{ github.event_name }}
@@ -459,10 +499,11 @@ jobs:
           python3 .bureau-pipeline/scripts/release_train.py \
             --repo "$GITHUB_REPOSITORY" plan \
             --head "$HEAD_SHA" --surface "$SURFACE" --re-arm \
-            --not-before "$NOT_BEFORE"
+            --not-before "$NOT_BEFORE" --rollback-to "$ROLLBACK_TO"
 
   # One job per surface that is actually releasing, each in its own lane, at
-  # the commit the plan chose for it: the matrix is `[{surface, sha}, …]`.
+  # the commit the plan chose for it: the matrix is `[{surface, sha}, …]`,
+  # and an x64 surface's entry also carries `"arch": "x64"` (DRE-11236).
   release:
     name: Release ${{ matrix.surface }}
     needs: plan
@@ -471,12 +512,23 @@ jobs:
     # skipped on every run that was not re-armed. A failed plan (a refusal)
     # still releases nothing, exactly as before.
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.matrix != '[]' && needs.plan.outputs.matrix != '' }}
-    # The LONG chain, on purpose (DRE-4606). This is the job that does the
-    # work — it assumes the caller's release role and cuts the release, up to
-    # sixty minutes of it — so it belongs with the agent, critic and verifier
-    # jobs. It is what the short lane clears the way for, never a rider on it;
-    # `tests/test_short_runs_on_lane.py` pins it here by name.
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # HEAVY_RELEASE, on purpose (DRE-10979, DRE-11233, DRE-11236). This is
+    # the job that does the work — it
+    # sets up the product's Node and runs the product's own release script,
+    # which builds what it ships, up to sixty minutes of it.
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn's on-demand 4-CPU Intel machine at `runs-on`,
+    # Blacksmith's 4-vCPU Intel machine at `blacksmith`, and our own heavy
+    # machines at anything else (`tests/test_runner_order.py`). Intel, because
+    # a product's release may build an Intel image or run an Intel program:
+    # on 2026-12-16 an ARM machine here failed every DeltaSolv release.
+    # Our own machines are ARM, so a surface whose release.json says
+    # `"arch": "x64"` — its matrix entry carries it as `matrix.arch` — asks
+    # for RunsOn's Intel machine wherever the switch does not name Blacksmith,
+    # and never lands on ours. With no `arch`, or `arm64`, this line puts the
+    # job exactly where HEAVY_INTEL does.
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404"]' || matrix.arch == 'x64' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || '["self-hosted","bureau-heavy"]') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -656,10 +708,20 @@ jobs:
           RELEASE_HOLD: ${{ vars.RELEASE_HOLD }}
           LINEAR_RELEASE_KEY: ${{ secrets.LINEAR_RELEASE_KEY }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          # Pass-through only (DRE-10342): script_env() hands this step's
+          # environment to the surface script, which owns the Expo calls.
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID }}
           # Through env, never interpolated into the shell line (tests.yml).
           SURFACE: ${{ matrix.surface }}
           PLAN_SHA: ${{ matrix.sha }}
           DISPATCHED: ${{ inputs.surface }}
+          # A rollback by hand (DRE-10627): set, this step runs the surface's
+          # `rollback_script` with VERSION=<it> instead of releasing — HERE,
+          # under GH_TOKEN above, which holds the caller stub's
+          # `deployments: write` the script records its own rollback with.
+          # Nothing in this file hands the script an override.
+          ROLLBACK_TO: ${{ inputs.rollback_to }}
           # The re-arm (DRE-3559): the ref the caller's stub is dispatched on.
           # Empty on a schedule's thin payload, where the script falls back to
           # GITHUB_REF_NAME — which on a schedule IS the default branch. The
@@ -671,7 +733,8 @@ jobs:
           if [ -n "$DISPATCHED" ]; then args+=(--dispatched); fi
           python3 .bureau-pipeline/scripts/release_train.py \
             --repo "$GITHUB_REPOSITORY" release \
-            --sha "$PLAN_SHA" --surface "$SURFACE" --re-arm "${args[@]}"
+            --sha "$PLAN_SHA" --surface "$SURFACE" --re-arm "${args[@]}" \
+            --rollback-to "$ROLLBACK_TO"
 
       # The surface's run log (DRE-6574). A surface script may leave one file
       # at `<runner temp>/release-artifacts/<surface>/release-runs.jsonl` when

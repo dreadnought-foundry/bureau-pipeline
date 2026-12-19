@@ -1,0 +1,329 @@
+# THE SHARED INFRASTRUCTURE DEPLOY (DRE-10150, epic DRE-10145).
+#
+# A held release deploys its own infrastructure change from GitHub Actions:
+# one surface, at one commit, under the caller's OWN infrastructure deploy
+# role, assumed through OIDC. Nothing runs from a person's Mac. A product
+# repo's stub `.github/workflows/infra-deploy.yml` — the same file name as
+# this one, as `proof-task.yml`'s stub and reusable share theirs — calls it;
+# the stub is in `standards/infra-deploy.md`, word for word, and the release
+# train (DRE-10151) and the approval sweep (DRE-10155) dispatch it.
+#
+# WHAT IT DOES, IN ORDER. `scripts/infra_deploy.py` is the driver, and its
+# docstring is the full contract:
+#
+#   0. The `chip` job, ahead of `deploy` (DRE-11236) — reads the surface's
+#      `arch` from release.json with `release_train.py arch`. `x64` sends
+#      `deploy` to an Intel machine; an unknown value fails `chip`, and
+#      `deploy`, which needs it, never starts.
+#   1. `Pass the train's gates` — the commit is newer than the surface's
+#      newest tag, on the default branch's first-parent line and green at its
+#      SHA, and the surface declares `infra` in release.json. A refusal is one
+#      `infra-deploy: … refused —` line and a red run, and it comes BEFORE the
+#      role is assumed: the role step below runs only when the gate passed.
+#   2. `Read the surface's node` and `Set up the surface's node` — the
+#      Node named by the surface's `node_dir` in release.json, set up as the
+#      train's release job does, installing nothing (DRE-10461).
+#   3. `Assume the caller's infrastructure deploy role` — `role_arn`, a plain
+#      input (an ARN is not a secret).
+#   4. `Deploy the surface` — the infra script plans every change set,
+#      nested stacks' included, the stop rule (DRE-10147) reads them, and the
+#      script applies exactly those change sets; or the run stops, applies
+#      nothing, and asks the CEO on a Green Light question card of its own
+#      (DRE-10165), applying only on his `deploy`.
+#
+# THE ENVIRONMENT IS THE TRUST (DRE-10149). The job declares
+# `environment: infra-deploy`, the CALLER's GitHub Environment of that name,
+# whose deployment rule admits only the default branch. So the OIDC token
+# GitHub issues to this job carries `environment:infra-deploy` in its subject
+# where a branch job's carries `ref:refs/heads/<branch>`, and the caller's
+# infrastructure deploy role trusts that subject and no other: the pipeline's
+# other stubs that grant `id-token: write` cannot assume it. Every other role
+# the infra script assumes with the same token sees the environment subject
+# too, so DeltaSolv's Keel reader must trust it (DRE-10158).
+#
+# NO REGISTRY INPUT, NO REGISTRY STEP. An infra script that needs a private
+# package registry signs in itself with this job's own OIDC token, as
+# DeltaSolv's `release.sh` does inside the train's job (DRE-9287). GitHub sets
+# the job's OIDC request variables in every step; no step here sets, unsets
+# or prints either of them.
+#
+# THE READ DOOR. The job carries the four read-door variables exactly as
+# `proof-task.yml`'s `execute` job does, so `infra_question`'s thread read is
+# served by the door once agent-bureau names `infra-deploy` in
+# `github_oidc.ALLOWED_WORKFLOWS` and accepts the environment subject
+# (DRE-10169). Until then, or with `BUREAU_READ` off, `door_reads` falls back
+# to its one Linear copy and prints its `read-fallback:` line.
+#
+# ONE LANE WITH THE TRAIN. The concurrency group is the train's own
+# `Release <surface>` lane, so a deploy and a release never run on one
+# surface at once. It never cancels a running deploy; GitHub keeps one PENDING
+# run per group, so a train lap queued behind a pending deploy cancels it, the
+# run concludes `cancelled`, and `infra_deploy.run_state` never counts that
+# as a try (the train starts it again).
+#
+# Run conclusions the train reads: applied, asked, unanswered and held runs
+# conclude `success`; a refused, failed-plan or failed-apply run concludes
+# `failure`.
+#
+# NOTE for the caller's permissions: this workflow never declares a
+# job-level `permissions:` block, because a called job asking for more than
+# its caller granted fails the WHOLE run at startup. The stub grants
+# `id-token: write` (the role), `contents: write` (the tag push),
+# `checks: read` and `actions: read` (green-at-SHA and the earlier runs),
+# `deployments: write` (the decision message) and `pull-requests: read`
+# (the release's whats-new.json).
+name: Infra Deploy (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      pipeline_ref:
+        description: >-
+          bureau-pipeline ref for the INTERNAL checkout (the scripts this
+          workflow runs). A caller passes the same ref it pins in `uses:`.
+        type: string
+        required: true
+      sha:
+        description: The commit to deploy — a full SHA on the default branch.
+        type: string
+        required: true
+      surface:
+        description: The release.json surface whose `infra` script deploys it.
+        type: string
+        required: true
+      role_arn:
+        description: >-
+          The caller's infrastructure deploy role ARN, trusting only the
+          `infra-deploy` environment's subject (DRE-10149). Not a secret.
+        type: string
+        required: true
+      aws_region:
+        description: The region the role is assumed in.
+        type: string
+        required: false
+        default: us-west-2
+    secrets:
+      # Required: the driver files the question and comments on the deferral
+      # card with it.
+      LINEAR_API_KEY:
+        required: true
+      # Optional, as the train declares it: the key the Linear release is
+      # written with, also handed to the infra script.
+      LINEAR_RELEASE_KEY:
+        required: false
+      # The worker App the tag push is made with (DRE-5949). Optional: with
+      # neither, the tag is pushed with github.token, which GitHub refuses
+      # when the range changes a .github/workflows/ file.
+      BUREAU_APP_ID:
+        required: false
+      BUREAU_APP_PRIVATE_KEY:
+        required: false
+
+jobs:
+  # The surface's chip, read before anything else (DRE-11236). `deploy` has
+  # no matrix, so the chip travels as this job's output, which `deploy`'s
+  # runner line reads. LIGHT: it only reads release.json — no environment,
+  # no secret, no role. An `arch` the schema refuses fails this job with the
+  # refusal naming the surface and the value, so `deploy` never starts and
+  # the role is never assumed.
+  chip:
+    name: Read ${{ inputs.surface }}'s chip
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
+    timeout-minutes: 10
+    outputs:
+      arch: ${{ steps.chip.outputs.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dreadnought-foundry/bureau-pipeline
+          ref: ${{ inputs.pipeline_ref || 'main' }}
+          path: .bureau-pipeline
+
+      # `arch=<value>` into this step's outputs, empty for a surface that
+      # declares none, and one plain line for an x64 surface saying where
+      # `deploy` is sent. An unknown value exits 1 here.
+      - name: Read the surface's chip
+        id: chip
+        env:
+          # Through env, never interpolated into the shell line (tests.yml).
+          SURFACE: ${{ inputs.surface }}
+        run: |
+          python3 .bureau-pipeline/scripts/release_train.py \
+            --repo "$GITHUB_REPOSITORY" arch --surface "$SURFACE" \
+            > "$RUNNER_TEMP/release-arch.txt"
+          cat "$RUNNER_TEMP/release-arch.txt"
+          grep -E '^arch=' "$RUNNER_TEMP/release-arch.txt" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Infra deploy ${{ inputs.surface }}
+    needs: chip
+    # HEAVY_DEPLOY (DRE-10979, DRE-11233, DRE-11236), as the train's release
+    # job writes HEAVY_RELEASE: it sets up the product's
+    # Node and runs the product's own deploy script, which builds what it ships.
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn's on-demand 4-CPU Intel machine at `runs-on`,
+    # Blacksmith's 4-vCPU Intel machine at `blacksmith`, and our own heavy
+    # machines at anything else (`tests/test_runner_order.py`). A surface
+    # whose release.json says `"arch": "x64"` — read by `chip` above — asks
+    # for RunsOn's Intel machine wherever the switch does not name Blacksmith,
+    # and never lands on ours, which are ARM. With no `arch`, or `arm64`, this
+    # line puts the job exactly where HEAVY_INTEL does.
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404"]' || needs.chip.outputs.arch == 'x64' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || '["self-hosted","bureau-heavy"]') }}
+    timeout-minutes: 60
+    environment: infra-deploy
+    concurrency:
+      group: release:${{ github.repository }}:${{ inputs.surface }}
+      cancel-in-progress: false
+    env:
+      # The secrets context is not readable in a step-level `if:`, so the
+      # mint below checks the App id's PRESENCE through this mirror — the id
+      # only, never the key (release-train.yml's pattern).
+      BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
+      # The read door, exactly as proof-task.yml's execute job sets it.
+      BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
+      BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+      BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+      BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
+    steps:
+      # The tag-push credential (DRE-5949), first in the job because it lives
+      # one hour. continue-on-error: a wrong secret is the warning below and
+      # a github.token push, never a stopped deploy.
+      - name: Mint the tag-push token
+        id: app
+        if: env.BUREAU_APP_ID != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+
+      - name: Say the pair did not mint
+        if: env.BUREAU_APP_ID != '' && steps.app.outcome != 'success'
+        run: |
+          echo "::warning::infra-deploy: the caller passed BUREAU_APP_ID but the App token did not mint; this tag is pushed with github.token, which GitHub refuses when the range changes a .github/workflows/ file"
+
+      # The commit it was handed, with the whole history and every tag: the
+      # gates read the first-parent line and the surface's newest tag off
+      # this checkout. `token:` is the only place the App token goes — the
+      # infra script's `git push` of the tag uses this checkout's credential.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token || github.token }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dreadnought-foundry/bureau-pipeline
+          ref: ${{ inputs.pipeline_ref || 'main' }}
+          path: .bureau-pipeline
+
+      # `git tag -a` needs a tagger, and a detached checkout has none.
+      - name: Name the tagger
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      # The train's gates, before any role: a refusal is one line, a red run,
+      # no comment, and the steps below never run.
+      - name: Pass the train's gates
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Through env, never interpolated into the shell line (tests.yml).
+          SURFACE: ${{ inputs.surface }}
+          DEPLOY_SHA: ${{ inputs.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          python3 .bureau-pipeline/scripts/infra_deploy.py \
+            --repo "$GITHUB_REPOSITORY" gate \
+            --surface "$SURFACE" --sha "$DEPLOY_SHA" --branch "${DEFAULT_BRANCH:-main}"
+
+      # The surface's Node, as the train's release job sets it up (DRE-8463,
+      # DRE-10461): the same two steps, names and ids, read through the same
+      # `node-dir` and `consumer_node.py`. After the gate, so a refused gate
+      # still stops before anything else. A surface that declares no
+      # `node_dir` gets no Node step, and a failed Node step never stops the
+      # deploy: the infra script then names its own refusal.
+      - name: Read the surface's node
+        id: node_decl
+        continue-on-error: true
+        env:
+          # Through env, never interpolated into the shell line (tests.yml).
+          SURFACE: ${{ inputs.surface }}
+          # In-tree on purpose (DRE-3226): the file the `uses: ./…` below loads.
+          NODE_ACTION: .bureau-pipeline/.github/actions/setup-node-cached/action.yml
+        run: |
+          python3 .bureau-pipeline/scripts/release_train.py \
+            --repo "$GITHUB_REPOSITORY" node-dir --surface "$SURFACE" \
+            > "$RUNNER_TEMP/release-node-dir.txt"
+          cat "$RUNNER_TEMP/release-node-dir.txt"
+          grep -E '^node_dir=' "$RUNNER_TEMP/release-node-dir.txt" >> "$GITHUB_OUTPUT"
+          NODE_DIR=$(sed -n 's/^node_dir=//p' "$RUNNER_TEMP/release-node-dir.txt")
+          if [ -z "$NODE_DIR" ]; then
+            echo "infra-deploy: $SURFACE declares no node_dir; the infra script runs on the runner's own node"
+            exit 0
+          fi
+          set +e
+          python3 .bureau-pipeline/scripts/consumer_node.py "$NODE_DIR" \
+            > "$RUNNER_TEMP/release-node.txt" 2> "$RUNNER_TEMP/release-node.err"
+          RC=$?
+          cat "$RUNNER_TEMP/release-node.txt"
+          cat "$RUNNER_TEMP/release-node.err"
+          if [ "$RC" -ne 0 ]; then
+            echo "setup=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ ! -f "$NODE_ACTION" ]; then
+            echo "setup=false" >> "$GITHUB_OUTPUT"
+            echo "the pipeline checkout at this ref carries no shared node action"
+            exit 0
+          fi
+          grep -E '^(setup|version|source|node-version|node-version-file)=' \
+            "$RUNNER_TEMP/release-node.txt" >> "$GITHUB_OUTPUT"
+
+      # Node only, `install: "false"`: the infra script installs what it
+      # needs on this clean checkout (standards/infra-deploy.md section 2).
+      - name: Set up the surface's node
+        if: steps.node_decl.outputs.node_dir != '' && steps.node_decl.outputs.setup == 'true'
+        continue-on-error: true
+        uses: ./.bureau-pipeline/.github/actions/setup-node-cached
+        with:
+          working-directory: ${{ steps.node_decl.outputs.node_dir }}
+          node-version: ${{ steps.node_decl.outputs.node-version }}
+          node-version-file: ${{ steps.node_decl.outputs.node-version-file }}
+          install: "false"
+
+      # The caller's OWN infrastructure deploy role (DRE-10149), assumed with
+      # this job's OIDC token, whose subject names the `infra-deploy`
+      # environment. The same action and pin as release-train.yml's.
+      - name: Assume the caller's infrastructure deploy role
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ inputs.role_arn }}
+          role-session-name: infra-deploy-${{ inputs.surface }}
+          aws-region: ${{ inputs.aws_region }}
+
+      # Plan, read, and apply or ask (scripts/infra_deploy.py). A stop, a
+      # hold and an unanswered question exit 0; a failed plan, a failed apply
+      # and a tag that fails the train's check exit non-zero after one
+      # `❌ infra-deploy-failed:` comment.
+      - name: Deploy the surface
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          LINEAR_RELEASE_KEY: ${{ secrets.LINEAR_RELEASE_KEY }}
+          SURFACE: ${{ inputs.surface }}
+          DEPLOY_SHA: ${{ inputs.sha }}
+          DEPLOY_BASE: ${{ steps.gate.outputs.base }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          python3 .bureau-pipeline/scripts/infra_deploy.py \
+            --repo "$GITHUB_REPOSITORY" deploy \
+            --surface "$SURFACE" --sha "$DEPLOY_SHA" --base "$DEPLOY_BASE" \
+            --branch "${DEFAULT_BRANCH:-main}"

@@ -17,8 +17,10 @@ tests pin, in order:
     name — the read door's seven Linear copies until DRE-9828 removes the
     fallback;
   * the rows kept by name after both sorts, each a table of its own: the
-    planning census's two (DRE-9688) and the sweep's four named reads
-    (DRE-9915), each pending until a later card lands its function;
+    planning census's two (DRE-9688), the sweep's four named reads
+    (DRE-9915), the automatic start's two (DRE-9975), the
+    sandbox-initiative step's one (DRE-10506) and the success reading's five
+    (DRE-10451), each pending until a later card lands its function;
   * each transport the scanner recognizes, on throwaway `scripts/` trees — and
     the shapes that are not sites (a mutation, a request to another host,
     `linear_ops`'s own plumbing, a new caller of a listed site);
@@ -381,6 +383,18 @@ DOOR_KEPT = {
     "reconcile.complete_inverse_relations": "a card's relations past their first page",
 }
 
+#: A row of `DOOR_KEPT` whose reason a later card extended, because the same
+#: function makes a second read the console does not serve this sweep: the
+#: card, and what replaces the sentence's closing period. The Urgent fast
+#: path's team-wide search for `Batch closes:` lines (DRE-10831).
+DOOR_KEPT_EXTENDED = {
+    "reconcile.advance_urgent_intake": ("DRE-10831", (
+        ", and the fast path's team-wide search of open cards' descriptions for a "
+        "Batch closes: line (DRE-10831) is read fresh because another repo's batch "
+        "card sits in that repo's work lanes, which the console does not serve to "
+        "this sweep.")),
+}
+
 #: The three reads the door does not serve this repo's runs today, probed
 #: from the plan workflow on 2026-12-02: each would fall back to Linear on
 #: every run were it moved.
@@ -468,10 +482,12 @@ SWEEP_KEPT = {
         "conflicted pull request's card falls back. The job has to stay on that event."),
 }
 
-#: The automatic epic start's three named reads (DRE-9942), kept on Linear by
-#: name on DRE-9975 ahead of the code that makes them: each pending until
-#: DRE-9947 lands `epic_initiative.read` and `mandate.read`, and DRE-9948
-#: lands `admission.read_between`. Each reason, word for word.
+#: The automatic epic start's named reads (DRE-9942), kept on Linear by name
+#: on DRE-9975 ahead of the code that makes them: each pending until DRE-9947
+#: lands `epic_initiative.read`, and DRE-9948 lands `admission.read_between`.
+#: Each reason, word for word. DRE-9975 kept a third, `mandate.read`, which
+#: DRE-10263 removed with its read: the mandates are the read door's
+#: `/mandates` now, the console's own record, and no Linear comment.
 AUTO_START_CARD = "DRE-9975"
 AUTO_START_KEPT = {
     "epic_initiative.read": (
@@ -479,15 +495,53 @@ AUTO_START_KEPT = {
         "that project's initiatives are not on the card it holds. It reads the initiative of "
         "many epics in one request per 50 epics, for the automatic epic start's shadow and "
         "its replay (DRE-9942)."),
-    "mandate.read": (
-        "Kept on Linear by name: the console's store holds cards, and the comments on a "
-        "Linear initiative are on no card. It reads the comments of every initiative it is "
-        "asked about in one paged read, for the automatic epic start's mandates (DRE-9942)."),
     "admission.read_between": (
         "Kept on Linear by name: the console does not serve the closed lanes (Done, "
         "Canceled) on the board, nor when a card closed, which DRE-9258 does not add. It "
         "reads every card open at some moment in the replay's window, 1,602 cards on "
         "2026-12-09, and only when the replay's result has changed (DRE-9942)."),
+}
+
+#: The sandbox-initiative step's read (DRE-10355), kept on Linear by name on
+#: DRE-10506 ahead of the code that makes it: pending until DRE-10355 lands
+#: `operator_do.sandbox_initiative`. The reason, word for word.
+SANDBOX_CARD = "DRE-10355"
+SANDBOX_KEPT = {
+    "operator_do.sandbox_initiative": (
+        "Kept on Linear by name: the console's store holds cards, and Linear's initiatives "
+        "and their labels are not cards. It reads one initiative by its exact name and "
+        "reads it back after the one initiativeUpdate it makes."),
+}
+
+#: The success reading's five reads (DRE-9960), kept on Linear by name on
+#: DRE-10451 ahead of the code that makes them: each pending until DRE-10439
+#: lands `scripts/ceo_identity_acts.py`'s three, DRE-10441 lands
+#: `person_waits.read_day_moves` and DRE-10442 lands
+#: `success_reading.read_completed`. Each reason, word for word.
+SUCCESS_READING_CARD = "DRE-10451"
+SUCCESS_READING_KEPT = {
+    "ceo_identity_acts.read_comments": (
+        "Kept on Linear by name: the console's store holds cards, and it serves no team-wide "
+        "read of comments by the time they were made. It reads one Pacific day's comments "
+        "once a day, for the count of acts by the CEO's identities (DRE-9960)."),
+    "ceo_identity_acts.read_created": (
+        "Kept on Linear by name: the console's store serves no team-wide read of cards by the "
+        "time they were created, with their creator. It reads one Pacific day's new cards "
+        "once a day, for the same count (DRE-9960)."),
+    "ceo_identity_acts.read_history": (
+        "Kept on Linear by name: the console's store does not hold a card's change history or "
+        "who made each change. It reads one Pacific day's changes once a day, for the same "
+        "count (DRE-9960)."),
+    "person_waits.read_day_moves": (
+        "Kept on Linear by name: it reads Linear's own history on purpose, never the read "
+        "door's Linear copy `door_reads.linear_lane_history`, which DRE-9828 removes, and the "
+        "console's store serves no team-wide read of the lane moves and label changes made in "
+        "a day. It reads one Pacific day's moves once a day, for what waited on a person "
+        "(DRE-9960)."),
+    "success_reading.read_completed": (
+        "Kept on Linear by name: the console does not serve the closed lanes (Done, "
+        "Canceled), nor when a card closed. It reads one Pacific day's closed cards once a "
+        "day, for the cards under a mandate that reached Done (DRE-9960)."),
 }
 
 #: Every row DRE-9551 names with its own identifier: 28 + 1 + 7.
@@ -501,11 +555,13 @@ WAITING = frozenset({*DOOR_MOVING, *DOOR_KEPT, SHADOW_ROW})
 #: reads, DRE-9297's second card wrote the door's first five Linear copies,
 #: DRE-9553 writes its last two, DRE-9681 lands the planning census's two
 #: reads (DRE-9688), the two reader cards cut from DRE-9825 land the sweep's
-#: four (DRE-9915), and DRE-9947 and DRE-9948 land the automatic epic start's
-#: three (DRE-9975). Each is asserted pending only while the scan finds no
-#: site of its name, so no reader card edits this file.
+#: four (DRE-9915), DRE-9947 and DRE-9948 land the automatic epic start's
+#: three (DRE-9975), DRE-10355 lands the sandbox-initiative step's one
+#: (DRE-10506), and DRE-10439, DRE-10441 and DRE-10442 land the success
+#: reading's five (DRE-10451). Each is asserted pending only while the scan
+#: finds no site of its name, so no reader card edits this file.
 PENDING_ROWS = ("linear_ops._comment_look", *NEW_KEPT, *COPY_ROWS, *CENSUS_KEPT,
-                *SWEEP_KEPT, *AUTO_START_KEPT)
+                *SWEEP_KEPT, *AUTO_START_KEPT, *SANDBOX_KEPT, *SUCCESS_READING_KEPT)
 #: The sentence `_comment_look`'s reason carries while it is pending, and the
 #: one DRE-9310 writes in its place when the look sends its own read.
 LOOK_PENDING_SENTENCE = (
@@ -686,6 +742,8 @@ def _sorted_row(caller: str) -> dict:
     elif caller in DOOR_KEPT:
         klass, card = "kept", LAST_SORT_CARD
         sentence = DOOR_KEPT_SENTENCE.format(what=DOOR_KEPT[caller])
+        if caller in DOOR_KEPT_EXTENDED:
+            sentence = sentence.removesuffix(".") + DOOR_KEPT_EXTENDED[caller][1]
     elif caller == SHADOW_ROW:
         klass, card, sentence = "kept", LAST_SORT_CARD, SHADOW_SENTENCE
     else:
@@ -784,46 +842,62 @@ def test_every_sorted_row_carries_its_tables_class_card_and_reason(rows):
 
 def test_the_ledgers_other_rows_are_the_eleven_kept_before_the_sort(rows):
     sorted_rows = {*MOVING, *KEPT_BY_NAME, *WAITING, *NEW_KEPT, *COPY_ROWS}
-    # The census's two rows, the sweep's four and the automatic start's three
-    # came after both sorts, each a table of its own.
-    tables = (CENSUS_KEPT, SWEEP_KEPT, AUTO_START_KEPT)
+    # The census's two rows, the sweep's four, the automatic start's two, the
+    # sandbox-initiative step's one and the success reading's five came after
+    # both sorts, each a table of its own.
+    tables = (CENSUS_KEPT, SWEEP_KEPT, AUTO_START_KEPT, SANDBOX_KEPT, SUCCESS_READING_KEPT)
     for table in tables:
         assert set(table) <= set(rows)
         assert not set(table) & (sorted_rows | KEPT_BEFORE_THE_SORT)
     assert len({c for table in tables for c in table}) == sum(len(t) for t in tables)
     assert (set(rows) - sorted_rows - set(CENSUS_KEPT) - set(SWEEP_KEPT)
-            - set(AUTO_START_KEPT) == KEPT_BEFORE_THE_SORT)
+            - set(AUTO_START_KEPT) - set(SANDBOX_KEPT) - set(SUCCESS_READING_KEPT)
+            == KEPT_BEFORE_THE_SORT)
     assert len(KEPT_BEFORE_THE_SORT) == 11
     for caller in KEPT_BEFORE_THE_SORT:
         assert rows[caller]["class"] == "kept", caller
         assert clr.DEFAULT_REASON not in rows[caller]["reason"], caller
 
 
-def test_the_ledger_holds_118_rows_24_moving_and_94_kept_until_a_reader_removes_one(rows):
+def test_the_ledger_holds_126_rows_24_moving_and_103_kept_until_a_reader_removes_one(rows):
     # The 112 rows at `76c935e` and the two new copy rows, less the two kept
     # rows DRE-9730 removed with their functions; each reader card of DRE-9299
     # removes the moving rows it moves, and no other row. The census's two
-    # kept rows (DRE-9688), the sweep's four (DRE-9915) and the automatic
-    # start's three (DRE-9975) are counted on top, each a table of its own.
+    # kept rows (DRE-9688), the sweep's four (DRE-9915), the automatic start's
+    # two (DRE-9975, less the `mandate.read` DRE-10263 removed), the
+    # sandbox-initiative step's one (DRE-10506) and the success reading's five
+    # (DRE-10451) are counted on top, each a table of its own. The name holds
+    # the totals this body asserts: 112 + 14 rows, 24 moving, 88 + 1 + 14 kept.
     assert len(SWEEP_KEPT) == 4
-    assert len(AUTO_START_KEPT) == 3
-    after_the_sorts = len(CENSUS_KEPT) + len(SWEEP_KEPT) + len(AUTO_START_KEPT)
+    assert len(AUTO_START_KEPT) == 2
+    assert len(SANDBOX_KEPT) == 1
+    assert len(SUCCESS_READING_KEPT) == 5
+    assert len(DOOR_MOVING) == 24
+    after_the_sorts = (len(CENSUS_KEPT) + len(SWEEP_KEPT) + len(AUTO_START_KEPT)
+                       + len(SANDBOX_KEPT) + len(SUCCESS_READING_KEPT))
+    assert 112 + after_the_sorts == 126
     assert len(set(rows) | set(DOOR_MOVING)) == 112 + after_the_sorts
     assert not set(rows) & set(MOVING)
     moving = {caller for caller, row in rows.items() if row["class"] == "move"}
     assert moving == (set(DOOR_MOVING) - set(READER_KEPT)) & set(rows)
     kept = {caller for caller, row in rows.items() if row["class"] == "kept"}
     assert len(kept) == 88 + len(READER_KEPT) + after_the_sorts
+    assert len(kept) == 103
     assert {c for c in kept if rows[c]["card"] == LAST_SORT_CARD} == LAST_SORT_KEPT
     assert {c for c in kept if rows[c]["card"] == CENSUS_CARD} == set(CENSUS_KEPT)
     assert {c for c in kept if rows[c]["card"] == SWEEP_CARD} == set(SWEEP_KEPT)
     assert {c for c in kept if rows[c]["card"] == AUTO_START_CARD} == set(AUTO_START_KEPT)
+    assert {c for c in kept if rows[c]["card"] == SANDBOX_CARD} == set(SANDBOX_KEPT)
+    assert ({c for c in kept if rows[c]["card"] == SUCCESS_READING_CARD}
+            == set(SUCCESS_READING_KEPT))
     # The 54 kept at `76c935e` less DRE-9730's two, which the last sort leaves
     # as they were, the moving rows a reader card kept by name, the census's
-    # two, the sweep's four and the automatic start's three.
+    # two, the sweep's four, the automatic start's two, the
+    # sandbox-initiative step's one and the success reading's five.
     assert kept - LAST_SORT_KEPT == {*KEPT_BY_NAME, *NEW_KEPT, *KEPT_BEFORE_THE_SORT,
                                      *READER_KEPT, *CENSUS_KEPT, *SWEEP_KEPT,
-                                     *AUTO_START_KEPT}
+                                     *AUTO_START_KEPT, *SANDBOX_KEPT,
+                                     *SUCCESS_READING_KEPT}
     assert len(kept - LAST_SORT_KEPT) == 52 + len(READER_KEPT) + after_the_sorts
 
 
@@ -867,9 +941,10 @@ def test_every_row_the_door_does_not_answer_is_kept_by_name_on_this_card(rows):
     for caller, what in DOOR_KEPT.items():
         row = rows[caller]
         assert (row["class"], row["card"]) == ("kept", LAST_SORT_CARD), caller
+        closing = ", and " if caller in DOOR_KEPT_EXTENDED else "."
         assert row["reason"].startswith(
             f"Kept on Linear by name: the console does not serve {what}, which DRE-9258 "
-            "does not add."), caller
+            "does not add" + closing), caller
     shadow = rows[SHADOW_ROW]
     assert shadow == {"caller": SHADOW_ROW, "class": "kept", "card": LAST_SORT_CARD,
                       "reason": SHADOW_SENTENCE}
@@ -940,11 +1015,10 @@ def test_the_planning_censuss_two_reads_are_kept_by_name_word_for_word(rows):
     assert set(CENSUS_KEPT) <= set(callers)
 
 
-def test_the_automatic_starts_three_named_reads_are_kept_by_name_word_for_word(rows):
-    # DRE-9975 lands the rows alone; DRE-9947 and DRE-9948 then land the three
+def test_the_automatic_starts_two_named_reads_are_kept_by_name_word_for_word(rows):
+    # DRE-9975 lands the rows alone; DRE-9947 and DRE-9948 then land the
     # functions they name and touch no row, so each reads pending until then.
-    assert set(AUTO_START_KEPT) == {"epic_initiative.read", "mandate.read",
-                                    "admission.read_between"}
+    assert set(AUTO_START_KEPT) == {"epic_initiative.read", "admission.read_between"}
     for caller, reason in AUTO_START_KEPT.items():
         assert rows[caller] == {"caller": caller, "class": "kept", "card": AUTO_START_CARD,
                                 "reason": reason}, caller
@@ -954,6 +1028,48 @@ def test_the_automatic_starts_three_named_reads_are_kept_by_name_word_for_word(r
     callers = [row["caller"] for row in json.loads(LEDGER.read_text(encoding="utf-8"))["reads"]]
     assert callers == sorted(callers)
     assert set(AUTO_START_KEPT) <= set(callers)
+
+
+def test_the_sandbox_initiative_steps_read_is_kept_by_name_word_for_word(rows):
+    # DRE-10506 lands the row alone; DRE-10355 then lands the function it
+    # names and touches no row, so it reads pending until then.
+    assert set(SANDBOX_KEPT) == {"operator_do.sandbox_initiative"}
+    for caller, reason in SANDBOX_KEPT.items():
+        assert rows[caller] == {"caller": caller, "class": "kept", "card": SANDBOX_CARD,
+                                "reason": reason}, caller
+        assert reason.startswith(SORT_OPENINGS[1]), caller
+        assert caller in PENDING_ROWS, caller
+    callers = [row["caller"] for row in json.loads(LEDGER.read_text(encoding="utf-8"))["reads"]]
+    assert callers == sorted(callers)
+    assert set(SANDBOX_KEPT) <= set(callers)
+
+
+def test_the_success_readings_five_named_reads_are_kept_by_name_word_for_word(rows):
+    # DRE-10451 lands the rows alone; DRE-10439, DRE-10441 and DRE-10442 then
+    # land the functions they name and touch no row, so each reads pending
+    # until then.
+    assert set(SUCCESS_READING_KEPT) == {
+        "ceo_identity_acts.read_comments", "ceo_identity_acts.read_created",
+        "ceo_identity_acts.read_history", "person_waits.read_day_moves",
+        "success_reading.read_completed"}
+    for caller, reason in SUCCESS_READING_KEPT.items():
+        assert rows[caller] == {"caller": caller, "class": "kept",
+                                "card": SUCCESS_READING_CARD, "reason": reason}, caller
+        assert reason.startswith(SORT_OPENINGS[1]), caller
+        assert reason.endswith("(DRE-9960)."), caller
+        assert caller in PENDING_ROWS, caller
+    callers = [row["caller"] for row in json.loads(LEDGER.read_text(encoding="utf-8"))["reads"]]
+    assert callers == sorted(callers)
+    assert set(SUCCESS_READING_KEPT) <= set(callers)
+
+
+def test_the_mandates_are_no_linear_read_any_more(rows):
+    """DRE-10263: `mandate.read` reads the console's record through the read
+    door's `/mandates`, so the ledger holds no row for it and the scan finds
+    no Linear site of that name — the sweep's `linear-read:` lines never
+    name `site=mandate.read` again."""
+    assert "mandate.read" not in rows
+    assert "mandate.read" not in clr.scan(ROOT)
 
 
 def test_the_three_door_served_test_files_assert_no_waiting_reason():
@@ -988,6 +1104,10 @@ def test_every_row_carries_the_class_and_card_it_was_sorted_or_kept_with(rows):
             assert (row["class"], row["card"]) == ("kept", SWEEP_CARD), caller
         elif caller in AUTO_START_KEPT:
             assert (row["class"], row["card"]) == ("kept", AUTO_START_CARD), caller
+        elif caller in SANDBOX_KEPT:
+            assert (row["class"], row["card"]) == ("kept", SANDBOX_CARD), caller
+        elif caller in SUCCESS_READING_KEPT:
+            assert (row["class"], row["card"]) == ("kept", SUCCESS_READING_CARD), caller
         else:
             expected = _sorted_row(caller)
             assert (row["class"], row["card"]) == (expected["class"], expected["card"]), caller

@@ -201,31 +201,21 @@ jobs:
     # are never attached to a dependabot-triggered event.
     if: >
       (github.event_name != 'pull_request' || github.actor != 'dependabot[bot]')
-    # The BUILD lane (DRE-4846): the caller's own CI variable in front of the
-    # long chain. The critic was called "API-bound" until a read of 129 QA
-    # Review runs over 09-23 → 09-25 showed it SIGKILLed (exit 137) on a
+    # HEAVY (DRE-4846, DRE-10979). The critic was called "API-bound" until a read
+    # of 129 QA Review runs over 09-23 → 09-25 showed it SIGKILLed (exit 137) on a
     # `bureau-mini-light-*` runner — 1 CPU, 2 GB, no swap — three times, on both
     # attempts each time: portico #687 (run 35932479611), #699 (36089623608) and
     # #717 (36161433688, after eighteen minutes of real review). It runs the
     # product's suite itself, because the DRE-3005 evidence rule makes it paste
-    # the command and output for any claim about a run, which is the same
-    # boundedness that killed the four build and fix runs on 2026-09-24.
-    # `BUREAU_CI_RUNS_ON` is the variable the repo's own `ci.yml` already reads,
-    # so the console's pool fail-back covers this lane and a repo that sets
-    # neither variable renders what it rendered before. It asks RunsOn for a
-    # machine AWS cannot take back (DRE-8890): this is among the longest jobs
-    # in the fleet, so a Spot reclaim costs the most here, and the variable
-    # stays on Spot for the repo's CI — a RunsOn label gains `spot=false` as
-    # agent-bureau's `ci.yml` adds it on `push` (DRE-6879), one that already
-    # says `spot=` is used as it stands, and any other value renders as
-    # before. `tests/test_build_runs_on_lane.py` pins it.
-    runs-on: >-
-      ${{ fromJSON(startsWith(fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]')[0], 'runs-on')
-      && !contains(join(fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]'), ','), 'spot=')
-      && (fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]')[1]
-      && format('["{0}","spot=false"]', join(fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]'), '","'))
-      || format('["{0}/spot=false"]', fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]')[0]))
-      || vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # the command and output for any claim about a run. This is among the
+    # longest jobs in the fleet, so on RunsOn the heavy class asks for a machine
+    # AWS cannot take back (`spot=false`, DRE-8890).
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn's on-demand 4-CPU machine at `runs-on`, Blacksmith's
+    # 4-vCPU machine at `blacksmith`, and our own heavy machines at anything
+    # else (DRE-10979, `tests/test_runner_order.py`).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
     # 65, raised from 25 with the file-list strategy (DRE-2466). A large
     # review deliberately takes more, smaller steps, and the budget has to
     # hold the WHOLE cycle this job can run — not just the first attempt:
@@ -316,7 +306,11 @@ jobs:
       # copy read earlier in the job is strictly worse (DRE-3005,
       # tests/test_fix_body_before_push.py), so the two body reads stay.
       # `isDraft` (DRE-5801): Decide review skips a draft off this same read.
-      PR_RECORD_FIELDS: headRefName,headRefOid,baseRefName,changedFiles,additions,deletions,isDraft
+      # `state` and `baseRefOid` (DRE-10717): Resolve PR reviews a pull
+      # request that has already merged against the base commit it recorded.
+      # Two more fields on this read cost no extra call; a read of their own
+      # would cost one on every live review in the fleet.
+      PR_RECORD_FIELDS: headRefName,headRefOid,baseRefName,changedFiles,additions,deletions,isDraft,state,baseRefOid
     steps:
       # SHADOW REFUSES A BAD REQUEST FIRST (DRE-7193), before a token is
       # minted or anything is checked out. The shape of the four inputs only:
@@ -781,6 +775,9 @@ jobs:
             --login "$QA_APP:$QA_INSTALLATION:QA_TOKEN" \
             --login "$READ_APP:$READ_INSTALLATION:READ_TOKEN"
 
+      # The shell lives in scripts/resolve_review_pr.sh (DRE-10717 moved it
+      # there by `step_shell.py move` when the block passed the run-block
+      # ceiling, DRE-3488); its history comments moved with it.
       - name: Resolve PR
         if: steps.decide.outputs.review == 'true'
         id: pr
@@ -794,129 +791,9 @@ jobs:
           SHADOW: ${{ inputs.shadow }}
           REPLAY_PR: ${{ inputs.replay_pr }}
           REPLAY_SHA: ${{ inputs.replay_sha }}
-        run: |
-          PR=${{ github.event.pull_request.number || github.event.inputs.pr_number }}
-          if [ "$SHADOW" = "true" ]; then PR="$REPLAY_PR"; fi
-          echo "number=$PR" >> "$GITHUB_OUTPUT"
-          # The record is the job's ONE read (Stage 2 fix #21, PR_RECORD_FIELDS
-          # above): taken by Decide review on a pull_request run, here on a
-          # dispatch. A read that fails is not kept, so it is read again here,
-          # and fails this step loud exactly as `gh pr view` did.
-          BRANCH=$(python3 "$PIPELINE_DIR"/scripts/read_once.py pr "$PR" --fields "$PR_RECORD_FIELDS" --field headRefName)
-          CARD=$(printf '%s' "$BRANCH" | grep -oiE 'DRE-[0-9]+' | head -1 | tr '[:lower:]' '[:upper:]' || true)
-          echo "card=$CARD" >> "$GITHUB_OUTPUT"
-          # Say the card in the LOG too, plan.yml's line exactly (DRE-4407).
-          # A workflow_dispatch re-review is recorded by GitHub on the
-          # DEFAULT branch, not on the pull request's, so the medic's card
-          # resolution (`medic_retry.card_for_run`) got nothing from the
-          # branch and — until this line — nothing from the log either. On
-          # the 2026-09-08 incident's second and third crashes, both on
-          # re-dispatched run 34287604200, it found no card at all: no
-          # evidence note, no hold of its own, and no way to ask the card
-          # whether a retry was allowed. The ECHOED line only; plan.yml's
-          # other half, the job NAME, would rename this job's check run, and
-          # check-run names are load-bearing for the merge gate, the
-          # reconcile sweep and branch protection. Read off the head ref
-          # above the way linear-sync reads it, never typed — and silent
-          # when the head ref names no card, because absent must stay absent
-          # rather than become a guess.
-          if [ -n "$CARD" ]; then echo "bureau-card: $CARD"; fi
-          # DRE-1990: capture the head commit the critic is about to review.
-          # The verdict comment embeds it (`VERDICT: <X> @<sha>`) so
-          # merge-gate can refuse to apply the verdict to any LATER commit.
-          # Captured BEFORE the review starts — fail-closed: if code lands
-          # mid-review, the embedded SHA is already behind the new head and
-          # the gate holds for a fresh review instead of merging code the
-          # critic never saw.
-          SHA=$(python3 "$PIPELINE_DIR"/scripts/read_once.py pr "$PR" --fields "$PR_RECORD_FIELDS" --field headRefOid)
-          if [ "$SHADOW" = "true" ]; then SHA="$REPLAY_SHA"; fi
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-          # DRE-3005 rule 3: the moment this review's read of the pull
-          # request BODY begins. The critic reads the description through
-          # `gh pr view` during the run, and a description can be corrected
-          # while the review is in flight — portico #407's review
-          # snapshotted the body at 06:41, the author corrected it at
-          # 06:43, and the verdict posted at 06:48 demanding a change that
-          # had been in the body for five minutes. The race is not fixable
-          # (a review takes minutes) but a race with a signal costs a
-          # sentence instead of ten hours, so the verdict says which
-          # snapshot it read and the post step flags an edit that landed
-          # after it. Stamped by the WORKFLOW, never by the agent: the
-          # honesty of the agent's own read is the thing under audit.
-          echo "body_read_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-          # DRE-2340: the CONTENT this review is about to read — the
-          # three-dot diff of the SAME sha captured above, hashed by
-          # scripts/verdict_content.py. It used to be fetched here rather
-          # than reused from the decide step so the id could never describe a
-          # different commit than the one the verdict binds. Since fix #21
-          # the sha IS the decide step's (one read of the record), and the
-          # compare read is keyed by `$BASE...$SHA`, so a read the decide step
-          # made is reused only when it is about exactly this sha. No id (a
-          # truncated 300-file record, or an API blip → `{}`) means the
-          # verdict binds the SHA alone, exactly as before this card.
-          BASE=$(python3 "$PIPELINE_DIR"/scripts/read_once.py pr "$PR" --fields "$PR_RECORD_FIELDS" --field baseRefName)
-          # DRE-7193: a replay compares against the base COMMIT the pull
-          # request recorded, not the base branch's tip today. Once a pull
-          # request has merged with a merge commit, its head is an ancestor of
-          # the base branch, and `<branch>...<head>` is empty — measured on
-          # bureau-pipeline #1081: `main...42d305b2` 0 files, `b2a6e726...
-          # 42d305b2` (its baseRefOid) 8, its own changedFiles. While a pull
-          # request is open the two have the same merge base, so they agree.
-          # Read through the same seam as the record, but on its own: a field
-          # added to PR_RECORD_FIELDS would ride every live review's read.
-          if [ "$SHADOW" = "true" ]; then
-            BASE=$(python3 "$PIPELINE_DIR"/scripts/read_once.py pr "$PR" --fields baseRefOid --field baseRefOid)
-          fi
-          python3 "$PIPELINE_DIR"/scripts/read_once.py once "compare-$BASE...$SHA" -- \
-            gh api "repos/${{ github.repository }}/compare/$BASE...$SHA" > /tmp/qa-compare.json 2>/dev/null \
-            || echo '{}' > /tmp/qa-compare.json
-          CONTENT=$(python3 "$PIPELINE_DIR"/scripts/verdict_content.py --compare-file /tmp/qa-compare.json 2>/dev/null || true)
-          echo "content=$CONTENT" >> "$GITHUB_OUTPUT"
-          if [ "$SHADOW" = "true" ]; then
-            # The diff the replay is handed: the same compare, as a diff, on
-            # disk. `gh pr diff` would show today's head. The prompt names
-            # this file, and the block below tells the critic to read it in
-            # place of every `gh pr diff` its strategy names.
-            DIFF=/tmp/qa-shadow.diff
-            gh api -H "Accept: application/vnd.github.diff" \
-              "repos/${{ github.repository }}/compare/$BASE...$SHA" > "$DIFF" 2>/dev/null \
-              || : > "$DIFF"
-            echo "diff_file=$DIFF" >> "$GITHUB_OUTPUT"
-            echo "shadow diff: $(wc -l < "$DIFF") lines of $BASE...$SHA"
-            {
-              echo "shadow_context<<SHADOW_EOF"
-              echo
-              echo
-              echo "SHADOW REPLAY (DRE-7193). This review replays PR #$PR as it stood at"
-              echo "commit $SHA — the working tree is checked out there. The diff to review"
-              echo "is the file $DIFF — the compare of the pull request's base ($BASE)"
-              echo "and that commit. Read it wherever the REVIEW STRATEGY block below says"
-              echo "\`gh pr diff\`, which shows today's head and not this one. If the file"
-              echo "is empty, fetch both commits and run \`git diff $BASE...$SHA\` yourself."
-              echo "The TDD check runs against that base commit too, not origin/<base branch> —"
-              echo "a merged head is already in the branch, so the range would be empty:"
-              echo "\`git fetch --unshallow origin $BASE\`, then"
-              echo "\`python3 \"\$PIPELINE_DIR\"/scripts/check_tdd_commits.py $BASE HEAD\`."
-              echo "Its exit code is the TDD verdict, as your brief says."
-              echo "Do not read the pull request's comments — judge the change, not an earlier verdict on it."
-              echo "Write your verdict file exactly as below — nothing is posted."
-              echo "SHADOW_EOF"
-            } >> "$GITHUB_OUTPUT"
-          fi
-          # DRE-2466: the PR's own size totals, for the review-strategy step
-          # below. The compare record above already carries per-file counts
-          # but caps at 300 files and does not paginate (verdict_content.py
-          # documents the same cap), and under-counting is the direction
-          # that sends a 17k-line diff down the one-pass path that cannot
-          # review it. Three fields of the job's one record read (fix #21);
-          # a blip leaves `{}` and the sizing degrades to the compare record
-          # alone.
-          python3 "$PIPELINE_DIR"/scripts/read_once.py pr "$PR" --fields "$PR_RECORD_FIELDS" \
-            --pick changedFiles,additions,deletions > /tmp/qa-size.json 2>/dev/null \
-            || echo '{}' > /tmp/qa-size.json
-          # A replay is sized by the commit it replays: the record's totals
-          # are today's head, so they give way to the compare record alone.
-          if [ "$SHADOW" = "true" ]; then echo '{}' > /tmp/qa-size.json; fi
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr_number }}
+          REPO: ${{ github.repository }}
+        run: bash "$PIPELINE_DIR/scripts/resolve_review_pr.sh"
 
       # ── The card, read ONCE for the whole job (Stage 2 fix #14) ───────────
       # Two steps below read the card: Plan visual QA (its **Design:** line)
@@ -1906,7 +1783,7 @@ jobs:
             You are an adversarial code reviewer. Review PR #${{ steps.pr.outputs.number }}
             in this repo (use `gh pr view ${{ steps.pr.outputs.number }}`;
             for the diff itself follow the REVIEW STRATEGY block below —
-            GH_TOKEN is in your env).${{ steps.pr.outputs.shadow_context }}
+            GH_TOKEN is in your env).${{ steps.pr.outputs.shadow_context }}${{ steps.pr.outputs.merged_context }}
 
             REVIEW STRATEGY (DRE-2466 — chosen from this PR's measured diff
             size; follow it exactly). Fallback if the block below is empty:
@@ -2105,6 +1982,10 @@ jobs:
               section with ALL the precise technical findings (file:line, what's
               wrong, the fix, any test gaps). This is the ONLY place technical
               language belongs — be as code-level and exact as the fixer needs.
+            - In a repo whose stage reads `prelaunch`, an APPROVE that lists
+              findings under `### Polish` carries that same section too, with
+              `### Polish` under it, because the polish list is filed from it
+              (briefs/critic.md, "A pre-launch pull request", DRE-10828).
 
       # Crash detection (mirrors DRE-1346's agent-result gate). A real
       # verdict requires is_error != true AND a verdict file with a VERDICT:
@@ -2311,7 +2192,7 @@ jobs:
             You are an adversarial code reviewer. Review PR #${{ steps.pr.outputs.number }}
             in this repo (use `gh pr view ${{ steps.pr.outputs.number }}`;
             for the diff itself follow the REVIEW STRATEGY block below —
-            GH_TOKEN is in your env).${{ steps.pr.outputs.shadow_context }}
+            GH_TOKEN is in your env).${{ steps.pr.outputs.shadow_context }}${{ steps.pr.outputs.merged_context }}
 
             REVIEW STRATEGY (DRE-2466 — chosen from this PR's measured diff
             size; follow it exactly). Fallback if the block below is empty:
@@ -2510,6 +2391,10 @@ jobs:
               section with ALL the precise technical findings (file:line, what's
               wrong, the fix, any test gaps). This is the ONLY place technical
               language belongs — be as code-level and exact as the fixer needs.
+            - In a repo whose stage reads `prelaunch`, an APPROVE that lists
+              findings under `### Polish` carries that same section too, with
+              `### Polish` under it, because the polish list is filed from it
+              (briefs/critic.md, "A pre-launch pull request", DRE-10828).
 
       - name: Gate critic result (attempt 2)
         id: gate2
@@ -2946,6 +2831,45 @@ jobs:
           BUREAU_READ_CARD_MAX_AGE: 120
         run: bash "$PIPELINE_DIR/scripts/post_verdict.sh"
 
+      # ── A merged pull request's requested changes, as work (DRE-10717) ────
+      # Nothing fixes a pull request that has merged, so a verdict asking for
+      # changes on one went nowhere. scripts/review_follow_up.py is the one
+      # writer that turns it into ONE follow-up card in Intake and one comment
+      # on the pull request naming it. It reads the record and the comments
+      # itself and decides from them alone: an open pull request, or a latest
+      # verdict that does not request changes, files nothing. The merge gate
+      # (DRE-10719) and the merged-review backstop (DRE-10732) call the same
+      # command, so a verdict that lands between the gate's read and its merge
+      # is filed by whichever call reads the pull request as merged.
+      - name: File a merged pull request's requested changes as a follow-up card
+        id: followup
+        # Only after a verdict was posted: a real verdict from either attempt,
+        # a post step that succeeded, and no hold at the name guard. Never on a
+        # shadow replay (DRE-7193), which posts nothing.
+        #
+        # This step never changes the posted verdict and
+        # never fails the review run: the verdict and its comment are already
+        # written above, nothing after this step reads what it did, and
+        # `continue-on-error` keeps a
+        # failure here — a GitHub or Linear blip, a repo the map does not
+        # carry — out of the job's result. The backstop (DRE-10732) files what
+        # a failed run here did not.
+        if: always() && !cancelled() && steps.decide.outputs.review == 'true' && steps.post.outcome == 'success' && steps.post.outputs.held != 'true' && (steps.gate1.outputs.real == 'true' || steps.gate2.outputs.real == 'true') && !inputs.shadow
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.number }}
+          # The same App identity the verdict was posted under — the author
+          # the writer trusts, as merge-gate does.
+          QA_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+        run: |
+          python3 "$PIPELINE_DIR"/scripts/review_follow_up.py file \
+            --repo "$REPO" --pr "$PR" --qa-login "$QA_LOGIN"
+
       # ── The card's lane, written from the PR side (DRE-4179) ──────────────
       # A card whose pull request was opened OUTSIDE the relay's dispatch never
       # leaves the lane it was filed in. `agent-task.yml` is the ONLY writer of
@@ -3320,7 +3244,13 @@ jobs:
                 DID="$(did 1 "${A1_OUTCOME:-}" "${A1_TURNS:-}" "${A1_EVIDENCE:-}" "${A1_ROTATION:-}")"
                 DID2="$(did 2 "${A2_OUTCOME:-}" "${A2_TURNS:-}" "${A2_EVIDENCE:-}" "${A2_ROTATION:-}")"
                 if [ -n "$DID2" ]; then DID="${DID:+$DID; }$DID2"; fi
-                echo "::error::QA critic was cut off because its Claude sign-in was renewed while the review ran (token renewed mid-review) — a re-run on the renewed sign-in is the remedy; no credential action is needed. ${DID}. Run: ${RUN_URL:-unknown}. Posted neutral status; failing job for medic visibility." ;;
+                echo "::error::QA critic was cut off because its Claude sign-in was renewed while the review ran (token renewed mid-review) — a re-run on the renewed sign-in is the remedy; no credential action is needed. ${DID}. Run: ${RUN_URL:-unknown}. Posted neutral status; failing job for medic visibility."
+                # DRE-10862: credential_rotation.RENEWED_MID_REVIEW_LINE, a
+                # plain line of its own (never an annotation). The medic reads
+                # it off this log (medic_classify.renewed_mid_review) and says
+                # so on the card, so the fleet alarm does not count the note.
+                echo "review-ended: token-renewed-mid-review"
+                ;;
               throttled)
                 echo "::error::QA critic hit a rate limit (throttled) — it clears by itself and the review will be retried; no credential action is needed. Run: ${RUN_URL:-unknown}. Posted neutral status; failing job for medic visibility." ;;
               capped)

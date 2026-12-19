@@ -1,22 +1,16 @@
-"""An initiative's signed mandate, read by code, or read as none (DRE-9947).
+"""An initiative's mandate, read from the console's record (DRE-9947, DRE-10263).
 
-A mandate is one comment on the Linear initiative itself, holding one fenced
-block with the info-string `mandate` and one JSON object of seven keys. It is
-live only when it is signed, posted by one of the CEO's declared Linear ids
-(`green_light_reply.ceo_user_ids()`), names this initiative, is well formed,
-and has not ended in PT. Everything else is no live mandate, with the reason.
+The console keeps each initiative's mandate as a record, and the read door
+serves every one at `/mandates` (`bureau_read.mandates()`). `mandate.read`
+turns that answer into records grouped by initiative id, and `mandate.live`
+judges them: a record is live only when its `status` is `signed`, it names
+this initiative, it is well formed (`mandate.problem`), and its `ends` is
+`standing` or not yet past in PT. Everything else is no live mandate, with
+the reason. No Linear comment is read for a mandate any more: the console's
+owner rule is the signature, so `ceo_ids` is accepted and ignored.
 
-Linear's editor may drop or rewrite a code block's language, so `parse` also
-reads a block with no info-string, or another one, whose text carries both
-`"initiative"` and `"status"`.
-
-`mandate.read` fetches the comments of many initiatives in one paged read. The
-tests fake Linear's client at `linear_ops.gql` and answer the way Linear does:
-the `initiative` filter applied to a fixture that also holds comments under an
-initiative's updates (`Comment.initiativeUpdate`), which the filter never
-returns, at most `first` comments per page with a cursor.
-
-No real Linear user id is used: every author below is made up.
+`mandate.read` is tested against a stubbed `bureau_read.mandates`, with
+Linear's client failing any request it is sent.
 
 Run: python3 -m pytest tests/test_mandate.py -v
 """
@@ -24,7 +18,6 @@ Run: python3 -m pytest tests/test_mandate.py -v
 from __future__ import annotations
 
 import ast
-import json
 import re
 import sys
 from datetime import date, datetime, timezone
@@ -38,42 +31,78 @@ SCRIPTS = ROOT / "scripts"
 SCRIPT = SCRIPTS / "mandate.py"
 sys.path.insert(0, str(SCRIPTS))
 
+import bureau_read  # noqa: E402
 import green_light_reply  # noqa: E402
 import linear_ops  # noqa: E402
 import mandate  # noqa: E402
 
 NAME = "DeltaSolv MVP"
-CEO = "made-up-ceo-id"
-OTHER = "made-up-other-id"
-CEO_IDS = frozenset({CEO})
+IID = "init-delta"
 ON = date(2026, 12, 9)
-
-SIGNED = {"initiative": NAME, "status": "signed", "epics": 2,
-          "cards_per_epic": 12, "repos": ["deltasolv", "foundry"],
-          "ends": "2026-12-31", "kept_acts": []}
+BY = "the CEO, signed in Linear"
 
 
-def _body(obj=None, *, info="mandate", raw=None, before="Signed.\n\n") -> str:
-    text = raw if raw is not None else json.dumps(obj if obj is not None else SIGNED)
-    return f"{before}```{info}\n{text}\n```\n"
+def _entry(*, iid=IID, name=NAME, rid="rec-1", at="2026-12-08T20:00:00.000Z", **over) -> dict:
+    """One entry as the door serves it at `/mandates`."""
+    row = {"initiative_id": iid, "initiative": name, "status": "signed", "epics": 2,
+           "cards_per_epic": 12, "repos": ["deltasolv", "foundry"], "ends": "2026-12-31",
+           "kept_acts": [], "by": BY, "at": at, "record_id": rid,
+           "carried_from": f"comment-of-{rid}"}
+    row.update(over)
+    return row
 
 
-def _comment(body: str, *, cid="c1", at="2026-12-09T17:00:00.000Z", user=CEO) -> dict:
-    return {"id": cid, "createdAt": at, "body": body,
-            "user": {"id": user} if user else None}
+def _answer(*entries) -> dict:
+    return {"schema": "bureau-read/1", "read_at": "2026-12-13T01:21:57Z",
+            "mandates": [dict(e) for e in entries]}
 
 
-def _live(comments, on=ON, name=NAME):
-    return mandate.live(name, comments, ceo_ids=CEO_IDS, on=on)
+def _record(**over) -> dict:
+    """One record as `mandate.read` groups it."""
+    return mandate.record(_entry(**over))
+
+
+def _live(records, on=ON, name=NAME, **kw):
+    return mandate.live(name, records, on=on, **kw)
+
+
+@pytest.fixture
+def no_linear():
+    """Linear's client fails any request it is sent."""
+    def refuse(*_a, **_k):
+        raise AssertionError("mandate sent Linear a request")
+
+    with mock.patch.object(linear_ops, "gql", side_effect=refuse), \
+            mock.patch.object(linear_ops, "gql_paged", side_effect=refuse):
+        yield
+
+
+def _door(*entries):
+    return mock.patch.object(bureau_read, "mandates", return_value=_answer(*entries))
 
 
 # --------------------------------------------------------------------------- #
-# a signed mandate is read into its limits                                     #
+# a record is what read groups                                                 #
 # --------------------------------------------------------------------------- #
 
 
-def test_a_signed_mandate_from_a_declared_ceo_id_is_read_into_its_limits():
-    got = _live([_comment(_body(), cid="c-signed", at="2026-12-08T20:00:00.000Z")])
+def test_a_record_keeps_the_keys_the_fingerprints_and_reconcile_read():
+    got = _record()
+    assert got == {"id": "rec-1", "createdAt": "2026-12-08T20:00:00.000Z",
+                   "initiative": {"id": IID, "name": NAME}, "status": "signed",
+                   "epics": 2, "cards_per_epic": 12, "repos": ["deltasolv", "foundry"],
+                   "ends": "2026-12-31", "kept_acts": [], "by": BY,
+                   "carried_from": "comment-of-rec-1"}
+    assert "body" not in got and "user" not in got
+
+
+# --------------------------------------------------------------------------- #
+# a signed record is read into its limits                                      #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_signed_record_in_date_is_read_into_its_limits():
+    got = _live([_record(rid="rec-signed")])
     assert isinstance(got, mandate.Mandate), got
     assert got.initiative == NAME
     assert got.epics == 2
@@ -82,58 +111,83 @@ def test_a_signed_mandate_from_a_declared_ceo_id_is_read_into_its_limits():
     assert got.ends == date(2026, 12, 31)
     assert got.kept_acts == ()
     assert got.standing is False
-    assert got.comment_id == "c-signed"
+    assert got.comment_id == "rec-signed"
     assert got.signed_at == "2026-12-08T20:00:00.000Z"
+    assert got.by == BY
 
 
 def test_kept_acts_are_read_when_named():
-    obj = dict(SIGNED, kept_acts=["aws-access", "github-secrets"])
-    got = _live([_comment(_body(obj))])
+    got = _live([_record(kept_acts=["aws-access", "github-secrets"])])
     assert got.kept_acts == ("aws-access", "github-secrets")
 
 
 def test_live_takes_the_initiative_as_read_by_epic_initiative():
     import epic_initiative
-    it = epic_initiative.Initiative("init-1", NAME, "Active", None)
-    got = mandate.live(it, [_comment(_body())], ceo_ids=CEO_IDS, on=ON)
-    assert isinstance(got, mandate.Mandate)
+    it = epic_initiative.Initiative(IID, NAME, "Active", None)
+    assert isinstance(mandate.live(it, [_record()], on=ON), mandate.Mandate)
+
+
+@pytest.mark.parametrize("ceo_ids", [None, frozenset(), frozenset({"someone-else"}),
+                                     ["anybody"], "a-string"])
+def test_ceo_ids_is_accepted_and_changes_nothing(ceo_ids):
+    """The console's owner rule is the signature now: a signed, in-date
+    record reads live whatever `ceo_ids` is passed, and a draft reads the
+    same draft."""
+    signed, draft = [_record()], [_record(status="draft")]
+    assert _live(signed, ceo_ids=ceo_ids) == _live(signed)
+    assert isinstance(_live(signed, ceo_ids=ceo_ids), mandate.Mandate)
+    assert _live(draft, ceo_ids=ceo_ids) == _live(draft) == mandate.NoMandate(mandate.DRAFT)
+
+
+def test_the_declared_ceo_ids_change_nothing_either():
+    ids = green_light_reply.ceo_user_ids()
+    for records in ([_record()], [_record(status="revoked")], []):
+        assert _live(records, ceo_ids=ids) == _live(records)
+
+
+def test_a_mandate_built_without_by_still_constructs():
+    """`by` is last and defaults to "": every existing constructor call works."""
+    got = mandate.Mandate(initiative=NAME, epics=1, cards_per_epic=1, repos=("foundry",),
+                          ends=mandate.STANDING, kept_acts=(), standing=True,
+                          comment_id="x", signed_at="")
+    assert got.by == ""
+    assert [f for f in mandate.Mandate.__dataclass_fields__][-1] == "by"
 
 
 # --------------------------------------------------------------------------- #
-# each way a comment is not a live mandate — one test each                     #
+# each way a record is not a live mandate — one test each                      #
 # --------------------------------------------------------------------------- #
 
 
-def test_an_unsigned_draft_is_no_live_mandate():
-    got = _live([_comment(_body(dict(SIGNED, status="draft")))])
-    assert got == mandate.NoMandate("draft, not signed")
+def test_no_record_is_no_mandate_in_the_console():
+    assert mandate.NO_COMMENT == "no mandate in the console"
+    assert _live([]) == mandate.NoMandate("no mandate in the console")
+    assert _live(None) == mandate.NoMandate("no mandate in the console")
 
 
-def test_a_signed_comment_from_another_author_is_no_live_mandate():
-    got = _live([_comment(_body(), user=OTHER)])
-    assert got == mandate.NoMandate("not posted by the CEO")
+def test_a_draft_is_no_live_mandate():
+    assert _live([_record(status="draft")]) == mandate.NoMandate("draft, not signed")
 
 
-def test_a_signed_comment_with_no_author_is_no_live_mandate():
-    got = _live([_comment(_body(), user=None)])
-    assert got == mandate.NoMandate("not posted by the CEO")
+def test_a_revoked_record_names_who_revoked_it_and_the_day_in_pt():
+    # 06:30 UTC on Dec 10 is 22:30 PT on Dec 9.
+    got = _live([_record(status="revoked", by="the CEO", at="2026-12-10T06:30:00.000Z")])
+    assert got == mandate.NoMandate("revoked by the CEO on 2026-12-09")
 
 
-def test_a_dated_mandate_that_ended_the_day_before_is_expired():
-    got = _live([_comment(_body(dict(SIGNED, ends="2026-12-08")))])
-    assert got == mandate.NoMandate("expired on 2026-12-08")
+def test_a_dated_record_that_ended_the_day_before_is_expired():
+    assert _live([_record(ends="2026-12-08")]) == mandate.NoMandate("expired on 2026-12-08")
 
 
-def test_a_block_naming_another_initiative_is_not_this_initiatives_mandate():
-    got = _live([_comment(_body(dict(SIGNED, initiative="Forge")))])
+def test_a_record_naming_another_initiative_is_not_this_initiatives_mandate():
+    got = _live([_record(name="Forge")])
     assert got == mandate.NoMandate("names another initiative")
 
 
-def test_a_malformed_block_reads_malformed_with_what():
-    got = _live([_comment(_body(dict(SIGNED, cards_per_epic=13)))])
+def test_a_malformed_record_reads_malformed_with_what():
+    got = _live([_record(cards_per_epic=13)])
     assert isinstance(got, mandate.NoMandate)
-    assert got.reason.startswith("malformed: ")
-    assert "cards_per_epic" in got.reason
+    assert got.reason.startswith("malformed: ") and "cards_per_epic" in got.reason
 
 
 @pytest.mark.parametrize("change, what", [
@@ -147,40 +201,23 @@ def test_a_malformed_block_reads_malformed_with_what():
     ({"ends": "forever"}, "ends"),
     ({"kept_acts": ["launch-missiles"]}, "kept_acts"),
     ({"status": "approved"}, "status"),
-    ({"initiative": ""}, "initiative"),
+    ({"name": ""}, "initiative"),
 ])
-def test_each_key_is_checked(change, what):
-    got = _live([_comment(_body(dict(SIGNED, **change)))])
+def test_each_field_is_checked(change, what):
+    got = _live([_record(**change)], name=change.get("name", NAME))
     assert isinstance(got, mandate.NoMandate)
     assert got.reason.startswith("malformed: ") and what in got.reason, got.reason
 
 
-def test_a_missing_key_is_malformed():
-    obj = {k: v for k, v in SIGNED.items() if k != "kept_acts"}
-    got = _live([_comment(_body(obj))])
+def test_a_record_missing_a_field_is_malformed():
+    rec = _record()
+    del rec["kept_acts"]
+    got = _live([rec])
     assert got.reason.startswith("malformed: ") and "kept_acts" in got.reason
 
 
-def test_an_unknown_eighth_key_is_malformed_and_never_live():
-    obj = {**SIGNED, "approved_by": "x"}
-    refused = mandate.NoMandate("malformed: unknown key approved_by")
-    assert mandate.parse(_body(obj)) == refused
-    assert _live([_comment(_body(obj), user=CEO)]) == refused
-
-
-def test_a_block_that_is_not_one_json_object_is_malformed():
-    got = _live([_comment(_body(raw=json.dumps([SIGNED])))])
-    assert got.reason.startswith("malformed: ")
-
-
-def test_no_comment_at_all_is_no_mandate_comment():
-    assert _live([]) == mandate.NoMandate("no mandate comment")
-
-
-def test_comments_with_no_block_are_no_mandate_comment():
-    got = _live([_comment("Looks good to me."),
-                 _comment("```\nprint('hi')\n```", cid="c2")])
-    assert got == mandate.NoMandate("no mandate comment")
+def test_a_record_that_is_not_an_object_is_malformed():
+    assert _live(["rec-1"]).reason.startswith("malformed: ")
 
 
 # --------------------------------------------------------------------------- #
@@ -188,315 +225,140 @@ def test_comments_with_no_block_are_no_mandate_comment():
 # --------------------------------------------------------------------------- #
 
 
-def test_a_dated_mandate_is_live_on_its_end_day_and_not_the_day_after():
-    comments = [_comment(_body(dict(SIGNED, ends="2026-12-31")))]
-    assert isinstance(_live(comments, on=date(2026, 12, 31)), mandate.Mandate)
-    assert _live(comments, on=date(2027, 1, 1)) == mandate.NoMandate("expired on 2026-12-31")
+def test_a_dated_record_is_live_on_its_end_day_and_not_the_day_after():
+    records = [_record(ends="2026-12-31")]
+    assert isinstance(_live(records, on=date(2026, 12, 31)), mandate.Mandate)
+    assert _live(records, on=date(2027, 1, 1)) == mandate.NoMandate("expired on 2026-12-31")
 
 
 def test_the_end_day_is_the_day_in_pt_not_in_utc():
-    comments = [_comment(_body(dict(SIGNED, ends="2026-12-31")))]
-    # 07:30 UTC on Jan 1 is 23:30 PT on Dec 31: still the end day.
+    records = [_record(ends="2026-12-31")]
     late_pt = datetime(2027, 1, 1, 7, 30, tzinfo=timezone.utc)
-    assert isinstance(_live(comments, on=late_pt), mandate.Mandate)
-    # 08:30 UTC on Jan 1 is 00:30 PT on Jan 1: the day after.
+    assert isinstance(_live(records, on=late_pt), mandate.Mandate)
     next_pt = datetime(2027, 1, 1, 8, 30, tzinfo=timezone.utc)
-    assert _live(comments, on=next_pt) == mandate.NoMandate("expired on 2026-12-31")
+    assert _live(records, on=next_pt) == mandate.NoMandate("expired on 2026-12-31")
 
 
-def test_a_standing_mandate_never_expires():
-    comments = [_comment(_body(dict(SIGNED, ends="standing")))]
-    got = _live(comments, on=date(2099, 1, 1))
+def test_a_standing_record_never_expires():
+    got = _live([_record(ends="standing")], on=date(2099, 1, 1))
     assert isinstance(got, mandate.Mandate)
-    assert got.standing is True
-    assert got.ends == "standing"
+    assert got.standing is True and got.ends == "standing"
 
 
 # --------------------------------------------------------------------------- #
-# several comments: the newest live one wins, and the reason is the newest's   #
+# several records: the newest live one wins, and the reason is the newest's    #
 # --------------------------------------------------------------------------- #
 
 
-def test_of_two_live_comments_the_newer_wins():
-    older = _comment(_body(dict(SIGNED, epics=1)), cid="old", at="2026-12-01T10:00:00.000Z")
-    newer = _comment(_body(dict(SIGNED, epics=3)), cid="new", at="2026-12-05T10:00:00.000Z")
+def test_of_two_live_records_the_newer_wins():
+    older = _record(rid="old", epics=1, at="2026-12-01T10:00:00.000Z")
+    newer = _record(rid="new", epics=3, at="2026-12-05T10:00:00.000Z")
     for order in ([older, newer], [newer, older]):
         got = _live(order)
         assert got.comment_id == "new" and got.epics == 3
 
 
-def test_a_live_mandate_wins_over_a_newer_dead_comment():
-    live = _comment(_body(), cid="live", at="2026-12-01T10:00:00.000Z")
-    draft = _comment(_body(dict(SIGNED, status="draft")), cid="draft",
-                     at="2026-12-05T10:00:00.000Z")
-    assert _live([draft, live]).comment_id == "live"
+def test_with_none_live_the_newest_records_reason_is_given():
+    draft = _record(rid="d", status="draft", at="2026-12-01T10:00:00.000Z")
+    revoked = _record(rid="r", status="revoked", by="the CEO",
+                      at="2026-12-05T18:00:00.000Z")
+    assert _live([draft, revoked]) == mandate.NoMandate("revoked by the CEO on 2026-12-05")
 
 
-def test_with_none_live_the_newest_blocks_reason_is_given():
-    draft = _comment(_body(dict(SIGNED, status="draft")), cid="draft",
-                     at="2026-12-01T10:00:00.000Z")
-    broken = _comment(_body(dict(SIGNED, epics=-1)), cid="broken",
-                      at="2026-12-05T10:00:00.000Z")
-    chatter = _comment("Thanks, will look.", cid="chat", at="2026-12-07T10:00:00.000Z")
-    got = _live([draft, broken, chatter])
-    assert isinstance(got, mandate.NoMandate)
-    assert got.reason.startswith("malformed: "), got.reason
-    assert got.reason != "draft, not signed"
+def test_a_newer_revoke_is_not_overridden_by_an_older_in_date_signed_record():
+    """A revoke is the CEO's stop: whether the console keeps one record per
+    initiative or a history, an older signed record never outlives it."""
+    signed = _record(rid="s", ends="2026-12-31", at="2026-12-08T20:00:00.000Z")
+    revoked = _record(rid="r", status="revoked", by="the CEO",
+                      at="2026-12-12T20:00:00.000Z")
+    for order in ([revoked, signed], [signed, revoked]):
+        assert _live(order) == mandate.NoMandate("revoked by the CEO on 2026-12-12")
 
 
-def test_with_none_live_and_no_block_the_reason_is_no_mandate_comment():
-    got = _live([_comment("Thanks.", cid="a"), _comment("More soon.", cid="b")])
-    assert got == mandate.NoMandate("no mandate comment")
+def test_a_signed_record_newer_than_a_revoke_reads_live():
+    """A re-sign after a revoke is the newest word, so it stands."""
+    revoked = _record(rid="r", status="revoked", by="the CEO",
+                      at="2026-12-08T20:00:00.000Z")
+    signed = _record(rid="s", ends="2026-12-31", at="2026-12-12T20:00:00.000Z")
+    got = _live([revoked, signed])
+    assert isinstance(got, mandate.Mandate) and got.comment_id == "s"
 
 
-# --------------------------------------------------------------------------- #
-# parse — the info-string may not survive Linear's editor                      #
-# --------------------------------------------------------------------------- #
-
-
-def test_parse_reads_a_mandate_block():
-    assert mandate.parse(_body()) == SIGNED
-
-
-def test_parse_reads_nothing_from_a_body_with_no_block():
-    assert mandate.parse("no fences here") is None
-    assert mandate.parse("") is None
-    assert mandate.parse(None) is None
-
-
-def test_a_block_with_no_info_string_reads_as_the_same_live_mandate():
-    base = _live([_comment(_body())])
-    got = _live([_comment(_body(info=""))])
-    assert got == base and isinstance(got, mandate.Mandate)
-
-
-def test_a_json_block_reads_as_the_same_live_mandate():
-    base = _live([_comment(_body())])
-    got = _live([_comment(_body(info="json"))])
-    assert got == base and isinstance(got, mandate.Mandate)
-
-
-def test_a_bare_block_without_the_initiative_key_is_not_a_mandate_block():
-    obj = {k: v for k, v in SIGNED.items() if k != "initiative"}
-    body = _body(obj, info="")
-    assert mandate.parse(body) is None
-    assert _live([_comment(body)]) == mandate.NoMandate("no mandate comment")
-
-
-def test_a_bare_block_with_both_keys_but_not_json_is_malformed():
-    raw = '{"initiative": "DeltaSolv MVP", "status": "signed", epics: 2'
-    got = _live([_comment(_body(raw=raw, info=""))])
-    assert isinstance(got, mandate.NoMandate)
-    assert got.reason.startswith("malformed: ")
-
-
-def test_a_mandate_block_that_is_not_json_is_malformed():
-    got = mandate.parse(_body(raw="epics two please"))
-    assert isinstance(got, mandate.NoMandate) and got.reason.startswith("malformed: ")
-
-
-def test_a_tilde_fence_and_an_indented_fence_are_read():
-    text = json.dumps(SIGNED)
-    assert mandate.parse(f"~~~mandate\n{text}\n~~~") == SIGNED
-    assert mandate.parse(f"  ```mandate\n  {text}\n  ```") == SIGNED
-
-
-def test_a_mandate_block_is_preferred_over_an_earlier_bare_block():
-    other = dict(SIGNED, initiative="Forge")
-    body = (f"```\n{json.dumps(other)}\n```\n\n```mandate\n{json.dumps(SIGNED)}\n```")
-    assert mandate.parse(body) == SIGNED
+def test_a_revoke_naming_another_initiative_does_not_stop_the_walk():
+    other = _record(rid="o", status="revoked", name="Some other initiative",
+                    at="2026-12-12T20:00:00.000Z")
+    signed = _record(rid="s", ends="2026-12-31", at="2026-12-08T20:00:00.000Z")
+    got = _live([other, signed])
+    assert isinstance(got, mandate.Mandate) and got.comment_id == "s"
 
 
 # --------------------------------------------------------------------------- #
-# draft_body                                                                   #
+# read — one door read, grouped by initiative, and nothing sent to Linear       #
 # --------------------------------------------------------------------------- #
 
 
-def test_draft_body_renders_a_block_parse_reads_back_unchanged():
-    body = mandate.draft_body(NAME, epics=2, cards_per_epic=12,
-                              repos=["deltasolv", "foundry"], ends="2026-12-31",
-                              kept_acts=[])
-    assert mandate.parse(body) == dict(SIGNED, status="draft")
-    assert "```mandate\n" in body
+FOUR = (
+    _entry(iid="i-delta", name="DeltaSolv MVP", rid="r-delta"),
+    _entry(iid="i-forge", name="Forge", rid="r-forge", epics=1,
+           repos=["agent-bureau", "bureau-pipeline", "foundry", "portico"]),
+    _entry(iid="i-loops", name="Loops", rid="r-loops", epics=1, ends="standing",
+           repos=["agent-bureau"]),
+    _entry(iid="i-waits", name="Work never waits on a person", rid="r-waits",
+           status="draft", ends="standing", carried_from=None,
+           by="carried over from the committed draft"),
+)
 
 
-def test_draft_body_is_the_contracts_shape_word_for_word():
-    body = mandate.draft_body(NAME, epics=2, cards_per_epic=12,
-                              repos=["deltasolv", "foundry"], ends="2026-12-31",
-                              kept_acts=[])
-    expected = ('```mandate\n'
-                '{"initiative": "DeltaSolv MVP", "status": "draft", "epics": 2, '
-                '"cards_per_epic": 12, "repos": ["deltasolv", "foundry"], '
-                '"ends": "2026-12-31", "kept_acts": []}\n'
-                '```')
-    assert expected in body
-
-
-def test_draft_body_takes_a_date_and_standing():
-    body = mandate.draft_body(NAME, epics=1, cards_per_epic=1, repos=["foundry"],
-                              ends=date(2027, 2, 1), kept_acts=["aws-access"])
-    assert mandate.parse(body)["ends"] == "2027-02-01"
-    body = mandate.draft_body(NAME, epics=1, cards_per_epic=1, repos=["foundry"],
-                              ends="standing")
-    assert mandate.parse(body)["ends"] == "standing"
-
-
-def test_draft_body_refuses_a_mandate_parse_would_call_malformed():
-    with pytest.raises(ValueError, match="cards_per_epic"):
-        mandate.draft_body(NAME, epics=1, cards_per_epic=20, repos=["foundry"],
-                           ends="standing")
-
-
-def test_a_draft_body_is_never_live():
-    body = mandate.draft_body(NAME, epics=1, cards_per_epic=1, repos=["foundry"],
-                              ends="standing")
-    assert _live([_comment(body)]) == mandate.NoMandate("draft, not signed")
-
-
-# --------------------------------------------------------------------------- #
-# read — one paged read, grouped by initiative                                #
-# --------------------------------------------------------------------------- #
-
-
-def _fixture() -> list[dict]:
-    """Comments as Linear holds them: on initiatives, under an initiative's
-    update (which the `initiative` filter does not return), and on issues."""
-    out = []
-    for n in range(130):
-        out.append({"id": f"a{n}", "createdAt": f"2026-12-01T00:{n // 60:02d}:{n % 60:02d}.000Z",
-                    "body": f"note {n}", "user": {"id": OTHER},
-                    "initiative": {"id": "init-a", "name": "A"}, "initiativeUpdate": None})
-    out.append({"id": "b1", "createdAt": "2026-12-02T00:00:00.000Z", "body": _body(),
-                "user": {"id": CEO}, "initiative": {"id": "init-b", "name": NAME},
-                "initiativeUpdate": None})
-    out.append({"id": "u1", "createdAt": "2026-12-03T00:00:00.000Z", "body": _body(),
-                "user": {"id": CEO}, "initiative": None,
-                "initiativeUpdate": {"id": "upd-b", "initiative": {"id": "init-b"}}})
-    out.append({"id": "i1", "createdAt": "2026-12-03T00:00:00.000Z", "body": "on a card",
-                "user": {"id": CEO}, "initiative": None, "initiativeUpdate": None})
-    return out
-
-
-class FakeLinear:
-    """Answers `comments(first: N, after: $after, filter: …)` the way Linear
-    does: the `initiative` filter over the fixture, newest first, N a page."""
-
-    def __init__(self, comments):
-        self.comments = comments
-        self.calls: list[tuple[str, dict]] = []
-
-    def gql(self, query, variables=None, **_):
-        variables = dict(variables or {})
-        self.calls.append((query, variables))
-        flat = " ".join(query.split())
-        if "filter: {initiative: {id: {in: $ids}}}" in flat:
-            ids = set(variables["ids"])
-            keep = [c for c in self.comments if (c["initiative"] or {}).get("id") in ids]
-        elif "filter: {initiative: {null: false}}" in flat:
-            keep = [c for c in self.comments if c["initiative"] is not None]
-        else:  # pragma: no cover - a query the fake does not know
-            raise AssertionError(f"unexpected filter: {flat}")
-        keep.sort(key=lambda c: c["createdAt"], reverse=True)
-        first = int(re.search(r"comments\(\s*first:\s*(\d+)", flat).group(1))
-        start = int(variables.get("after") or 0)
-        page = keep[start:start + first]
-        more = start + first < len(keep)
-        nodes = [{k: c[k] for k in ("id", "createdAt", "body", "user", "initiative")}
-                 for c in page]
-        return {"comments": {"nodes": nodes, "pageInfo": {
-            "hasNextPage": more, "endCursor": str(start + first) if more else None}}}
-
-
-def test_read_reads_several_initiatives_in_one_paged_read_with_the_id_filter():
-    fake = FakeLinear(_fixture())
-    with mock.patch.object(linear_ops, "gql", side_effect=fake.gql):
-        got = mandate.read(["init-a", "init-b", "init-empty"])
-
-    queries = {q for q, _ in fake.calls}
-    assert len(queries) == 1, "one paged read, one query"
-    assert len(fake.calls) == 2, "130 + 1 comments is two pages of 100"
-    flat = " ".join(next(iter(queries)).split())
-    assert "comments(first: 100, after: $after, filter: {initiative: {id: {in: $ids}}})" in flat
-    assert "pageInfo { hasNextPage endCursor }" in flat
-    for field in ("id", "createdAt", "body", "user { id }", "initiative { id"):
-        assert field in flat
-    assert all(v["ids"] == ["init-a", "init-b", "init-empty"] for _, v in fake.calls)
-
-    assert set(got) == {"init-a", "init-b", "init-empty"}
-    assert len(got["init-a"]) == 130
-    assert [c["id"] for c in got["init-b"]] == ["b1"]
-    assert got["init-empty"] == []
-
-
-def test_a_comment_under_an_initiatives_update_is_not_given_to_live():
-    fake = FakeLinear(_fixture())
-    with mock.patch.object(linear_ops, "gql", side_effect=fake.gql):
-        got = mandate.read(["init-b"])
-    ids = [c["id"] for cs in got.values() for c in cs]
-    assert "u1" not in ids
-    assert ids == ["b1"]
-
-
-def test_read_with_no_ids_reads_every_initiatives_comments_with_the_null_filter():
-    fake = FakeLinear(_fixture())
-    with mock.patch.object(linear_ops, "gql", side_effect=fake.gql):
+def test_read_with_no_ids_groups_every_initiative_the_door_serves(no_linear):
+    with _door(*FOUR) as door:
         got = mandate.read()
-    flat = " ".join(fake.calls[0][0].split())
-    assert "comments(first: 100, after: $after, filter: {initiative: {null: false}})" in flat
-    assert all("ids" not in v for _, v in fake.calls)
-    assert set(got) == {"init-a", "init-b"}
-    ids = [c["id"] for cs in got.values() for c in cs]
-    assert "u1" not in ids and "i1" not in ids
-    assert len(ids) == 131
+    assert door.call_count == 1
+    assert set(got) == {"i-delta", "i-forge", "i-loops", "i-waits"}
+    assert got["i-forge"] == [mandate.record(FOUR[1])]
+    assert got["i-forge"][0]["initiative"] == {"id": "i-forge", "name": "Forge"}
 
 
-def test_read_of_no_initiative_sends_nothing():
-    fake = FakeLinear(_fixture())
-    with mock.patch.object(linear_ops, "gql", side_effect=fake.gql):
+def test_read_of_asked_ids_keys_every_one_and_holds_only_theirs(no_linear):
+    with _door(*FOUR):
+        got = mandate.read(["i-loops", "i-nobody", "i-loops"])
+    assert list(got) == ["i-loops", "i-nobody"]
+    assert [r["id"] for r in got["i-loops"]] == ["r-loops"]
+    assert got["i-nobody"] == []
+
+
+def test_read_of_no_initiative_asks_nothing(no_linear):
+    with _door(*FOUR) as door:
         assert mandate.read([]) == {}
-    assert fake.calls == []
+    assert door.call_count == 0
 
 
-def test_a_comment_linear_returns_without_an_initiative_is_dropped():
-    """Defense in depth: were the filter ever loosened, a record with no
-    initiative still never reaches `live`."""
-    stray = {"comments": {"nodes": [
-        {"id": "x", "createdAt": "2026-12-01T00:00:00.000Z", "body": "", "user": None,
-         "initiative": None}], "pageInfo": {"hasNextPage": False, "endCursor": None}}}
-    with mock.patch.object(linear_ops, "gql", return_value=stray):
-        assert mandate.read() == {}
+def test_a_door_that_cannot_be_read_raises_never_no_mandates(no_linear):
+    failed = bureau_read.ReadUnknown("unavailable", "HTTP 404", status=404)
+    with mock.patch.object(bureau_read, "mandates", side_effect=failed):
+        with pytest.raises(bureau_read.ReadUnknown):
+            mandate.read()
+        with pytest.raises(bureau_read.ReadUnknown):
+            mandate.read(["i-delta"])
 
 
-def test_read_then_live_finds_the_mandate():
-    fake = FakeLinear(_fixture())
-    with mock.patch.object(linear_ops, "gql", side_effect=fake.gql):
-        got = mandate.read(["init-b"])
-    m = mandate.live(NAME, got["init-b"], ceo_ids=CEO_IDS, on=ON)
-    assert isinstance(m, mandate.Mandate) and m.comment_id == "b1"
+def test_read_then_live_decides_the_four_carried_mandates(no_linear):
+    with _door(*FOUR):
+        got = mandate.read()
+    names = {iid: recs[0]["initiative"]["name"] for iid, recs in got.items()}
+    answers = {names[i]: _live(got[i], name=names[i]) for i in got}
+    assert {n for n, a in answers.items() if isinstance(a, mandate.Mandate)} == {
+        "DeltaSolv MVP", "Forge", "Loops"}
+    assert answers["Work never waits on a person"] == mandate.NoMandate(mandate.DRAFT)
+    assert answers["Forge"].comment_id == "r-forge"
 
 
-def test_only_read_sends_linear_anything():
-    """The ledger lists `mandate.read` and no other site."""
+def test_the_module_sends_linear_nothing():
+    """No function here calls Linear's client: the read is the door's."""
     tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
-    owners = []
-    for fn in ast.walk(tree):
-        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for node in ast.walk(fn):
-                if (isinstance(node, ast.Call)
-                        and isinstance(node.func, (ast.Attribute, ast.Name))
-                        and getattr(node.func, "attr", getattr(node.func, "id", None))
-                        in ("gql", "gql_paged")):
-                    owners.append(fn.name)
-    assert owners and set(owners) == {"read"}
-
-
-# --------------------------------------------------------------------------- #
-# the CEO's ids are the declared ones, never restated                          #
-# --------------------------------------------------------------------------- #
-
-
-def test_the_author_check_reuses_green_light_reply_ceo_user_ids():
-    assert mandate.ceo_user_ids is green_light_reply.ceo_user_ids
+    called = {getattr(n.func, "attr", getattr(n.func, "id", None))
+              for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    assert not called & {"gql", "gql_paged"}
+    assert "import linear_ops" not in SCRIPT.read_text(encoding="utf-8")
 
 
 def test_the_module_commits_no_linear_user():
@@ -510,29 +372,33 @@ def test_the_module_commits_no_linear_user():
 # --------------------------------------------------------------------------- #
 
 
-def test_show_prints_a_live_mandate(capsys):
-    fake = FakeLinear(_fixture())
-    with mock.patch.object(linear_ops, "gql", side_effect=fake.gql), \
-            mock.patch.object(mandate, "ceo_user_ids", return_value=CEO_IDS):
-        assert mandate.main(["show", NAME, "--on", "2026-12-09"]) == 0
+def test_show_prints_a_live_mandate_with_its_record(capsys, no_linear):
+    with _door(*FOUR):
+        assert mandate.main(["show", "Forge", "--on", "2026-12-09"]) == 0
     line, = capsys.readouterr().out.splitlines()
-    assert line.startswith(f"mandate: {NAME} live — ")
-    assert "epics 2" in line and "cards_per_epic 12" in line
-    assert "deltasolv, foundry" in line and "ends 2026-12-31" in line
+    assert line.startswith("mandate: Forge live — ")
+    assert "epics 1" in line and "cards_per_epic 12" in line and "ends 2026-12-31" in line
+    assert line.endswith(f" · record r-forge · signed 2026-12-08T20:00:00.000Z by {BY}")
 
 
-def test_show_prints_none_with_the_reason(capsys):
-    fake = FakeLinear(_fixture())
-    with mock.patch.object(linear_ops, "gql", side_effect=fake.gql), \
-            mock.patch.object(mandate, "ceo_user_ids", return_value=CEO_IDS):
-        assert mandate.main(["show", "A", "--on", "2026-12-09"]) == 0
+def test_show_prints_none_with_the_reason(capsys, no_linear):
+    with _door(*FOUR):
+        assert mandate.main(["show", "Work never waits on a person", "--on",
+                             "2026-12-09"]) == 0
         assert mandate.main(["show", "Nobody's", "--on", "2026-12-09"]) == 0
-        assert mandate.main(["show", NAME, "--on", "2027-01-01"]) == 0
+        assert mandate.main(["show", "Forge", "--on", "2027-01-01"]) == 0
     assert capsys.readouterr().out.splitlines() == [
-        "mandate: A none — no mandate comment",
-        "mandate: Nobody's none — no mandate comment",
-        f"mandate: {NAME} none — expired on 2026-12-31",
+        "mandate: Work never waits on a person none — draft, not signed",
+        "mandate: Nobody's none — no mandate in the console",
+        "mandate: Forge none — expired on 2026-12-31",
     ]
+
+
+def test_show_exits_1_when_the_door_cannot_be_read(capsys, no_linear):
+    failed = bureau_read.ReadUnknown("unavailable", "HTTP 404", status=404)
+    with mock.patch.object(bureau_read, "mandates", side_effect=failed):
+        assert mandate.main(["show", "Forge"]) == 1
+    assert "could not read" in capsys.readouterr().err
 
 
 if __name__ == "__main__":  # pragma: no cover
