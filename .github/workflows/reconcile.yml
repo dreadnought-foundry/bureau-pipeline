@@ -589,6 +589,33 @@ jobs:
           export REPO_SLUG
           python3 .bureau-pipeline/scripts/merged_review_resend.py sweep --repo "$REPO"
 
+      # ---- The red-main wake (DRE-10737) ----
+      # In a prelaunch repo the gate holds every pull request but the repair
+      # while main is red and its repair is in flight (DRE-10733), and nothing
+      # else wakes a held pull request when that hold lifts: the gate never
+      # wakes on main's CI, and the regate sends back only an APPROVE, twice
+      # at most. Once main reads green or unrepaired, this step dispatches the
+      # gate once for every open pull request whose newest red-main note for
+      # its head is a held note, however its review stands. The gate run posts
+      # the lifted note, so the next pass does not send it again. Its own
+      # process, so `reconcile.py` is not edited, and `continue-on-error:
+      # true`, so a failure here never fails the sweep. Reads on the App token;
+      # main's Actions reads and the dispatch on GH_DISPATCH_TOKEN (the stub
+      # grants `actions: write`, the Sweep step's arrangement).
+      - name: Send a held pull request back once the red-main hold lifts
+        if: ${{ !cancelled() && inputs.sweep_reason == '' && (steps.sweep.outcome == 'success' || steps.sweep.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_READ_TOKEN: ${{ steps.reader.outputs.token }}
+          GH_DISPATCH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          export REPO_SLUG
+          python3 .bureau-pipeline/scripts/red_main_wake.py sweep --repo "$REPO"
+
       # ---- The proof run's dispatch (DRE-5926) ----
       # An epic whose build cards are Done and whose release is live gets its
       # PROOF card's run started here, the way the sweep starts builds — a
