@@ -7026,6 +7026,49 @@ def stacked_base_hold(pr: dict) -> str | None:
     return base
 
 
+#: What the gate's closed-form stack note opens with, after its ⏸️ badge
+#: (DRE-10779, `merge_gate.stack_mark`): a head-bound hold on a branch that
+#: carries work the critic rejected on a pull request closed without merging.
+REJECTED_CARRY_NOTE_MARKER = "Merge gate: held @"
+
+#: The closed-form marker whole, with the ` — <reason>` the note appends
+#: (scripts/evaluate_and_merge.sh). `<#list>` is written as `stacked_on=`
+#: writes it: `#348`, or `#348, #350`.
+_REJECTED_CARRY_NOTE_RE = re.compile(
+    re.escape(REJECTED_CARRY_NOTE_MARKER)
+    + r"(?P<sha>[0-9a-f]{40}) for #\d+(?:, #\d+)* until the rejected commits "
+    r"are fixed or dropped(?: — .*)?")
+
+
+def rejected_carry_hold(pr: dict) -> str | None:
+    """The first line of the gate's newest closed-form stack note, when it is
+    bound to the pull request's head — or None (DRE-10802).
+
+    The gate holds a branch that carries work the critic rejected on a pull
+    request closed without merging (DRE-10779), and only a new head clears
+    that hold: the branch made to carry the closed pull request's final head,
+    or rebuilt without its commits. A gate re-trigger on the same head reads
+    the same commits and holds again, so the review lane spends none on it and
+    holds the card for the operator on the first sweep that sees it. Read off
+    the comments the sweep already holds, qa-bot only and anchored on the
+    first line, as `gate_hold_note_line` reads, so a person quoting the note
+    is not it. The open form, `Merge gate: held for <#list> until approved`,
+    is not this hold: it clears as the open pull request's review goes on."""
+    head = pr.get("headRefOid") or ""
+    for comment in reversed(pr.get("comments") or []):
+        body = comment.get("body") or ""
+        if not (is_qa_bot_comment(comment) and merge_gate.opens_with_marker(
+                body, REJECTED_CARRY_NOTE_MARKER)):
+            continue
+        line = merge_gate.first_line(body)
+        found = _REJECTED_CARRY_NOTE_RE.fullmatch(
+            line[line.index(REJECTED_CARRY_NOTE_MARKER):])
+        if found and head and found.group("sha") == head:
+            return line
+        return None
+    return None
+
+
 def critic_token(pr: dict) -> str | None:
     """The newest critic verdict's token — APPROVE, REQUEST_CHANGES — whatever
     commit it names, or None (DRE-6650). Whether it binds the head is
@@ -7130,7 +7173,7 @@ def waiting_proof_off_pr(card: dict, pr: dict | None) -> str | None:
 
 def hand_review_nudge_to_person(
     card: dict, pr: dict, tag: str, critic: str, verifier: str,
-    rerun_jobs: tuple = (),
+    rerun_jobs: tuple = (), carried_note: str | None = None,
 ) -> None:
     """REVIEW_NUDGE_CAP is spent on this head: dispatch nothing, hold the card
     In Review for the operator, and ask (DRE-5231, DRE-6181, DRE-6841,
@@ -7187,6 +7230,17 @@ def hand_review_nudge_to_person(
     the sweep already re-ran at the head, the jobs re-run this pass and that
     Verify run (DRE-9529); the question's Finding says so. Empty, the
     question is as it was.
+
+    `carried_note` is the first line of the gate's stack note holding this
+    head for a closed pull request's rejected work (`rejected_carry_hold`,
+    DRE-10802). The loop comes here with it on the FIRST sweep that sees it,
+    no re-trigger spent, and the held-card path passes it too, so a hold
+    finished on a later sweep asks the same question. With it the hold is
+    the same — the stamp, the label, the card kept In Review, once per head
+    under the same key — and the question and blocker are
+    `review_cap_question`'s rejected-carry variant: the branch is rebuilt as
+    the note says, by a push or by the fix agent on an Operator decision,
+    and the new head is what lifts the hold.
     """
     if proof_record_owned_by_proof_run(card, pr, tag, critic):
         return
@@ -7202,7 +7256,13 @@ def hand_review_nudge_to_person(
         print(f"review-nudge: {ident} PR #{number} came back with no head sha — "
               "leaving the park to the next sweep")
         return
-    if REVIEW_NUDGE_CAP <= 0:
+    if carried_note:
+        print(
+            f"review-nudge: {ident} PR #{number} is held by the gate at {head} "
+            "for a closed pull request's rejected work — no re-trigger spent; "
+            "handing to a person"
+        )
+    elif REVIEW_NUDGE_CAP <= 0:
         print(
             "review-nudge: REVIEW_NUDGE_CAP is 0 — the cap is off; "
             f"{ident} PR #{number} gets no re-trigger and goes to a person"
@@ -7250,15 +7310,21 @@ def hand_review_nudge_to_person(
         )
         if rerun_jobs:
             evidence["rerun_jobs"] = tuple(rerun_jobs)
+        carried = dict(card=ident, pr_number=number, head=head, critic=critic,
+                       verifier=verifier, carried_note=carried_note)
         if told:
             print(f"review-nudge: {ident} already asked on the card for {head}")
         else:
             review_question = (
+                review_cap_question.compose_rejected_carry(**carried)
+                if carried_note else
                 review_cap_question.compose_proof_record(**evidence) if record
                 else review_cap_question.compose(**evidence))
             linear_ops.cmd_comment(ident, review_question)
         if not asked:
             review_blocker = (
+                review_cap_question.pr_blocker_rejected_carry(**carried)
+                if carried_note else
                 review_cap_question.pr_blocker_proof_record(**evidence)
                 if record else review_cap_question.pr_blocker(**evidence))
             if not _post_pr_note(number, review_blocker):
@@ -22729,7 +22795,9 @@ def main(
                     if (card_pr.has_work_pr(pr)
                             and card_pr.pr_state(pr) == card_pr.OPEN
                             and pr.get("headRefOid") == at):
-                        hand_review_nudge_to_person(card, pr, *review_standing(pr))
+                        hand_review_nudge_to_person(
+                            card, pr, *review_standing(pr),
+                            carried_note=rejected_carry_hold(pr))
                 continue  # human-hold: untouched until a human removes the label
             if limit_recovery.waiting(card_comment_bodies(card)):
                 continue  # DRE-3171: a limit death is a wait, and the wall is not down yet
@@ -23054,6 +23122,15 @@ def main(
                     print(f"review-nudge: {ident} PR #{pr['number']} is held "
                           f"on its base {base} until it is retargeted — "
                           "no nudge, nothing spent")
+                    continue
+                carried = rejected_carry_hold(pr) if bound else None
+                if carried:
+                    # DRE-10802: the gate holds this head for a closed pull
+                    # request's rejected work, and a re-trigger reads the
+                    # same commits again. Nothing is spent; the operator is
+                    # asked on this first sweep.
+                    hand_review_nudge_to_person(card, pr, tag, critic, verifier,
+                                                carried_note=carried)
                     continue
                 spent = review_nudges_spent(card, tag, head)
                 if spent >= REVIEW_NUDGE_CAP:
