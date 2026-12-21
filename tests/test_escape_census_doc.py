@@ -127,6 +127,38 @@ def test_route_c_names_both_readers_it_actually_has():
     assert "reconcile.flag_unlanded_work" in reader
 
 
+def test_route_d_names_the_orphan_draft_reader_and_what_it_leaves():
+    """DRE-11613 picks up a worker-bot draft no build run owns, so route D is
+    no longer 'indistinguishable' — and the cell says which drafts it still
+    leaves to the one note, so the half it does not watch is not hidden."""
+    reader = rows()["D"][2]
+    assert not reader.startswith(UNWATCHED), reader
+    assert "reconcile.pick_up_orphan_draft" in reader
+    assert "indistinguishable" not in reader
+    assert "person" in reader and "held-branch" in reader, reader
+
+
+def test_the_draft_age_detection_says_which_half_is_built():
+    text = DOC.read_text()
+    m = re.search(r"3\. \*\*Draft age\*\* \(D\)(.+?)\n4\. ", text, re.S)
+    assert m, "detection 3 must still be listed"
+    detection = m.group(1)
+    assert "DRE-11613" in detection, detection
+    assert "partly built" in detection, detection
+
+
+def test_the_authorship_rule_says_why_the_orphan_check_may_read_the_pr_author():
+    """The orphan check reads the GitHub pull request's author; the census's
+    rule is about git authorship. The paragraph names the difference, so the
+    rule and the check do not read as contradicting each other."""
+    text = DOC.read_text()
+    m = re.search(r"\*\*Authorship is never the signal\.\*\*(.+?)\n\n", text, re.S)
+    assert m, "the authorship paragraph must still be there"
+    paragraph = " ".join(m.group(1).split())
+    assert "pull request's author" in paragraph, paragraph
+    assert "reconcile.agent_run_alive" in paragraph, paragraph
+
+
 def test_authorship_is_recorded_as_a_constraint_on_every_row():
     text = DOC.read_text().lower()
     assert "author" in text and "dispatch record" in text, (

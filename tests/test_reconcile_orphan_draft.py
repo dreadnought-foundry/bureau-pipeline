@@ -114,6 +114,8 @@ class _World:
         self.writes: list[tuple] = []
         self.actions_reads: list[tuple] = []
         self.timeline_raises: Exception | None = None
+        #: When set, the timeline read answers this payload verbatim.
+        self.timeline_answer: str | None = None
 
     def card(self):
         return {
@@ -150,6 +152,8 @@ class _World:
         if args[:2] == ("api", "graphql"):
             if self.timeline_raises is not None:
                 raise self.timeline_raises
+            if self.timeline_answer is not None:
+                return self.timeline_answer
             if self.timeline_actors is UNREADABLE:
                 raise reconcile.ReconcileReadError("gh api graphql failed rc=1: HTTP 502")
             nodes = [{"actor": a} for a in self.timeline_actors]
@@ -315,6 +319,29 @@ class TestCase1ADeadBuildWithARerun:
         posted = world.sweep()
         assert _orphan_lines(posted, 629) == []
         assert _ready_writes(world) == [("pr", "ready", "629", "--repo", reconcile.REPO)]
+
+    def test_a_draft_picked_up_once_is_not_picked_up_again(self):
+        """The card says so once: a pull request put back into draft after the
+        sweep marked it ready — by anything, a bot included — is left to the
+        one draft note, not marked ready and re-reviewed every sweep."""
+        world = _case_1()
+        world.sweep()
+        assert len(_ready_writes(world)) == 1
+        world.pr["isDraft"] = True
+        posted = world.sweep()
+        assert len(_ready_writes(world)) == 1, world.writes
+        assert _orphan_lines(posted, 629) == [], posted
+        assert len(_critic_starts(world, 629)) == 0
+        assert len(_orphan_lines(world.comments, 629)) == 1, world.comments
+        assert len(_draft_notes(posted)) == 1, posted
+
+    def test_another_pull_requests_line_does_not_count_as_this_ones(self):
+        # #62's line is not #629's: the number is read whole.
+        world = _case_1()
+        world.comments.append(
+            "🧹 Reconcile: orphan-draft-ready #62 — an older pull request")
+        posted = world.sweep()
+        assert len(_orphan_lines(posted, 629)) == 1, posted
 
     def test_no_heartbeat_run_id_is_said_in_place_of_the_link(self):
         world = _case_1()
@@ -497,6 +524,24 @@ class TestAPersonsDraftIsNeverTouched:
         world = _case_1()
         world.timeline_actors = UNREADABLE
         _only_noted(world, world.sweep())
+
+    @pytest.mark.parametrize("payload", [
+        {"data": {"repository": {"pullRequest": {"body": "b", "timelineItems": None}}}},
+        {"data": {"repository": {"pullRequest": {"body": "b", "timelineItems": []}}}},
+        {"data": {"repository": {"pullRequest": {"body": "b", "timelineItems": {
+            "pageInfo": None, "nodes": "not a list"}}}}},
+        {"data": {"repository": {"pullRequest": {"body": "b", "timelineItems": {
+            "nodes": ["not a node"]}}}}},
+    ])
+    def test_a_timeline_of_the_wrong_shape_is_refused_not_a_crash(self, payload):
+        # `_draft_body_and_converters` promises ReconcileReadError for any
+        # answer it cannot read whole; an AttributeError would end the sweep
+        # for every card instead of refusing this one.
+        world = _case_1()
+        world.timeline_answer = json.dumps(payload)
+        _only_noted(world, world.sweep())
+        assert any("orphan-draft timeline" in f for f in reconcile._read_failures), \
+            reconcile._read_failures
 
     def test_a_sweep_opened_legacy_held_branch_draft(self):
         world = _case_1()
