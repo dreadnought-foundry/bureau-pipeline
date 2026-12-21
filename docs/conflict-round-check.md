@@ -15,8 +15,10 @@ file's only reader (DRE-10809). Its `check` runs the command on the commit
 about to be pushed and refuses the push when the command fails.
 
 **Where it runs (DRE-10810).** In a conflict round, `agent-fix.yml` calls
-`check` from two places, each right after DRE-10750's `conflict_push_guard.py
-check`. The pre-push hook that the step `Refuse a push onto a merged pull
+`check` from two places, each after DRE-10750's `conflict_push_guard.py
+check` and DRE-10641's `conflict_paths.py guard`, in that order, so a
+one-sided merge of a declared file is refused before the check spends a run
+on it. The pre-push hook that the step `Refuse a push onto a merged pull
 request` writes runs it on the agent's own `git push`, before
 `stranded_fix.py guard`. `Push rescue` runs it with `--commit
 refs/heads/<branch>` before `push_rescue.py`. When it refuses there, the step

@@ -672,15 +672,27 @@ jobs:
       # removes the refusal file when it allows a push that delivers a
       # commit, so the file only ever holds the round's latest word.
       #
+      # DRE-10641 — in both modes the hook also runs `conflict_paths.py
+      # guard --base origin/<base_ref>` (DRE-10607), which refuses a merge
+      # commit that kept one whole side of a file the repo declares as a
+      # drawing or as generated (DeltaSolv PR #193 and #194). It reads the
+      # same captured pre-push lines, reads only the local repository, and
+      # passes every push in a repo whose base has no
+      # `.github/bureau/conflict-paths.json`, so there the hook behaves as
+      # before. Stdin is captured once and handed to every guard; the push
+      # fails when any one of them refuses. In conflict mode it runs right
+      # after the merge guard, so a one-sided merge is refused by the cheap
+      # local guard before the declared check below spends a run on it.
+      #
       # DRE-10810 — DeltaSolv PR #315's round pushed a merged tree that does
-      # not compile. Right after the merge guard, the conflict-mode hook runs
-      # `conflict_round_check.py check`, the repo's declared quick check
+      # not compile. After the merge guard and the declared-file guard, the
+      # conflict-mode hook runs `conflict_round_check.py check`, the repo's declared quick check
       # (`.github/bureau/conflict-round-check.json`, read from the base
       # commit's tree; docs/conflict-round-check.md). A failure refuses the
       # push and writes the refusal record, first failing line included, so
       # the agent fixes the resolution in the same round. A repo that
       # declares no check pays one local `git show`. `Push rescue` asks it
-      # too, after its own merge guard.
+      # too, after its own merge guard and the declared-file guard.
       - name: Refuse a push onto a merged pull request
         id: pushguard
         if: steps.pr.outputs.go == 'true'
@@ -701,8 +713,9 @@ jobs:
           HOOKS=$(git rev-parse --git-path hooks)
           mkdir -p "$HOOKS"
           STRANDED="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/stranded_fix.py' guard --repo '$HOOK_REPO' --pr '$HOOK_PR'"
-          # The token is baked into the hook because a hook does not inherit
-          # the step environment of whatever later step invokes git.
+          DECLARED="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_paths.py' guard --base 'origin/$HOOK_BASE_REF'"
+          MERGE_GUARD=""
+          ROUND_CHECK=""
           if [ "$HOOK_MODE" = "conflict" ]; then
             # The base's head as this round starts. A base the checkout does
             # not hold stops the step here, before any agent can push.
@@ -710,29 +723,35 @@ jobs:
             BASE_COMMIT=$(git rev-parse --verify "refs/remotes/origin/$HOOK_BASE_REF^{commit}")
             REFUSAL_FILE="${RUNNER_TEMP:-/tmp}/conflict-push-refused.json"
             echo "base_commit=$BASE_COMMIT" >> "$GITHUB_OUTPUT"
-            # stdin is read once and fed to all three; any one refuses. The
-            # merge guard runs first, so a push that is not a real merge is
-            # refused without spending a run of the declared check
+            MERGE_GUARD="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_push_guard.py' check --start '$HOOK_START' --base-commit '$BASE_COMMIT' --base-ref '$HOOK_BASE_REF' --refusal-file '$REFUSAL_FILE'"
+            # The merge guard runs first, so a push that is not a real merge
+            # is refused without spending a run of the declared check
             # (DRE-10810), and the check runs before the merged-PR read.
-            {
-              echo '#!/usr/bin/env bash'
-              echo "export GH_TOKEN='$HOOK_TOKEN'"
-              echo 'PUSHED=$(mktemp)'
-              echo 'cat > "$PUSHED"'
-              echo "python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_push_guard.py' check --start '$HOOK_START' --base-commit '$BASE_COMMIT' --base-ref '$HOOK_BASE_REF' --refusal-file '$REFUSAL_FILE' < \"\$PUSHED\" || { rm -f \"\$PUSHED\"; exit 1; }"
-              echo "python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_round_check.py' check --start '$HOOK_START' --base-commit '$BASE_COMMIT' --base-ref '$HOOK_BASE_REF' --refusal-file '$REFUSAL_FILE' < \"\$PUSHED\" || { rm -f \"\$PUSHED\"; exit 1; }"
-              echo "$STRANDED < \"\$PUSHED\""
-              echo 'RC=$?'
-              echo 'rm -f "$PUSHED"'
-              echo 'exit $RC'
-            } > "$HOOKS/pre-push"
-          else
-            {
-              echo '#!/usr/bin/env bash'
-              echo "export GH_TOKEN='$HOOK_TOKEN'"
-              echo "exec $STRANDED"
-            } > "$HOOKS/pre-push"
+            ROUND_CHECK="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_round_check.py' check --start '$HOOK_START' --base-commit '$BASE_COMMIT' --base-ref '$HOOK_BASE_REF' --refusal-file '$REFUSAL_FILE'"
           fi
+          # The token is baked into the hook because a hook does not inherit
+          # the step environment of whatever later step invokes git. stdin is
+          # read once and fed to every guard; any one of them refuses.
+          {
+            echo '#!/usr/bin/env bash'
+            echo "export GH_TOKEN='$HOOK_TOKEN'"
+            echo 'PUSHED=$(mktemp)'
+            echo 'cat > "$PUSHED"'
+            if [ -n "$MERGE_GUARD" ]; then
+              echo "$MERGE_GUARD < \"\$PUSHED\" || { rm -f \"\$PUSHED\"; exit 1; }"
+            fi
+            # The declared-file guard (DRE-10641) is local and needs no
+            # token, so it refuses a one-sided merge before a run of the
+            # declared check is spent — the order `Push rescue` asks in too.
+            echo "$DECLARED < \"\$PUSHED\" || { rm -f \"\$PUSHED\"; exit 1; }"
+            if [ -n "$ROUND_CHECK" ]; then
+              echo "$ROUND_CHECK < \"\$PUSHED\" || { rm -f \"\$PUSHED\"; exit 1; }"
+            fi
+            echo "$STRANDED < \"\$PUSHED\""
+            echo 'RC=$?'
+            echo 'rm -f "$PUSHED"'
+            echo 'exit $RC'
+          } > "$HOOKS/pre-push"
           chmod +x "$HOOKS/pre-push"
           echo "pre-push guard installed for $HOOK_REPO#$HOOK_PR ($HOOK_MODE mode)"
 
@@ -2400,7 +2419,11 @@ jobs:
       # the job-start reader token, `stranded_fix.py guard` fails open on an
       # unreadable read, and on the run this step exists for that token is
       # dead, so the hook allows everything. push_rescue.py's own check is
-      # the one this push relies on.
+      # the one this push relies on. The declared-file guard (DRE-10641) is
+      # the exception: it reads only the local repository and needs no
+      # token, so this step runs it itself on the one push it would make,
+      # and a merge that kept one whole side of a declared file is neither
+      # pushed again nor saved as a patch for `deliver_rescue.py`.
       #
       # A COMMITTED FIX IS DELIVERED WHATEVER THE AGENT WROTE BESIDE IT. No
       # stop note is passed and no handoff file is read: the DRE-4883 run
@@ -2447,6 +2470,46 @@ jobs:
             echo "push rescue: the conflict round's commit is not a merge with $BASE_REF — pushing nothing and writing no patch (DRE-10750)"
             echo "refused=true" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          # DRE-10641: the declared-file guard on the one pre-push line this
+          # step would push, from the head the run started from, so every
+          # merge commit this run made is read. It reads `refs/heads/$BRANCH`,
+          # the revision the rescue below delivers, never `HEAD`, as the two
+          # guards beside it do: the agent often stops with `HEAD` detached
+          # at the round's start, and a range read off it holds no merge. A
+          # refusal pushes nothing, writes no patch, and hands the guard's
+          # first `guard refused` line to the Report. A guard that exits
+          # non-zero with no such line died before judging the merge: it
+          # still pushes nothing, as the hook would refuse the push, but
+          # writes `guard_failed=` with the error's last line, so the Report
+          # never calls an unjudged merge one-sided. Unjudged work is not the
+          # one-sided copy a refusal withholds, so it is KEPT (DRE-3098):
+          # `push_rescue.py` runs with no credential at all, which cannot
+          # push and always writes the patch and its sidecar, and `Upload
+          # rescued work` takes them.
+          RESCUE_HEAD=$(git rev-parse --verify --quiet "refs/heads/$BRANCH" || true)
+          if [ -n "$RESCUE_HEAD" ]; then
+            GUARD_ERR="$RUNNER_TEMP/conflict-paths-guard.err"
+            if ! printf 'refs/heads/%s %s refs/heads/%s %s\n' "$BRANCH" "$RESCUE_HEAD" "$BRANCH" "$PRE_SHA" \
+                 | python3 .bureau-pipeline/scripts/conflict_paths.py guard --base "origin/$BASE_REF" 2> "$GUARD_ERR"; then
+              cat "$GUARD_ERR" >&2
+              REFUSED=$(grep -m1 '^conflict-paths: guard refused ' "$GUARD_ERR" || true)
+              if [ -n "$REFUSED" ]; then
+                echo "push rescue: the declared-file guard refused this run's merge — pushing nothing and writing no patch (DRE-10641)"
+                echo "conflict_refused=$REFUSED" >> "$GITHUB_OUTPUT"
+              else
+                FAILED=$(sed '/^[[:space:]]*$/d' "$GUARD_ERR" | tail -n1)
+                echo "push rescue: the declared-file guard failed without judging this run's merge — pushing nothing, keeping the work as a patch (DRE-10641)"
+                echo "guard_failed=${FAILED:-conflict_paths.py guard exited non-zero and wrote nothing}" >> "$GITHUB_OUTPUT"
+                PUSH_TOKEN= PUSH_TOKEN_RETRY= python3 .bureau-pipeline/scripts/push_rescue.py rescue \
+                  --card "$CARD" --repo "$REPO" --base "$PRE_SHA" \
+                  --branch "$BRANCH" --existing-pr "$PR" \
+                  --patch "$RUNNER_TEMP/rescue-$CARD.patch" \
+                  >> "$GITHUB_OUTPUT"
+              fi
+              exit 0
+            fi
+            cat "$GUARD_ERR" >&2
           fi
           # DRE-10810: the merge guard just allowed a real merge and deleted
           # the refusal file. The declared check re-reads the hook's verdict
@@ -2589,5 +2652,12 @@ jobs:
           RESCUE_PUSH_STATUS: ${{ steps.rescue.outputs.push_status }}
           RESCUE_ERROR: ${{ steps.rescue.outputs.error }}
           RESCUE_TARGET_BRANCH: ${{ steps.rescue.outputs.target_branch }}
+          # DRE-10641: the declared-file guard's first refusal line when it
+          # refused the rescue's push; unset otherwise.
+          RESCUE_CONFLICT_REFUSED: ${{ steps.rescue.outputs.conflict_refused }}
+          # DRE-10641: the last line a declared-file guard that died wrote,
+          # when it exited non-zero with no `guard refused` line; unset
+          # otherwise.
+          RESCUE_GUARD_FAILED: ${{ steps.rescue.outputs.guard_failed }}
           RUN_ID: ${{ github.run_id }}
         run: bash .bureau-pipeline/scripts/report_fix_result.sh
