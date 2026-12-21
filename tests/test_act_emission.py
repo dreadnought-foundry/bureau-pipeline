@@ -551,6 +551,11 @@ def _drive_epic_started(mp):
                lambda *_a, **_k: _queued_epic("Green Light"))
     mp.setattr(reconcile.linear_ops, "cmd_advance", lambda *_a, **_k: None)
     mp.setattr(reconcile, "card_state", lambda _i: "In Progress")
+    # Its own blockers are asked first (DRE-11776): the pass's epic record
+    # holds no blockedBy relation, so the start goes ahead.
+    mp.setattr(reconcile, "epic_records", lambda ids: {
+        i: {**_queued_epic("Green Light"), "inverseRelations": {"nodes": []},
+            "history": {"nodes": []}} for i in ids})
     _card_recorder(mp)
     reconcile.start_queued_epics()
 
