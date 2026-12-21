@@ -93,6 +93,21 @@ class FakeGh:
                 return None, f"HTTP 502 on {marker}"
         if "/pulls?state=open" in path:
             return self.open_lines, None
+        if args[:2] == ["api", "graphql"]:
+            # The merge gate's listing since DRE-10779 — the same open pull
+            # requests, each one commit deep; the conflict round never asks.
+            prs = [json.loads(ln) for ln in self.open_lines.splitlines() if ln]
+            return json.dumps({"data": {"repository": {
+                "pullRequest": {"headRefName": ""},
+                "pullRequests": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": [{"number": p["number"], "state": "OPEN",
+                               "merged": False, "headRefName": "",
+                               "headRefOid": p["head_sha"],
+                               "updatedAt": "2026-12-20T00:00:00Z",
+                               "commits": {"totalCount": 1, "nodes": [
+                                   {"commit": {"oid": p["head_sha"]}}]}}
+                              for p in prs]}}}}), None
         if "/compare/" in path:
             return json.dumps(self.compare), None
         return None, f"unexpected call {args!r}"

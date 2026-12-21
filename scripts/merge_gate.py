@@ -296,8 +296,27 @@ S. STACK (DRE-4103) — the OTHER open pull requests this branch carries.
    cost, and where it stopped, is said in a note — never in the reason,
    which is the hold note's marker and must not change between wakes on
    one head.
-   The residual — a parent that moved on after the child branched — is in
-   stacked_prs.py's docstring. Evaluated after 2 and 3 (the pull request's
+   Rejected work on a pull request that has not merged (DRE-10779). On
+   2026-12-14 DeltaSolv #349 landed #348's rejected commit `2c3c6117`: #348
+   had closed one second earlier and its head had moved on to the fix, so
+   the rule above never asked about it. The condition now also reads every
+   other pull request that has not merged, open or closed, whose history
+   this branch shares: R is the commit its newest critic REQUEST_CHANGES
+   names, A the commit of the newest APPROVE after that, H its final head.
+   With A, the branch holds while it carries R and not A. Without A, it
+   holds while it carries C's oldest commit or R — and, for a closed pull
+   request, does not carry H, or H is R (a bundle that absorbed a pull
+   request rejected at its final head clears only by a rebuild). A closed
+   pull request is no candidate when it was filed from this pull request's
+   own head branch. "Carries" leaves out a commit already in the base, so
+   every hold names a route that lifts it, and the reason says which
+   (`rejected_reading`). A carried open pull request this rule and the one
+   above both hold is named once, by the rule above. With any closed pull
+   request among the blockers, the stack note's marker (`stack_mark`) is
+   bound to the head: DRE-10802's review lane reads it, because nothing
+   but a new head lifts that hold. A read that cannot be proved holds as
+   UNKNOWN. The residuals of both readings are in stacked_prs.py's
+   docstring. Evaluated after 2 and 3 (the pull request's
    own REQUEST_CHANGES is the more direct answer) and before F and 4, whose
    notes would otherwise say a merge is all that is left.
 
@@ -680,6 +699,9 @@ class Decision:
     #: that are not approved, by number. Non-empty only on a stack hold; the
     #: workflow posts the refusal on the PR when it is.
     stacked_on: list = field(default_factory=list)
+    #: The stack note's marker on that hold (DRE-10779, `stack_mark`): today's
+    #: text with every blocker open, the head-bound closed form otherwise.
+    stack_mark: str = ""
     #: Condition O (DRE-4341): `code_owner_hold`'s reading of the code-owner
     #: requirement (met / unmet / not_required / unknown), or None when the
     #: caller passed no owners record.
@@ -1514,6 +1536,175 @@ def stacked_reading(comments, qa_login: str, head_sha: str) -> Optional[str]:
     return f"the critic's latest verdict is {token or 'unreadable'}, not APPROVE"
 
 
+def rejected_marks(comments, qa_login: str) -> tuple:
+    """`(R, A)` for one pull request's thread (DRE-10779): R is the commit
+    the critic's newest REQUEST_CHANGES names, A the commit its newest
+    APPROVE after that names — either None when there is none. The same
+    authorship and anchored-marker reads as condition 2; a verdict line
+    naming no commit names nothing. Raises ValueError on a thread that is
+    not a comment record. `qa_login` None reads any author's verdict line —
+    only the gatherer does, when it was given no login."""
+    r = a = None
+    for c in flatten_pages(comments):
+        if qa_login is not None and (c.get("user") or {}).get("login") != qa_login:
+            continue
+        if not opens_with_marker(c.get("body"), CRITIC_MARKER):
+            continue
+        line = first_line(c.get("body"))
+        token, sha = verdict_token(line, CRITIC_MARKER), verdict_sha(line)
+        if sha is None:
+            continue
+        if token == "REQUEST_CHANGES":
+            r, a = sha, None
+        elif token == "APPROVE" and r is not None:
+            a = sha
+    return r, a
+
+
+def rejected_shas(candidate, r, a) -> list:
+    """The commits whose carry decides `candidate`'s hold — C's oldest, R,
+    A and H, each only where the table reads it. Nothing when the critic
+    never sent it back. The gatherer reads these on a truncated record."""
+    if r is None:
+        return []
+    if a is not None:
+        return [r, a]
+    shas = [s for s in (candidate.oldest, r) if s]
+    if candidate.state == "closed" and candidate.head_sha != r:
+        shas.append(candidate.head_sha)
+    return list(dict.fromkeys(shas))
+
+
+def carries_reader(branch_commits, rejected):
+    """`carries(sha)` → True, False or None (unread). On a complete record
+    it is membership in the three-dot compare's commits, which hold none
+    already in the base; on a truncated one, the gatherer's answers to
+    point 4's two reads (DRE-10779)."""
+    if branch_commits is not None:
+        return lambda sha: sha in branch_commits
+    return lambda sha: rejected.carries.get(sha)
+
+
+def rejected_reading(candidate, comments, qa_login: str, carries) -> Optional[str]:
+    """Condition S's widened reading of ONE other pull request that has not
+    merged (DRE-10779): None when this branch carries none of the work the
+    critic rejected on it, else what holds and what clears it, in plain
+    English. A reading that cannot be taken opens `UNKNOWN:`.
+
+    The table: with an APPROVE after the REQUEST_CHANGES, the branch holds
+    when it carries R and not A. With none, it holds when it carries C's
+    oldest commit or R — and, for a closed pull request, does not carry its
+    final head H, or H is R. Like `stacked_reading`, the words carry no
+    verdict marker: they are posted under the qa-bot login."""
+    if comments is None:
+        return "UNKNOWN: its comment thread could not be read"
+    try:
+        r, a = rejected_marks(comments, qa_login)
+    except ValueError:
+        return "UNKNOWN: its comment thread is not a comment record"
+    if r is None:
+        return None
+    n, closed = candidate.number, candidate.state == "closed"
+    gone = ("; no new review of a closed pull request will come"
+            if closed else "")
+
+    def unread(sha):
+        return f"UNKNOWN: whether this branch carries {sha[:8]} could not be read"
+
+    if a is not None:
+        has_r = carries(r)
+        if has_r is False:
+            return None
+        has_a = carries(a)
+        if has_a is True:
+            return None
+        if has_r is None or has_a is None:
+            return unread(r if has_r is None else a)
+        return (f"this branch carries {r[:8]}, the commit the critic sent "
+                f"back, and not {a[:8]}, the one it approved after that; this "
+                f"clears when this branch carries {a[:8]}, or is rebuilt "
+                f"without {r[:8]}{gone}")
+    has_oldest = carries(candidate.oldest) if candidate.oldest else False
+    has_r = carries(r)
+    if has_oldest is not True and has_r is not True:
+        if has_oldest is None or has_r is None:
+            return unread(r if has_r is None else candidate.oldest)
+        return None
+    which = (f"{r[:8]}, the commit the critic sent back" if has_r is True
+             else f"{candidate.oldest[:8]}, one of its commits up to the one "
+                  "the critic sent back")
+    if not closed:
+        return (f"this branch carries {which}; this clears when the critic "
+                f"approves #{n} at a newer head and this branch carries it, or "
+                f"when this branch is rebuilt without #{n}'s commits")
+    head = candidate.head_sha
+    if head == r:
+        return (f"this branch carries {which}, and its final head is that "
+                f"commit; this clears only when this branch is rebuilt "
+                f"without #{n}'s commits{gone}")
+    has_head = carries(head)
+    if has_head is True:
+        return None
+    if has_head is None:
+        return unread(head)
+    return (f"this branch carries {which}, and not {head[:8]}, its final "
+            f"head; this clears when this branch carries {head[:8]} (all of "
+            f"#{n}'s later work, its fixes included), or is rebuilt without "
+            f"#{n}'s commits{gone}")
+
+
+#: Condition S's hold when the widened reading cannot be proved. It names
+#: no failing read: that changes from wake to wake on one head, and the
+#: reason is the hold note's marker. The gatherer's log says it.
+REJECTED_UNKNOWN = (
+    "UNKNOWN: the gate could not read every pull request that was sent back "
+    "and has not merged — it cannot prove this branch carries none of their "
+    "rejected work, so it holds (DRE-10779)"
+)
+
+
+def _rejected_carried(stack, branch_commits, pr_number, qa_login, head_sha,
+                      already):
+    """`(blockers, unknown)` for the widened reading (DRE-10779):
+    `[(number, reading, closed), …]` for each other pull request whose
+    rejected work this branch carries, skipping `already` (held by today's
+    reading); or None and the UNKNOWN reason. A record with no `rejected`
+    entry is the pre-DRE-10779 shape and reads nothing."""
+    rejected = stack.rejected
+    if rejected is None:
+        return [], None
+    if rejected.failed:
+        return None, REJECTED_UNKNOWN
+    if branch_commits is None and rejected.head_sha != head_sha:
+        return None, REJECTED_UNKNOWN
+    carries = carries_reader(branch_commits, rejected)
+    own = stacked_prs.own_number(pr_number)
+    blockers = []
+    for cand in sorted(rejected.candidates, key=lambda c: c.number):
+        if cand.number == own or cand.number in already:
+            continue
+        if cand.number not in stack.comments:
+            reading = "UNKNOWN: its comment thread was never read"
+        else:
+            reading = rejected_reading(cand, stack.comments[cand.number],
+                                       qa_login, carries)
+        if reading:
+            blockers.append((cand.number, reading, cand.state == "closed"))
+    return blockers, None
+
+
+def stack_mark(numbers, any_closed: bool, head_sha) -> str:
+    """The stack note's marker (DRE-10779). With every blocker open it is
+    today's, so a hold already noted does not post again; with one closed
+    it names the head, so it is posted once per head, and so DRE-10802's
+    review lane will be able to tell it stands — nothing reads it yet."""
+    named = ", ".join(f"#{n}" for n in numbers)
+    if not any_closed:
+        return f"Merge gate: held for {named} until approved"
+    return (f"Merge gate: held @{head_sha or ''} for {named} until the "
+            "rejected commits are fixed or dropped")
+
+
 def _ancestry_cost(ancestry) -> str:
     """The sentence that says what the longer check cost (DRE-10751)."""
     return (
@@ -1631,29 +1822,63 @@ def evaluate_stack(stack, branch_commits, pr_number,
             "so it holds rather than assume it carries none (DRE-4103)",
         )
     own = stacked_prs.own_number(pr_number)
-    if not any(number != own for number, _ in stack.open_prs):
-        return None  # nothing else is open, so nothing can be stacked under it
-    carried, unknown = _carried(stack, branch_commits, pr_number, head_sha)
+    blockers = []
+    # Today's reading: an open pull request whose head this branch carries
+    # (with nothing else open, nothing can be stacked under it).
+    if any(number != own for number, _ in stack.open_prs):
+        carried, unknown = _carried(stack, branch_commits, pr_number, head_sha)
+        if unknown:
+            return Decision("hold", unknown)
+        for number, head in carried:
+            if number not in stack.comments:
+                reading = "UNKNOWN: its comment thread was never read"
+            else:
+                reading = stacked_reading(stack.comments[number], qa_login, head)
+            if reading:
+                blockers.append((number, reading))
+    # The widened reading (DRE-10779): rejected work on a pull request that
+    # has not merged, open or closed, current head or not.
+    rejected, unknown = _rejected_carried(
+        stack, branch_commits, pr_number, qa_login, head_sha,
+        {number for number, _ in blockers})
     if unknown:
         return Decision("hold", unknown)
-    blockers = []
-    for number, head in carried:
-        if number not in stack.comments:
-            reading = "UNKNOWN: its comment thread was never read"
-        else:
-            reading = stacked_reading(stack.comments[number], qa_login, head)
-        if reading:
-            blockers.append((number, reading))
-    if not blockers:
+    if not blockers and not rejected:
         return None
-    named = "; ".join(f"#{number} — {reading}" for number, reading in blockers)
-    decision = Decision(
-        "hold",
-        "this branch also carries other open pull requests, and merging it "
-        f"would land their work in the base unapproved: {named}. Holding "
-        "until each of them is approved or has merged on its own (DRE-4103)",
-    )
-    decision.stacked_on = [number for number, _ in blockers]
+    parts = []
+    if blockers:
+        named = "; ".join(f"#{number} — {reading}" for number, reading in blockers)
+        parts.append(
+            "this branch also carries other open pull requests, and merging it "
+            f"would land their work in the base unapproved: {named}. Holding "
+            "until each of them is approved or has merged on its own (DRE-4103)")
+    # A reading the gate could not take is said as unknown, never under the
+    # sentence that states the carry (standards/console-honesty.md rule 1).
+    known = [b for b in rejected if not b[1].startswith("UNKNOWN")]
+    unread = [b for b in rejected if b[1].startswith("UNKNOWN")]
+
+    def _named(group):
+        return "; ".join(
+            f"#{number} ({'closed without merging' if closed else 'open'}) — "
+            f"{reading}" for number, reading, closed in group)
+
+    if known:
+        parts.append(
+            "this branch carries work the critic rejected on another pull "
+            "request that has not merged, and merging it would land that work "
+            f"in the base: {_named(known)}. Holding until each is cleared "
+            "(DRE-10779)")
+    if unread:
+        parts.append(
+            "the gate could not read whether this branch carries work the "
+            "critic rejected on another pull request that has not merged: "
+            f"{_named(unread)}. Holding until each can be read (DRE-10779)")
+    decision = Decision("hold", " ".join(parts))
+    decision.stacked_on = sorted(
+        [number for number, _ in blockers]
+        + [number for number, _, _ in rejected])
+    decision.stack_mark = stack_mark(
+        decision.stacked_on, any(closed for _, _, closed in rejected), head_sha)
     return decision
 
 
@@ -3082,6 +3307,9 @@ def main(argv=None) -> int:
     # in the note it posts on the PR; the reason= line says why each blocks.
     if decision.stacked_on:
         print(f"stacked_on={', '.join(f'#{n}' for n in decision.stacked_on)}")
+        # DRE-10779: the note's marker, which the workflow posts it under.
+        if decision.stack_mark:
+            print(f"stack_mark={decision.stack_mark}")
     # DRE-4341: whenever an owners record was passed — the workflow releases
     # a card the gate parked when this reads `met` — and, on a code-owner
     # hold, whose review is missing, for the note the workflow posts.
