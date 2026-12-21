@@ -1696,8 +1696,8 @@ def _rejected_carried(stack, branch_commits, pr_number, qa_login, head_sha,
 def stack_mark(numbers, any_closed: bool, head_sha) -> str:
     """The stack note's marker (DRE-10779). With every blocker open it is
     today's, so a hold already noted does not post again; with one closed
-    it names the head, so it is posted once per head and the review lane
-    (DRE-10802's `reconcile.rejected_carry_hold`) can tell it stands."""
+    it names the head, so it is posted once per head, and so DRE-10802's
+    review lane will be able to tell it stands — nothing reads it yet."""
     named = ", ".join(f"#{n}" for n in numbers)
     if not any_closed:
         return f"Merge gate: held for {named} until approved"
@@ -1852,14 +1852,27 @@ def evaluate_stack(stack, branch_commits, pr_number,
             "this branch also carries other open pull requests, and merging it "
             f"would land their work in the base unapproved: {named}. Holding "
             "until each of them is approved or has merged on its own (DRE-4103)")
-    if rejected:
-        named = "; ".join(
+    # A reading the gate could not take is said as unknown, never under the
+    # sentence that states the carry (standards/console-honesty.md rule 1).
+    known = [b for b in rejected if not b[1].startswith("UNKNOWN")]
+    unread = [b for b in rejected if b[1].startswith("UNKNOWN")]
+
+    def _named(group):
+        return "; ".join(
             f"#{number} ({'closed without merging' if closed else 'open'}) — "
-            f"{reading}" for number, reading, closed in rejected)
+            f"{reading}" for number, reading, closed in group)
+
+    if known:
         parts.append(
             "this branch carries work the critic rejected on another pull "
             "request that has not merged, and merging it would land that work "
-            f"in the base: {named}. Holding until each is cleared (DRE-10779)")
+            f"in the base: {_named(known)}. Holding until each is cleared "
+            "(DRE-10779)")
+    if unread:
+        parts.append(
+            "the gate could not read whether this branch carries work the "
+            "critic rejected on another pull request that has not merged: "
+            f"{_named(unread)}. Holding until each can be read (DRE-10779)")
     decision = Decision("hold", " ".join(parts))
     decision.stacked_on = sorted(
         [number for number, _ in blockers]

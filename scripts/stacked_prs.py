@@ -44,7 +44,8 @@ reads gave the exact answer. Any read that fails stops the check and is
 written in, and the gate holds on it. One difference from the commit list,
 on the safe side: a head that is already in the base also reads as
 carried, so at worst such a pull request is asked for its own APPROVE.
-That open-head reading stays exactly as it is.
+That open-head reading is unchanged by DRE-10779 except for the one
+narrowing of its listing named in THE RESIDUALS below.
 
 REJECTED WORK ON A PULL REQUEST THAT HAS NOT MERGED (DRE-10779). On
 2026-12-14 DeltaSolv #349 landed #348's rejected commit `2c3c6117` on
@@ -76,7 +77,11 @@ too long to decide:
     (#854, `agent/DRE-6476-lost-push`, gone from the remote).
   * Whose thread is read: a candidate whose listed commits meet this
     branch's (complete record), or whose oldest commit is an ancestor of
-    the head (truncated record, DRE-10751's read). A merged pull request,
+    the head (truncated record, DRE-10751's read). On a complete record a
+    candidate with more commits than its listed 100 (`totalCount`) that
+    meets none of them is asked the same ancestor read, once: its shared
+    commits may all lie past the window, and the window alone would
+    decide it shares nothing. A merged pull request,
     this one, and a closed one filed from this pull request's own head
     branch (the same work filed again) are never candidates.
   * "Carries X" for the hold is a commit this merge would bring into the
@@ -98,6 +103,17 @@ oldest commit is no longer one R reaches (the branch can then carry R
 without sharing history with C's current commits); and a pull request
 whose oldest commit is already in the base while a later commit before R
 is not, which the branch can carry without carrying R.
+
+One more, on the open-head reading: `open_prs` is no longer every open
+pull request. The REST listing it replaced enumerated them all; the
+GraphQL listing stops at a page that holds nothing open and passes the
+cutoff, so an open pull request last updated before this branch's oldest
+commit is absent from the record. It cannot be a parent the branch
+carries: a head that is one of this branch's commits was committed at or
+after the cutoff, and its pull request was updated when that head was
+pushed, later still (clock skew aside). What it can drop is the
+over-strict case above — a head already in the base reading as carried on
+the longer check — where losing the hold is the right answer.
 
 The gatherer is the one seam here that touches the network. It never
 raises and never fails the gate's step: an unreadable read is written INTO
@@ -138,7 +154,8 @@ are the pull requests whose thread was read for the widened reading;
 
 `comments` holds a thread only for a pull request this branch carries or
 shares history with — an unstacked branch, the ordinary case, costs one
-listing read per page and no thread. `null` is a thread the gatherer could
+listing read per page and no thread (plus one ancestor read for each
+candidate longer than its listed window). `null` is a thread the gatherer could
 not read. `{"readable": false, "detail": …}` is a listing it could not
 read. A record with no `rejected` entry is the pre-DRE-10779 shape, and the
 gate reads only open heads from it.
@@ -597,6 +614,13 @@ def _oids(node) -> list:
             for c in node["commits"]["nodes"]]
 
 
+def _longer_than_listed(node) -> bool:
+    """Does the candidate have commits past the listing's 100-commit window?
+    An unreadable `totalCount` says yes: the window may not show them."""
+    total = node["commits"].get("totalCount")
+    return not _is_count(total) or total > len(node["commits"]["nodes"])
+
+
 def _candidate(node) -> dict:
     oids = _oids(node)
     return {"number": node["number"],
@@ -796,11 +820,23 @@ def _gather_rejected(repo, pr_number, compare, head_sha, qa_login) -> dict:
     sharing = []
     if not rejected["failed"]:
         for node in candidates:
-            if commits is not None:
-                shares = any(oid in commits for oid in _oids(node))
-            else:
-                oldest = (_oids(node) or [None])[0]
-                shares = bool(oldest) and is_ancestor(oldest)
+            oids = _oids(node)
+            shares = commits is not None and any(oid in commits for oid in oids)
+            if not shares and (commits is None or _longer_than_listed(node)):
+                # Past the window, or with no commit list to meet: the
+                # oldest commit is on this branch exactly when the branch
+                # shares the candidate's history (one chain).
+                oldest = (oids or [None])[0]
+                if not oldest or not head_ok:
+                    if commits is not None:
+                        rejected["failed"] = (
+                            f"#{node['number']} has more commits than the "
+                            "listing shows, and its oldest commit or this "
+                            "head is unknown")
+                        break
+                    shares = False
+                else:
+                    shares = is_ancestor(oldest)
                 if rejected["failed"]:
                     break
             if shares:
