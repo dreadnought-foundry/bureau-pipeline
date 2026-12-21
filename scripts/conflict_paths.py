@@ -12,8 +12,10 @@ THE DECLARATION. A product repo may carry `.github/bureau/conflict-paths.json`,
 which says which of its paths are design sources (the drawings), which are
 generated (a built page, synced style copies, exported pictures), and the
 command that rebuilds the generated ones. This script is the file's only
-reader, and it always reads the file from the BASE branch's tree, never from
-the branch: a branch cannot declare its own drawings away or swap in its own
+parser — the one other reader, `server_merge_check.py` (DRE-10895), fetches it
+over the API at the base ref and parses it with `parse_declaration`. This
+script always reads the file from the BASE branch's tree, never from the
+branch: a branch cannot declare its own drawings away or swap in its own
 rebuild command. `docs/conflict-paths-declaration.md` is the human contract.
 
 TWO WORDS. The merge base is `git merge-base HEAD <base>`. A path is changed on
