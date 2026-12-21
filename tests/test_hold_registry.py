@@ -216,8 +216,9 @@ class TestSwappingTheWriteKeepsTheRow:
         calls = [s for s in real if s.file.endswith(".py") and s.kind == "call"]
         # 6 before DRE-6186, 5 after it, 6 again with DRE-6428's create seam,
         # 7 with DRE-6429's operator-backlog pass, 8 with DRE-7754's held repo,
-        # 9 with DRE-8145's planning exit.
-        assert len(calls) == 9, [s.where for s in calls]
+        # 9 with DRE-8145's planning exit, 10 with DRE-11538's turn of an
+        # open deferral card to a hand card.
+        assert len(calls) == 10, [s.where for s in calls]
         by_file: dict = {}
         for site in calls:
             by_file.setdefault(site.file, []).append(site)
@@ -234,7 +235,7 @@ class TestSwappingTheWriteKeepsTheRow:
             (tmp_path / path).write_bytes(raw)
         assert hold.problems(doc, root=str(tmp_path)) == []
         swapped = hold.discover(root=str(tmp_path))
-        assert sum(1 for s in swapped if "hold.apply(" in s.source) == 9
+        assert sum(1 for s in swapped if "hold.apply(" in s.source) == 10
         for row in doc["sites"]:
             hits = [s for s in swapped if hold.row_matches(row, s)]
             assert len(hits) == 1
