@@ -98,8 +98,8 @@ set -e
 #      attempt is re-armed by an operator's answer, and the convergence
 #      counts. Fix mode stops on consecutive non-converging review rounds
 #      or at a hard ceiling; conflict mode has its own count of five
-#      rounds, and stops too at two rounds the pre-push guard refused as
-#      non-merges (DRE-10750). Its env file is sourced: every value in it is a word or an
+#      rounds, and stops too at two rounds the pre-push hook refused
+#      (DRE-10750, DRE-10810). Its env file is sourced: every value in it is a word or an
 #      integer, never thread text.
 #  8b. Asks, in conflict mode when the budget says run and only then,
 #      whether the branch carries another open pull request's head
@@ -365,6 +365,14 @@ set -e
 #   fix_budget's STOPPED_BY=refused, at two refusals, takes its own hold,
 #   "Conflict rounds refused", which names the refusals rather than five
 #   spent rounds. Its REFUSED count comes from the same env file.
+#
+# 2026-12-21 · DRE-10810. DeltaSolv PR #315's conflict round pushed a
+#   merged tree that does not compile. The same hook now runs the repo's
+#   declared check (conflict_round_check.py) after the merge guard, and the
+#   conflict-mode instruction carries one more sentence, DECLARED_CHECK_RULE,
+#   on lines of its own so a card that edits the long echo line does not
+#   collide with this one. A check refusal is counted like a non-merge
+#   refusal, so the "Conflict rounds refused" hold names both causes.
 #
 # 2026-12-08 · DRE-9862. The onboarding run's own pull request gets the fix
 #   agent. At 11:13 PM PT on 2026-12-07 the onboarding run for proof-trial
@@ -793,8 +801,10 @@ if [ "$MODE" = "conflict" ]; then
   # request's base is another agent branch, and merging main into it put
   # main's own work into the diff (DRE-8503). Unread, the agent reads it.
   MERGE_FROM=${BASE_REF:-"<its base branch: gh pr view $PR --json baseRefName>"}
+  # The repo's declared check runs inside the agent's own push (DRE-10810).
+  DECLARED_CHECK_RULE="When the repo declares a conflict-round check, your git push runs it first, so push with the Bash tool's timeout: 600000. If the push is refused, the refusal quotes the first failing line: fix the resolution, stage it, and amend the merge commit with git commit --amend --no-edit, never adding a commit on top. If the failure is the runner's rather than the resolution's (a module that is not installed), fix that and push the same commit again. If you cannot make the check pass, push nothing."
   {
-    echo "escalation=MODE: merge-conflict resolution ONLY. The critic has not requested changes — do NOT rework the diff. If .bureau-pipeline/conflict-plan.md exists, the merge is already in progress, started for you by the repo's declaration: do NOT run git merge again, and do NOT run git merge --abort, which throws away the merge it built; follow that file, and never resolve a file it names by taking one whole side (git checkout --ours or --theirs, or checking out the base's copy, except a generated lockfile, which is resolved as below). When it says files remain, resolve them, then run python3 .bureau-pipeline/scripts/conflict_paths.py rebuild --base origin/$MERGE_FROM before committing, with the Bash tool's timeout set to 600000: the default of 120 seconds is shorter than a rebuild may take, and rebuild stops the command itself at its 540-second limit and reports why. Otherwise merge the pull request's own base branch into this branch (git fetch origin && git merge origin/$MERGE_FROM), never the default branch unless it is the base, and resolve conflicts preserving BOTH sides' intent (renumber this branch's alembic migration to the base's head + 1 if that is the conflict). A GENERATED lockfile in conflict (package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, Cargo.lock) must NEVER be hand-merged — hand-merging one eats the whole turn budget: take the base branch's copy (git checkout origin/$MERGE_FROM -- <lockfile>) and regenerate it from this branch's manifest with the package manager (e.g. npm install). Then run local checks and push. Commit message: \"merge: resolve conflicts with $MERGE_FROM (round $ATTEMPT)\". The pipeline's guard checks every push in this round before GitHub sees it and refuses any commit that is not a real merge of origin/$MERGE_FROM — an ordinary commit under any message, or a merge on top of one; if it refuses yours, reset to the head this round started from (the refusal names it), redo the resolution as git merge origin/$MERGE_FROM, and push again. Pushing past the guard with git push --no-verify, or any flag or setting that skips git hooks, is forbidden: the commit would land and break a required check that no later commit can clear. Nothing else."
+    echo "escalation=MODE: merge-conflict resolution ONLY. The critic has not requested changes — do NOT rework the diff. If .bureau-pipeline/conflict-plan.md exists, the merge is already in progress, started for you by the repo's declaration: do NOT run git merge again, and do NOT run git merge --abort, which throws away the merge it built; follow that file, and never resolve a file it names by taking one whole side (git checkout --ours or --theirs, or checking out the base's copy, except a generated lockfile, which is resolved as below). When it says files remain, resolve them, then run python3 .bureau-pipeline/scripts/conflict_paths.py rebuild --base origin/$MERGE_FROM before committing, with the Bash tool's timeout set to 600000: the default of 120 seconds is shorter than a rebuild may take, and rebuild stops the command itself at its 540-second limit and reports why. Otherwise merge the pull request's own base branch into this branch (git fetch origin && git merge origin/$MERGE_FROM), never the default branch unless it is the base, and resolve conflicts preserving BOTH sides' intent (renumber this branch's alembic migration to the base's head + 1 if that is the conflict). A GENERATED lockfile in conflict (package-lock.json, yarn.lock, pnpm-lock.yaml, poetry.lock, Cargo.lock) must NEVER be hand-merged — hand-merging one eats the whole turn budget: take the base branch's copy (git checkout origin/$MERGE_FROM -- <lockfile>) and regenerate it from this branch's manifest with the package manager (e.g. npm install). Then run local checks and push. Commit message: \"merge: resolve conflicts with $MERGE_FROM (round $ATTEMPT)\". The pipeline's guard checks every push in this round before GitHub sees it and refuses any commit that is not a real merge of origin/$MERGE_FROM — an ordinary commit under any message, or a merge on top of one; if it refuses yours, reset to the head this round started from (the refusal names it), redo the resolution as git merge origin/$MERGE_FROM, and push again. Pushing past the guard with git push --no-verify, or any flag or setting that skips git hooks, is forbidden: the commit would land and break a required check that no later commit can clear. ${DECLARED_CHECK_RULE} Nothing else."
   } >> "$GITHUB_OUTPUT"
 # The model id is not pinned here (DRE-2316).
 elif [ "$FRESH_EYES" = "true" ]; then
@@ -854,10 +864,11 @@ fi
 # shell variable: the tests that pin those sentences read the body text
 # itself, so a variable would hide them.
 if [ "$MODE" = "conflict" ] && [ "$STOPPED_BY" = "refused" ]; then
-  # Two rounds the pre-push guard refused as non-merges (DRE-10750): no
-  # round was spent, so the hold names the refusals, never five rounds.
+  # Two rounds the pre-push hook refused (DRE-10750): a non-merge, or a
+  # result that fails the repo's declared check (DRE-10810). No round was
+  # spent, so the hold names the refusals, never five rounds.
   gh pr comment "$PR" --repo ${REPO} \
-    --body "🛑 Conflict rounds refused ($REFUSED rounds) — $REFUSED conflict-resolution rounds on this branch were refused as non-merges: each tried to push an ordinary commit instead of a merge with its base, and the pipeline's guard stopped it before GitHub saw it, so none of them was pushed; holding for a human decision.
+    --body "🛑 Conflict rounds refused ($REFUSED rounds) — $REFUSED conflict-resolution rounds on this branch were refused before anything was pushed, and each round's ⛔ line names the commit and why: either not a real merge with its base, or a result that fails the repo's declared check; holding for a human decision.
 
 To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognised as a decision the run skips instead of starting the loop, and the pipeline posts a note here telling you how to re-post it. A skip means the wording was not recognised, never that your answer was rejected. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.$NO_CARD_TAIL
 

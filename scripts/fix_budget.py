@@ -34,7 +34,9 @@ question and the two budgets have been separate since PR #13).
 
 A REFUSED CONFLICT ROUND (DRE-10750). The pre-push guard refuses a conflict
 round's commit that is not a real merge with the base
-(`conflict_push_guard.py`), and the Report then posts one
+(`conflict_push_guard.py`), or since DRE-10810 a merged result that fails
+the repo's declared check (`conflict_round_check.py`, whose refusal line
+opens the same way), and the Report then posts one
 `⛔ Conflict round N refused:` line instead of a round marker. Such a round
 pushed nothing, so it spends none of the five rounds and the next one reuses
 its number. What bounds a loop of them is their own count: at
@@ -317,9 +319,10 @@ def decide(
         elif refused >= limit:
             stopped_by = "refused"
             spent_because = (
-                f"{refused} conflict rounds were refused as non-merges (the "
-                f"limit is {limit}): each tried to push an ordinary commit "
-                "instead of a merge with the base")
+                f"{refused} conflict rounds were refused before anything was "
+                f"pushed (the limit is {limit}): each round's ⛔ line names "
+                "the commit and why, either not a real merge with the base or "
+                "a result that fails the repo's declared check (DRE-10810)")
         else:
             stopped_by = None
 
