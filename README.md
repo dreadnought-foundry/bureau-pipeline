@@ -1057,12 +1057,22 @@ qa-bot's and on its first line — and a critic verdict is bound to the head,
 the first stale sweep that sees it re-triggers nothing and holds the card
 `In Review` under the same `review-cap-spent` hold and once-per-head key as
 the cap. A re-trigger would read the same commits and hold again. Its question
-quotes the note, says no re-trigger was spent, and recommends rebuilding the
-branch as the note says. An **Operator decision** on the pull request names the
-route: merge the closed pull request's final head into this branch, or rebuild
-it without that pull request's commits. That decision starts the fix agent
-once, and the new head it pushes lifts the hold. The open form, `held for
-<#list> until approved`, keeps the nudge as before.
+quotes the note, says how many re-triggers the sweep spent on the head before
+the note named it (none, on the first pass; a head held first in the open form
+has spent some), and recommends rebuilding the branch as the note says. The two
+routes are not the same work. Merging the closed pull request's final head into
+this branch only adds commits: an **Operator decision** on the pull request
+naming that route starts the fix agent once, and the new head it pushes lifts
+the hold. Rebuilding the branch without that pull request's commits rewrites
+its history, which needs the force-push the fix agent does not have
+(`scripts/unfixable_checks.py` records the same fact for commit order): that
+route is a person's push, and an Operator decision naming it will not produce a
+head. When the note says the hold clears only on a rebuild — the closed pull
+request's final head is the rejected commit — only a person's push clears it.
+A hold whose question is already on the card is finished with the blocker that
+says the same thing. The open form, `held for <#list> until approved`, keeps
+the nudge as before, and when a reopen posts it after a closed-form note, the
+newer open form is the one read.
 
 ## The plan artifact (DRE-2720)
 
