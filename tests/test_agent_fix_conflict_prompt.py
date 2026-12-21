@@ -101,6 +101,21 @@ LOCKFILE_SENTENCE = (
 PLAN_OPENS = f"If {PLAN} exists"
 FIX_MODE_OPENS = "If the pull request is DIRTY"
 
+#: The plan rule's never-take-a-side prohibition and the lockfile sentence
+#: after it must not contradict each other: `conflict_paths.partial_report()`
+#: lists every unmerged path the plan leaves, so an undeclared lockfile can
+#: be one the plan names. The prohibition excepts it, in both copies of the
+#: rule (this prompt and `scripts/resolve_fix_pr.sh`'s conflict mode).
+NEVER = "never resolve a file it names by taking one whole side"
+LOCKFILE_EXCEPTION = "except a generated lockfile, which is resolved as below"
+RESOLVE_FIX_PR = ROOT / "scripts" / "resolve_fix_pr.sh"
+
+
+def never_clause(text: str) -> str:
+    """The prohibition, from its opening words to its closing parenthesis."""
+    tail = text[text.index(NEVER):]
+    return tail[:tail.index(")") + 1]
+
 
 def _steps(doc: dict) -> list[dict]:
     return doc["jobs"]["fix"]["steps"]
@@ -170,6 +185,16 @@ class ThePlanRuleTest(unittest.TestCase):
         for way in ("git checkout --ours", "--theirs", "the base's copy"):
             self.assertIn(way, clause)
 
+    def test_a_lockfile_the_plan_names_is_left_to_the_lockfile_sentence(self):
+        clause = never_clause(plan_rule())
+        self.assertIn(LOCKFILE_EXCEPTION, clause)
+        self.assertLess(step_2b().index(LOCKFILE_EXCEPTION),
+                        step_2b().index(LOCKFILE_SENTENCE))
+
+    def test_the_prohibition_is_word_for_word_the_conflict_modes(self):
+        conflict_mode = RESOLVE_FIX_PR.read_text(encoding="utf-8")
+        self.assertEqual(never_clause(plan_rule()), never_clause(conflict_mode))
+
     def test_step_2b_never_tells_the_agent_to_take_a_side(self):
         step = step_2b()
         # The only mention of either side is inside the prohibition.
@@ -214,6 +239,8 @@ class TheRebuildFitsTheCommandTest(unittest.TestCase):
         self.assertLess(conflict_paths.REBUILD_LIMIT_SECONDS, 600)
 
     def test_no_bash_timeout_is_set_below_the_ceiling(self):
+        # A regression guard: today the `Fix` step's env sets neither
+        # variable, so this asserts nothing until someone adds one.
         for name in ("BASH_MAX_TIMEOUT_MS", "BASH_DEFAULT_TIMEOUT_MS"):
             if name in self.env:
                 self.assertGreaterEqual(int(str(self.env[name])), self.CEILING_MS, name)
@@ -232,6 +259,10 @@ class TheFixModeRuleTest(unittest.TestCase):
         self.assertTrue(rule.startswith(FIX_MODE_OPENS), rule[:80])
         self.assertIn(CAT_FILE, rule)
         self.assertIn("succeeds", rule)
+        # The conjunct that keeps this rule from contradicting the plan rule:
+        # on a plan, the agent follows the plan, never this rule.
+        self.assertIn(f"there is no {PLAN}", rule)
+        self.assertIn("after git fetch origin", rule)
 
     def test_it_does_not_merge_and_pushes_the_fixes_alone(self):
         rule = fix_mode_rule()
@@ -269,7 +300,11 @@ class AnUndeclaredRepoIsToldTodaysWordsTest(unittest.TestCase):
 
     def test_the_lockfile_sentence_is_unchanged(self):
         self.assertIn(LOCKFILE_SENTENCE, step_2b())
-        self.assertEqual(step_2b().count("lockfile"), TODAY_2B.count("lockfile"))
+        # The one new mention is the plan rule's exception, which defers to
+        # this sentence.
+        self.assertEqual(plan_rule().count("lockfile"), 1)
+        self.assertEqual(step_2b().count("lockfile"),
+                         TODAY_2B.count("lockfile") + 1)
 
 
 # --------------------------------------------------------------------------
