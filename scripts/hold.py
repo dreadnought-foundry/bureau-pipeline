@@ -159,8 +159,16 @@ CLOSED_LANES = ("Done", "Canceled")
 #: it; the repair lifts its own card as it applies its outcome.
 TRIAGE_REPAIR = "triage-repair"
 
+#: The release train's own lift (DRE-11538): `release_deferral.file_deferral`
+#: lifts the `manual` hold of an open deferral card whose newest line the
+#: train deploys by itself, as it turns the card automatic. Not a lift kind:
+#: no sweep reads a fact and lifts on it; the train lifts its own card as it
+#: rewrites it, as the Triage repair does.
+DEFERRAL_ROUTED = "deferral-routed"
+
 #: What a lift line may say lifted the hold, besides a lift kind.
-LIFT_BECAUSE = LIFT_KINDS + (CARD_CLOSED, "operator", TRIAGE_REPAIR)
+LIFT_BECAUSE = LIFT_KINDS + (CARD_CLOSED, "operator", TRIAGE_REPAIR,
+                             DEFERRAL_ROUTED)
 
 STAMP_PREFIX = "🔒 hold:"
 LIFT_PREFIX = "🔓 hold lifted:"
@@ -264,7 +272,7 @@ def lift_line(reason: str, because: str, by: str) -> str:
     """The line `lift` posts after the label comes off."""
     if because not in LIFT_BECAUSE:
         raise ValueError(f"because={because!r} is not a lift kind, card-closed, "
-                         "operator or triage-repair")
+                         "operator, triage-repair or deferral-routed")
     if not reason or re.search(r"\s", reason):
         raise ValueError(f"reason {reason!r} is not one word")
     line = f"{LIFT_PREFIX} reason={reason} because={because} by={_writer(by)}"
@@ -455,7 +463,7 @@ def lift(card: str, because: str, by: str, *, reason: str | None = None) -> None
 
     if because not in LIFT_BECAUSE:
         raise ValueError(f"because={because!r} is not a lift kind, card-closed, "
-                         "operator or triage-repair")
+                         "operator, triage-repair or deferral-routed")
     if reason is None:
         _, bodies = _read_card(card)
         stamp = read_stamp(bodies)
@@ -857,7 +865,7 @@ def main(argv=None) -> int:
     if args.command == "lift":
         if args.because not in LIFT_BECAUSE:
             print(f"hold lift {args.card}: because={args.because!r} is not a lift "
-                  "kind, card-closed, operator or triage-repair — nothing written",
+                  "kind, card-closed, operator, triage-repair or deferral-routed — nothing written",
                   file=sys.stderr)
             return 2
         try:

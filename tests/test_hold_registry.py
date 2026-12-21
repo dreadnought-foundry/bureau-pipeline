@@ -125,10 +125,12 @@ class TestTheRealTree:
         # eighteen with the deferred-release card filed held (DRE-5235);
         # nineteen with the held repo's waiting children (DRE-7754);
         # twenty with the planning exit's no-repo refusal (DRE-8145);
-        # twenty-one with the medic's hold on an inherited red main (DRE-8849).
+        # twenty-one with the medic's hold on an inherited red main (DRE-8849);
+        # twenty-two with an open deferral card turned to a hand card
+        # (DRE-11538).
         doc = _real_doc()
         sites = hold.discover()
-        assert len(sites) == 21, [s.where for s in sites]
+        assert len(sites) == 22, [s.where for s in sites]
         for site in sites:
             hits = [r for r in doc["sites"] if hold.row_matches(r, site)]
             assert len(hits) == 1, f"{site.where} ({site.scope}) matches {len(hits)} rows"
@@ -214,8 +216,9 @@ class TestSwappingTheWriteKeepsTheRow:
         calls = [s for s in real if s.file.endswith(".py") and s.kind == "call"]
         # 6 before DRE-6186, 5 after it, 6 again with DRE-6428's create seam,
         # 7 with DRE-6429's operator-backlog pass, 8 with DRE-7754's held repo,
-        # 9 with DRE-8145's planning exit.
-        assert len(calls) == 9, [s.where for s in calls]
+        # 9 with DRE-8145's planning exit, 10 with DRE-11538's turn of an
+        # open deferral card to a hand card.
+        assert len(calls) == 10, [s.where for s in calls]
         by_file: dict = {}
         for site in calls:
             by_file.setdefault(site.file, []).append(site)
@@ -232,7 +235,7 @@ class TestSwappingTheWriteKeepsTheRow:
             (tmp_path / path).write_bytes(raw)
         assert hold.problems(doc, root=str(tmp_path)) == []
         swapped = hold.discover(root=str(tmp_path))
-        assert sum(1 for s in swapped if "hold.apply(" in s.source) == 9
+        assert sum(1 for s in swapped if "hold.apply(" in s.source) == 10
         for row in doc["sites"]:
             hits = [s for s in swapped if hold.row_matches(row, s)]
             assert len(hits) == 1

@@ -2068,7 +2068,11 @@ def test_an_infra_deferral_dispatches_once_prints_started_and_comments_once(desk
     assert "started by itself" in body
     assert "No one needs to run anything" in body
     assert "hand deploy" in body
-    assert "Only a delete would stop it" in body
+    assert release_deferral.INFRA_STOPS in body
+    assert ("No one should run a hand deploy for this release, because it would "
+            "change the same stacks the automatic deploy is changing.") in body
+    assert "Only a delete" not in body
+    assert "deploy.sh" not in body
     assert body.endswith(pipeline_act.trailer("infra-deploy-start"))
 
 
@@ -2487,7 +2491,8 @@ def test_rule_6_says_an_infra_surface_deploys_itself(path):
     assert "a cancelled deploy is started again" in text
     assert "at most twice" in text
     assert "the CEO's yes started included" in text
-    assert "only a delete waits for the CEO" in text
+    assert "a delete or a replacement that is not routine waits for the CEO" in text
+    assert "only a delete waits for the CEO" not in text
 
 
 def test_the_document_is_rendered_from_the_code():

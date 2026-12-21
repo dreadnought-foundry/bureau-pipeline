@@ -66,15 +66,37 @@ must not send a person to deploy by hand: a hand deploy would change the
 same stacks the automatic deploy is changing. When the train passes
 `infra=True` and the line opens `deferred: infrastructure-changed:`, the
 card is filed with `INFRA_CARD_LABELS`, no hold among them, and described
-by `infra_body`, which says the deploy runs by itself and only a delete
-waits for the CEO. A card already open from before is left as it is; the
-train's own comment on it withdraws the old instruction. Every other
-deferral is filed exactly as before.
+by `infra_body`, which says the deploy runs by itself and what stops it
+(`INFRA_STOPS`). Every other deferral is filed exactly as before.
+
+AN OPEN CARD FOLLOWS ITS NEWEST LINE (DRE-11538). On such a surface, when
+its reason changes, an open card follows its newest line: a routed line
+makes it an automatic card and a hand line makes it a hand card, with its
+label, its description and a comment saying which. The card's kind is read
+off its description, as the train's `_note_started` reads it — `HAND_TOOL`
+in it is a hand card — and the line's kind is `is_infra`. When the two
+differ, the hold is written first (`hold.lift` with `hold.DEFERRAL_ROUTED`,
+or `hold.apply` with `manual`), then the description of a card newly filed
+for the line, then the one comment, which carries the new facts and a
+paragraph opening `This card now deploys itself:` or `This card now needs a
+person:`. The description is written before the comment because the kind is
+read off it: a lap whose comment failed leaves a card that already reads as
+its new kind, and the next lap that reads the reason changed posts only the
+comment. A lap whose description write fails leaves the hold already
+written: a card turning to a person wears `needs-human` while its
+description still tells no one to run anything, and a card turning
+automatic has lost its hold while its description still carries the hand
+instruction. Nothing records the newer line on the card, so the next lap
+reads the same change, takes the same branch and writes the hold again —
+a second stamp or lift line with no change of state between them — before
+the description. The first lap whose description write lands leaves the
+card wholly turned.
 
 NO IMPORT OF `release_train`. The train imports this module; importing it
 back would be a cycle. The three strings shared with the train are written
 here and bound to the train's own constants by
-`tests/test_release_deferral.py`, and the train hands `report` its own
+`tests/test_release_deferral.py` (and `INFRA_STARTED`, the train's opener,
+the same way), and the train hands `report` its own
 `_warning` and `_step_summary` helpers.
 """
 
@@ -88,6 +110,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hold  # noqa: E402 — import-safe: no I/O at import
 import linear_ops  # noqa: E402
 
 #: The tag every line this module prints opens with — the one a proof run
@@ -116,6 +139,25 @@ INFRA_CARD_LABELS = (linear_ops.NO_CODE_LABEL, "agent:ops")
 INFRA_OPENER = "deferred: infrastructure-changed:"
 #: The instruction `body()` gives a person, and `infra_body()` never does.
 HAND_TOOL = "run the tool it names"
+#: What stops a surface's automatic deploy, in the one set of words the card's
+#: description (`infra_body`) and the train's `🚀 infra-deploy-started:`
+#: comment both say it in (DRE-11538). It names no surface and no tool: a
+#: surface's own hand cases reach a person through the failed comment.
+INFRA_STOPS = (
+    "A delete, or a replacement that is not routine, stops it, and then the "
+    "CEO is asked on a card of its own. When the deploy fails, or the "
+    "surface's own deploy script refuses the release before applying "
+    "anything, a comment on this card opening `❌ infra-deploy-failed:` says "
+    "what failed and who acts next, which may be a person deploying it by "
+    "hand.")
+#: The train's opener of its comment saying the deploy started
+#: (`release_train.INFRA_STARTED_OPENER`, no import — see the docstring).
+INFRA_STARTED = "🚀 infra-deploy-started:"
+#: The writer a turn's hold stamp and lift line name.
+HOLD_BY = "scripts/release_deferral.py"
+#: The reason a turn to a hand card holds it for: the same as a card filed
+#: held, which carries no stamp and reads `manual`.
+HOLD_REASON = "manual"
 #: How much of the reason the title carries.
 TITLE_REASON = 80
 
@@ -244,10 +286,9 @@ def infra_body(line: str, sha: str, url: str) -> str:
         "This release's infrastructure deploys itself from GitHub Actions at "
         "this commit. The release train starts the deploy, and no one needs to "
         "run anything.\n\n"
-        "No one should run `deploy.sh` or any other hand deploy for it, because "
-        "that would change the same stacks the automatic deploy is changing.\n\n"
-        "Only a delete stops it, and then the CEO is asked on a card of its "
-        "own.\n\n"
+        "No one should run a hand deploy for it, because that would change "
+        "the same stacks the automatic deploy is changing.\n\n"
+        f"{INFRA_STOPS}\n\n"
         f"{_CLOSES}"
     )
 
@@ -314,7 +355,10 @@ def file_deferral(*, repo: str, surface: str, line: str, sha: str, url: str,
 
     `infra`: the surface declares `infra` (DRE-10151). With it, a line that
     opens `INFRA_OPENER` files its card with `INFRA_CARD_LABELS` and
-    `infra_body`; every other line is filed as before."""
+    `infra_body`; every other line is filed as before. And an open card
+    whose reason changed follows its newest line (DRE-11538): one whose kind
+    differs from the line's is turned, its hold and description first and
+    the one comment last."""
     reason = reason_of(line)
     found = _open_cards(repo, surface, out)
     if found is not None:
@@ -331,12 +375,35 @@ def file_deferral(*, repo: str, surface: str, line: str, sha: str, url: str,
         return
     out(f"{TAG}: surface-card check — none open on repo:{repo}")
     if found is not None:
+        ident = found["identifier"]
+        hand_card = HAND_TOOL in (found.get("description") or "")
+        routed = is_infra(line)
+        turned, said = "", ""
+        if infra and hand_card and routed:
+            hold.lift(ident, hold.DEFERRAL_ROUTED, HOLD_BY, reason=HOLD_REASON)
+            linear_ops.set_description(ident, infra_body(line, sha, url))
+            turned = (
+                "\n\nThis card now deploys itself: the newest line is an "
+                "infrastructure change, and the release train starts the "
+                "deploy at this commit by itself, so no one should run a hand "
+                "deploy for it. The description now says so, and the card no "
+                "longer waits for a person.")
+            said = " — turned automatic"
+        elif infra and not hand_card and not routed:
+            hold.apply(ident, HOLD_REASON, None, HOLD_BY)
+            linear_ops.set_description(ident, body(line, sha, url))
+            turned = (
+                "\n\nThis card now needs a person: the newest line is "
+                "deployed by hand, as the description now says. If a "
+                f"`{INFRA_STARTED}` comment on this card links a deploy run "
+                "that has not ended, wait for that run to end before "
+                "deploying by hand.")
+            said = " — turned to a person"
         failed = linear_ops.cmd_comment(
-            found["identifier"], f"The reason changed.\n\n{_facts(line, sha, url)}")
+            ident, f"The reason changed.\n\n{_facts(line, sha, url)}{turned}")
         if failed:
-            raise linear_ops.LinearError(
-                f"{found['identifier']} took no comment: {failed}")
-        out(f"{TAG}: card {found['identifier']} commented — the reason changed")
+            raise linear_ops.LinearError(f"{ident} took no comment: {failed}")
+        out(f"{TAG}: card {ident} commented — the reason changed{said}")
         return
     named = title(repo, surface, reason)
     deploys_itself = infra and is_infra(line)
