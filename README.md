@@ -1231,6 +1231,46 @@ and installing bare names is what made a Dependabot bump exercise nothing
 here runs its own `pip install`, if a pin acquires a second home, or if a job
 runs `pytest` without going through the action.
 
+### `pytest-temp-in-memory` — pytest's temp folder in memory where the runner has one (DRE-10849)
+
+`.github/actions/pytest-temp-in-memory` points pytest's temporary folder at
+`/dev/shm/pytest-temp` for the rest of the job, when the runner has a usable
+in-memory disk, and changes nothing when it does not. DeltaSolv measured temp
+files on a network disk making its backend suite about three times slower
+(1,459 s against 493 s, DRE-10844), and the fleet's RunsOn runners write to a
+network disk too. One line before the test step adopts it:
+
+```yaml
+# another repo — pinned to the channel, like its stubs
+- name: Keep pytest's temp folder in memory
+  uses: dreadnought-foundry/bureau-pipeline/.github/actions/pytest-temp-in-memory@stable
+
+# bureau-pipeline itself
+- name: Keep pytest's temp folder in memory
+  uses: ./.github/actions/pytest-temp-in-memory
+```
+
+It decides on the runner, as the job runs: `/dev/shm` must be a `tmpfs`
+mounted without `noexec`, writable, with at least `min-free-mb` free (default
+`1024`), and `PYTEST_DEBUG_TEMPROOT` must not be set already. Then it exports
+`PYTEST_DEBUG_TEMPROOT=/dev/shm/pytest-temp` and sets the output `in-memory`
+to `true`; otherwise it exports nothing and sets `false`. Either way the step
+prints one line — `pytest-temp: in-memory root=… free_mb=…` or
+`pytest-temp: on-disk reason=…` — and **never fails the job**: an error is
+reported as `reason=error`.
+
+**It does nothing for a suite that is not pytest.** Only pytest reads
+`PYTEST_DEBUG_TEMPROOT`, which is why it is used instead of `--basetemp`: a
+fixed `--basetemp` is emptied by every pytest that starts with it, so a suite
+that starts a child pytest would have the child delete the parent's folder
+mid-run. Under the variable pytest still makes a numbered folder per session
+and keeps only its last three, and a command that passes its own `--basetemp`
+still wins. Name the calling step as above: the jobs API reports the action
+under the caller's name, and the epic's proof quotes its line from that step
+(`config/proof-reach.json`). The rules and their reasons are in the script,
+`pytest_temp.py`; `tests/test_pytest_temp_action.py` drives it against a fake
+mount table.
+
 ### `tdd-commit-check` — the test-first commit order, fleet-wide (DRE-2694)
 
 `.github/actions/tdd-commit-check` runs `scripts/check_tdd_commits.py` from a
