@@ -171,6 +171,19 @@ def test_a_path_renamed_away_on_one_side_and_changed_on_the_other_is_declined():
     assert answer.path_kind == "design"
 
 
+def test_the_filename_entry_decides_over_a_renames_previous_filename():
+    # Head archives the drawing and adds a new one at the same path; the base
+    # changes it to exactly the content head archived. The `added` entry's
+    # `filename` decides, so the path is changed on both sides.
+    head = [entry("design/archive.pen", sha="c" * 40, status="renamed",
+                  previous="design/app.pen"),
+            entry("design/app.pen", sha="b" * 40, status="added")]
+    base = [entry("design/app.pen", sha="c" * 40)]
+    answer = decide(stub(head, base))
+    assert answer.kind == "declined"
+    assert answer.path == "design/app.pen"
+
+
 def test_the_match_is_conflict_paths_own(monkeypatch):
     s = stub([entry("design/app.pen", sha="b" * 40)],
              [entry("design/app.pen", sha="c" * 40)])
@@ -245,9 +258,12 @@ def test_a_compare_without_a_files_list_is_unknown():
     assert decide(s).kind == "unknown"
 
 
-def test_a_contents_answer_without_base64_content_is_unknown():
+def test_a_contents_answer_without_base64_content_names_the_base64_content():
+    # GitHub answers a file over 1 MB with `encoding: none` and empty content.
     s = Stub({DECL_ENDPOINT: {"type": "file", "encoding": "none", "content": ""}})
-    assert decide(s).kind == "unknown"
+    answer = decide(s)
+    assert answer.kind == "unknown"
+    assert "base64" in answer.reason
 
 
 # --------------------------------------------------------------------------
@@ -338,6 +354,12 @@ def test_the_log_line_names_a_generated_file_and_counts_the_rest():
         "declared generated file, changed on both sides since the merge base; "
         "GitHub's server-side merge was not made, and the pull request is left "
         "to the conflict round (DRE-10648)")
+
+
+@pytest.mark.parametrize("kind", ["clear", "unknown"])
+def test_log_line_refuses_an_answer_that_is_not_declined(kind):
+    with pytest.raises(ValueError):
+        smc.log_line(7, smc.Answer(kind))
 
 
 def test_the_reason_is_one_line_for_every_answer():
