@@ -2919,7 +2919,7 @@
       "anchor": "--body-file \"$FAILED_BODY\"",
       "step": "Report",
       "kind": "not-an-act",
-      "means": "The declared-file guard died before it judged the run's merge, exiting non-zero with no refusal line, so the rescue pushed and saved nothing; the one comment opens the mode's own attempt marker, quotes the error's last line and says the guard could not judge the work, never that the merge kept one whole side (DRE-10641).",
+      "means": "The declared-file guard died before it judged the run's merge, exiting non-zero with no refusal line, so the rescue pushed nothing but kept the round's work as the `rescue-<card>.patch` run artifact, with no credential in hand; the one comment opens the mode's own attempt marker, quotes the error's last line, says the guard could not judge the work, never that the merge kept one whole side, and names that artifact when the patch was written — only the push was withheld (DRE-10641).",
       "why": "A report of a guard that failed, where the pull request reads it. It creates no obligation and hands the work to nobody: nothing was saved to deliver, and the next round runs as the sweep already dispatches it. Its one reader is fix_budget.count_markers, which reads the mode's own attempt marker in its body off worker-authored comments, as it reads every round marker — never a trailer."
     },
     {
@@ -2927,7 +2927,7 @@
       "anchor": "stopped because the declared-file guard failed before it could check",
       "step": "Report",
       "kind": "not-an-act",
-      "means": "The card-side sentence of a fix run whose declared-file guard died before it judged the merge: nothing was pushed, and the error is in the run log (DRE-10641).",
+      "means": "The card-side sentence of a fix run whose declared-file guard died before it judged the merge: nothing was pushed, the work is kept as a run artifact when the rescue wrote its patch, and the error is in the run log (DRE-10641).",
       "why": "A report of where the round went, beside the pull request comment that says the same. The card is not moved and gets no label; it creates no obligation, hands the work to nobody, and nothing reads it back."
     },
     {
