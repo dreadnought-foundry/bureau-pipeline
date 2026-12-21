@@ -316,6 +316,37 @@ def test_a_blocker_epic_not_built_out_holds_the_epic(path, capsys):
     assert len(world.holds("DRE-801")) == 1
 
 
+@pytest.mark.parametrize("path", PATHS)
+def test_a_released_blocker_beside_one_that_holds_is_not_named(path, capsys):
+    """Review finding 1: the receipt and the start line name only the blockers
+    the gate HELD — a built-out blocker epic beside them was released by the
+    same gate and holds nothing, so naming it sends a reader to finished work."""
+    world = _world(path, {"DRE-901": [("DRE-880", IN_PROGRESS), ("DRE-777", "Queued")]},
+                   blocker_epics={"DRE-880": _blocker_epic_record("DRE-880", built_out=True)})
+    out = _run(world, path, capsys)
+    assert world.advanced() == []
+    tag = "epic-start:" if path == QUEUED_PATH else auto_start.TAG
+    (line,) = [l for l in out.splitlines() if l.startswith(f"{tag} DRE-901 waits")]
+    assert "DRE-777 (Queued)" in line, line
+    assert "DRE-880" not in line, line
+    (receipt,) = world.holds("DRE-901")
+    assert "DRE-777 (Queued)" in receipt
+    assert "DRE-880" not in receipt
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_a_released_blocker_going_done_posts_no_second_receipt(path, capsys):
+    """Review finding 1, its second consequence: the released blocker closing
+    changes nothing about what holds the epic, so nothing new is said."""
+    world = _world(path, {"DRE-901": [("DRE-880", IN_PROGRESS), ("DRE-777", "Queued")]},
+                   blocker_epics={"DRE-880": _blocker_epic_record("DRE-880", built_out=True)})
+    _run(world, path, capsys)
+    world.relations["DRE-901"] = [("DRE-880", "Done"), ("DRE-777", "Queued")]
+    _run(world, path, capsys)
+    assert len(world.holds("DRE-901")) == 1
+    assert world.advanced() == []
+
+
 # --------------------------------------------------------------------------- #
 # AC5 — a relations read that fails starts nothing and is a read failure       #
 # --------------------------------------------------------------------------- #
