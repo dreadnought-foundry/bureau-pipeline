@@ -383,6 +383,9 @@ def _world(cards, slug, closed=None):
         for name, fake in epic_cap_reads.items():
             enter(mock.patch.object(epic_cap, name, fake))
         enter(mock.patch.object(epic_cap, "START_OWNER_SLUG", ON_RAIL))
+        # The two starts ask the epic's own blockers first (DRE-11776); no
+        # epic here carries one, and the gate is the start suites' to prove.
+        enter(mock.patch.object(reconcile, "epic_start_blockers", return_value=None))
         enter(mock.patch.object(lops, "create_card"))
         # Every phase entered "spends" a request, so a phase that ran prints
         # its `sweep-spend:` line and the absence of one means something.
