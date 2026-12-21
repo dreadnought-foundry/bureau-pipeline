@@ -540,6 +540,12 @@
       "printed_by": "scripts/evaluate_and_merge.sh",
       "constant": null,
       "when": "since DRE-10712, exactly one line on every merge-gate evaluation in a repo whose `.github/bureau/merge-recheck.json` carries `\"require_current_main\": true`, in the `Evaluate and merge` step's log: `current-main: merged PR #<N> at main <tip>`, `current-main: refreshed PR #<N> onto <tip>`, `current-main: held PR #<N> — <checks> failed against main at <tip>`, `current-main: released PR #<N> — main is red`, `current-main: waiting — slot held by #<M>` or `current-main: waiting — <reason>`; none in a repo without the switch"
+    },
+    {
+      "tag": "stack-read:",
+      "printed_by": "scripts/stacked_prs.py",
+      "constant": "TAG",
+      "when": "every stacked_prs.py gather since DRE-10779, in the merge gate's log"
     }
   ],
   "causes": [
