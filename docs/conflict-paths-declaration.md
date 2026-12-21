@@ -23,9 +23,15 @@ output `answer`, leaves the report at `.bureau-pipeline/conflict-plan.md` on
 `committed` and `partial`, and keeps a `stop` report at
 `$RUNNER_TEMP/conflict-stop-report.md`, named by the output `report`. On
 `stop` the round ends there (DRE-10639): no agent starts, nothing is pushed,
-and the step `Report the conflict stop` posts the report once (below). The
-wiring cards DRE-10638, DRE-10640 and DRE-10641 act on the other answers and
-on a later dispatch, and DRE-10609 writes DeltaSolv's declaration.
+and the step `Report the conflict stop` posts the report once (below). On
+`committed` and `partial` the agent is told, in both the conflict-mode
+instruction (DRE-10638) and the `Fix` prompt's step 2b (DRE-10640), to follow
+the plan, not to run `git merge` again, and to run `conflict_paths.py rebuild`
+before committing when files remain; a fix round on a conflicted pull request
+in a declared repo pushes its fixes without merging, and leaves the merge to
+the next, conflict, round. DRE-10641 handles the `committed` merge commit
+that sits beyond the round's starting head, and DRE-10609 writes DeltaSolv's
+declaration.
 
 ## The file is read from the base branch
 

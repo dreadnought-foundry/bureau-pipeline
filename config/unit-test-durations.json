@@ -1,6 +1,8 @@
 {
   "method": "CI run 49778070527 (the nightly on main, head b5ee19e), jobs 153353802513, 153353802625, 153353802879, 153353802905, 153353802920, 153353802928, 153353802992, 153353803093, 153353803230 and 153353803252: the suite in 10 parts, every part green, re-measured by tests.yml's durations refresh (DRE-7577); seconds per file from the runner's timestamps on each pytest -v result line",
-  "provenance": {},
+  "provenance": {
+    "tests/test_agent_fix_conflict_prompt.py": "a local pytest run on the fixing runner, 2026-12-21: 19 passed, 2 subtests passed in 1.58s (DRE-10640)"
+  },
   "seconds": {
     "tests/test_absent_workflow_is_not_unreadable.py": 0.08,
     "tests/test_act_cadence.py": 3.39,
@@ -13,6 +15,7 @@
     "tests/test_adr_red_main_auto_repair.py": 0.02,
     "tests/test_agent_docs_lane_vocabulary.py": 0.1,
     "tests/test_agent_fix_conflict_paths.py": 2.92,
+    "tests/test_agent_fix_conflict_prompt.py": 1.58,
     "tests/test_agent_fix_conflict_stop.py": 18.37,
     "tests/test_agent_fix_decision_trigger.py": 1.76,
     "tests/test_agent_fix_identity_gate.py": 1.67,
