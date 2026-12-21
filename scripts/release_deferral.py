@@ -82,7 +82,15 @@ paragraph opening `This card now deploys itself:` or `This card now needs a
 person:`. The description is written before the comment because the kind is
 read off it: a lap whose comment failed leaves a card that already reads as
 its new kind, and the next lap that reads the reason changed posts only the
-comment.
+comment. A lap whose description write fails leaves the hold already
+written: a card turning to a person wears `needs-human` while its
+description still tells no one to run anything, and a card turning
+automatic has lost its hold while its description still carries the hand
+instruction. Nothing records the newer line on the card, so the next lap
+reads the same change, takes the same branch and writes the hold again —
+a second stamp or lift line with no change of state between them — before
+the description. The first lap whose description write lands leaves the
+card wholly turned.
 
 NO IMPORT OF `release_train`. The train imports this module; importing it
 back would be a cycle. The three strings shared with the train are written

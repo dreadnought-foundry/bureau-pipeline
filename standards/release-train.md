@@ -91,8 +91,8 @@ repository checked out at `RELEASE_SHA`. In return:
    cancelled deploy is started again, because GitHub cancels a pending
    deploy when a newer train lap queues behind it; and a commit is tried at
    most twice, a deploy the CEO's yes started included, after which the next
-   merge is tried by itself. Of everything a deploy can meet, only a delete
-   waits for the CEO. Every outcome is one `release-train: [<surface>] infra
+   merge is tried by itself. Of everything a deploy can meet, a delete or a
+   replacement that is not routine waits for the CEO. Every outcome is one `release-train: [<surface>] infra
    deploy …` line in the surface job's `Run the surface` step, and a
    dispatch that fails is one more warning, never a red run. A surface that
    declares no `infra` is unchanged.
