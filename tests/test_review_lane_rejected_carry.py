@@ -49,8 +49,33 @@ from test_review_lane_nudge_cap import (  # noqa: E402
     _stamps,
 )
 
-REASON = ("this branch carries commits of #348, which was closed without "
-          "merging after the critic sent it back")
+READING = "the critic sent it back at its final head"
+
+
+def _reason(closed=(348,), open_blockers=()):
+    """The ` — <reason>` the gate writes after its stack mark, in
+    `merge_gate`'s own words (DRE-4103, DRE-10779): the open pull requests
+    whose unapproved work the branch carries, then the rejected ones, each
+    rejected one named `#<n> (closed without merging)`."""
+    parts = []
+    if open_blockers:
+        named = "; ".join(f"#{n} — not yet approved" for n in open_blockers)
+        parts.append(
+            "this branch also carries other open pull requests, and merging "
+            f"it would land their work in the base unapproved: {named}. "
+            "Holding until each of them is approved or has merged on its own "
+            "(DRE-4103)")
+    if closed:
+        named = "; ".join(f"#{n} (closed without merging) — {READING}"
+                          for n in closed)
+        parts.append(
+            "this branch carries work the critic rejected on another pull "
+            "request that has not merged, and merging it would land that work "
+            f"in the base: {named}. Holding until each is cleared (DRE-10779)")
+    return " ".join(parts)
+
+
+REASON = _reason()
 
 #: The live reader, kept before the fixture below stands in for it.
 _REAL_STATE_READ = getattr(reconcile, "carried_pr_state", None)
@@ -75,11 +100,13 @@ def pr_states(monkeypatch):
     return SimpleNamespace(states=states, asked=asked)
 
 
-def _closed_note(at=HEAD, numbers=(348,)):
+def _closed_note(at=HEAD, numbers=(348,), reason=None):
     """The gate's closed-form stack note, its marker off the gate's own
-    `stack_mark` so the two cannot drift apart (DRE-10779)."""
+    `stack_mark` so the two cannot drift apart (DRE-10779). Its reason names
+    every listed pull request closed without merging unless a test says
+    otherwise."""
     mark = reconcile.merge_gate.stack_mark(numbers, True, at)
-    return f"⏸️ {mark} — {REASON}"
+    return f"⏸️ {mark} — {_reason(closed=numbers) if reason is None else reason}"
 
 
 def _open_note(numbers=(348,)):
@@ -176,12 +203,53 @@ class TestTheReader:
         pr_states.states[348] = "MERGED"
         assert reconcile.rejected_carry_hold(_carry_pr()) is None
 
-    def test_one_of_two_still_closed_is_this_hold(self, pr_states):
+    def test_one_of_two_named_closed_still_closed_is_this_hold(
+            self, pr_states):
         note = _closed_note(numbers=(348, 350))
+        assert "#350 (closed without merging)" in note
         pr_states.states[348] = "OPEN"
         assert reconcile.rejected_carry_hold(_carry_pr(note)) == note
         pr_states.states[350] = "OPEN"
         assert reconcile.rejected_carry_hold(_carry_pr(note)) is None
+
+    def test_a_closed_pull_request_the_note_holds_open_is_not_this_hold(
+            self, pr_states):
+        # #350 is held under DRE-4103 — open and unapproved when the gate
+        # wrote the note — and #348 is the rejected one, closed. #348
+        # reopened and #350 closed unmerged: nothing rejected and closed is
+        # left, so the hold the note names no longer stands, and #350 is
+        # never read.
+        note = _closed_note(numbers=(348, 350),
+                            reason=_reason(closed=(348,), open_blockers=(350,)))
+        pr_states.states[348] = "OPEN"
+        pr_states.states[350] = "CLOSED"
+        assert reconcile.rejected_carry_hold(_carry_pr(note)) is None
+        assert pr_states.asked == [348]
+
+    def test_only_the_pull_requests_named_closed_are_read(self, pr_states):
+        note = _closed_note(numbers=(348, 350),
+                            reason=_reason(closed=(350,), open_blockers=(348,)))
+        assert reconcile.rejected_carry_hold(_carry_pr(note)) == note
+        assert pr_states.asked == [350]
+
+    def test_a_reason_naming_none_closed_reads_the_whole_list(self, pr_states):
+        # An unreadable reason never lifts a real hold: with no pull request
+        # named closed without merging, every number on the list is read.
+        note = _closed_note(numbers=(348, 350), reason="")
+        pr_states.states[348] = "OPEN"
+        assert reconcile.rejected_carry_hold(_carry_pr(note)) == note
+        assert pr_states.asked == [348, 350]
+        note = _closed_note(numbers=(348, 350), reason="held")
+        assert reconcile.rejected_carry_hold(_carry_pr(note)) == note
+
+    def test_a_number_named_closed_off_the_list_is_not_read(self, pr_states):
+        # A mention in the reason the list does not carry is not the gate's
+        # rejected group; the list is read instead.
+        note = _closed_note(numbers=(348,),
+                            reason="#999 (closed without merging) — quoted")
+        pr_states.states[999] = "CLOSED"
+        assert reconcile.rejected_carry_hold(_carry_pr(note)) == note
+        assert pr_states.asked == [348]
 
     def test_an_unreadable_state_is_not_read_as_the_hold(self, pr_states,
                                                           capsys):
@@ -310,6 +378,17 @@ class TestEveryOtherNoteKeepsTheNudge:
         pr = _carry_pr(_open_note())
         pr["comments"].append(_qa(_closed_note()))
         pr_states.states[348] = "OPEN"
+        self._assert_re_triggered(pr)
+
+    def test_a_closed_pull_request_held_only_as_open_work(self, pr_states):
+        # The rejected #348 reopened; #350, held only as open unapproved work
+        # (DRE-4103), closed unmerged. No rejected pull request is closed, so
+        # the review is re-triggered rather than handed to the operator.
+        pr = _carry_pr(_closed_note(
+            numbers=(348, 350),
+            reason=_reason(closed=(348,), open_blockers=(350,))))
+        pr_states.states[348] = "OPEN"
+        pr_states.states[350] = "CLOSED"
         self._assert_re_triggered(pr)
 
 
