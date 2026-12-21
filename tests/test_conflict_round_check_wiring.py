@@ -291,6 +291,7 @@ class _Scratch:
         proc = subprocess.run(["bash", cnp.SCRIPT], cwd=str(self.work), env=env,
                               capture_output=True, text=True, timeout=120)
         assert proc.returncode == 0, proc.stdout + proc.stderr
+        self.report_stdout = proc.stdout
         if not gh_log.exists():
             return []
         writes = [json.loads(line) for line in gh_log.read_text().splitlines()]
@@ -389,6 +390,16 @@ class TheUsualRefusedRoundEndToEnd(_Case):
 
     def test_the_report_posts_one_refusal_line_with_the_failing_line(self):
         self.assert_one_refusal_line(self.ws.run_report(local_work=True))
+
+    def test_the_report_job_log_line_names_both_causes(self):
+        """The job log's route line is read by an operator; a declared-check
+        refusal must not be reported as a non-merge (DRE-10810)."""
+        self.ws.run_report(local_work=True)
+        lines = [line for line in self.ws.report_stdout.splitlines()
+                 if line.startswith("fix route: refused")]
+        self.assertEqual(len(lines), 1, self.ws.report_stdout)
+        _names_both_causes(self, lines[0])
+        self.assertNotIn("is not a merge with its base", lines[0])
 
 
 # --------------------------------------------------------------------------
