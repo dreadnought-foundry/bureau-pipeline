@@ -2152,6 +2152,12 @@ _blocker_card_gaps: dict[str, str] = {}
 # this pass (DRE-7831), blocker → how the return pass's receipt names it.
 _waiting_releases: dict[str, dict[str, str]] = {}
 
+# What the promotion gate (`release_at_build_done=True`) last HELD each epic on
+# this pass (DRE-11776), blocker → its lane: the blockers a start path names,
+# never the ones the same gate released at build-done. Reset with the epic
+# record.
+_promotion_holds: dict[str, dict[str, str]] = {}
+
 # This repo's epics the promotion phase read in Backlog, less the ones it
 # closed — the set `return_waiting_epics` is handed (DRE-6653) — and the epics
 # this pass already returned to Planning, so the hook and the pass never move
@@ -2403,6 +2409,7 @@ def reset_sweep_cards() -> None:
     _blocker_cards.clear()
     _blocker_card_gaps.clear()
     _waiting_releases.clear()
+    _promotion_holds.clear()
     _backlog_epics.clear()
     _returned_epics.clear()
     _cycles.clear()
@@ -9187,6 +9194,7 @@ def epic_blockers_unmet(epic_identifier: str, *, release_at_build_done: bool = T
             released[blocker] = f"is a proof of built-out epic {parent}"
         _waiting_releases[epic_identifier] = released
         return False
+    _promotion_holds.pop(epic_identifier, None)
     # Every blocker is asked, not just the first: each is one read per pass at
     # most, and the log then names every one that holds.
     unbuilt = {blocker: _not_built_out(blocker, states[blocker]) for blocker in held}
@@ -9211,6 +9219,8 @@ def epic_blockers_unmet(epic_identifier: str, *, release_at_build_done: bool = T
             f"relation on {blocker} ({states[blocker]}) — {why}"
         )
     if holds:
+        # What it held, and only that, is what a start path names (DRE-11776).
+        _promotion_holds[epic_identifier] = {blocker: states[blocker] for blocker in holds}
         return True
     for blocker in held:
         if blocker in proofs:
@@ -12027,6 +12037,11 @@ def epic_start_blockers(ident: str) -> dict[str, str] | None:
     an epic whose children the gate would then hold — a plan run spent and
     nothing built (DRE-11776's 16 moves).
 
+    The blockers named are the ones the gate HELD (`_promotion_holds`), never
+    every open relation: a built-out blocker epic, or the proof of a built-out
+    epic, beside one that holds was released by the same gate, and naming it
+    would send the reader to finished work.
+
     The relations come off the pass's epic record (`_fetch_epic_relations`),
     and a record that cannot be read raises `_EpicRelationsUnread`: unknown is
     not met, and the caller records the read failure.
@@ -12034,11 +12049,10 @@ def epic_start_blockers(ident: str) -> dict[str, str] | None:
     relations = _fetch_epic_relations(ident)
     if relations is None:
         raise _EpicRelationsUnread(epic_record_gap(ident))
+    _promotion_holds.pop(ident, None)
     if not epic_blockers_unmet(ident, release_at_build_done=True):
         return None
-    states = prose_blockers.blocker_states(relations)
-    return {blocker: states[blocker]
-            for blocker in sorted(prose_blockers.relation_blockers(relations))}
+    return dict(sorted((_promotion_holds.get(ident) or {}).items()))
 
 
 def _named_blockers(blockers: dict[str, str]) -> str:
