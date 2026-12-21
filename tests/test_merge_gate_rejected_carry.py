@@ -336,6 +336,35 @@ class ALongCandidateTest(unittest.TestCase):
         self.assertNotIn("UNKNOWN", decision.reason)
         self.assertFalse(w.paths(r"pulls/304/commits"))
 
+    def test_a_rejected_commit_past_the_listed_window_holds(self):
+        """The listing shows a candidate's oldest 100 commits only. Here
+        #304's oldest 100 are already in the base, so the three-dot compare
+        holds none of them; the branch carries #304's commits 101-130, R
+        (#120) among them. Sharing is then read off the ancestor read on
+        #304's oldest commit, never decided `False` off the window."""
+        n = node(304, "CLOSED", self.LONG, total=305, updated=at(23, 30))
+        r = self.LONG[119]
+        carried = self.LONG[100:130] + [H349]
+        self.assertNotIn(r, [c["commit"]["oid"] for c in n["commits"]["nodes"]])
+        compare = compare_record(carried)
+        w, record, decision = incident([N349, n], {304: [rejected(r)]},
+                                       compare, ancestors=(self.LONG[0],))
+        self.assertEqual([c["number"] for c in record["rejected"]["candidates"]],
+                         [304])
+        self.assertEqual(decision.action, "hold", decision.reason)
+        self.assertEqual(decision.stacked_on, [304])
+        self.assertIn(r[:8], decision.reason)
+        self.assertNotIn("UNKNOWN", decision.reason)
+        self.assertEqual(len(w.paths(rf"compare/{self.LONG[0]}\.\.\.")), 1)
+
+    def test_a_short_candidate_makes_no_ancestor_read(self):
+        """A candidate whose whole commit list is in the window is decided
+        off the window alone, as before."""
+        n = node(304, "CLOSED", self.LONG[:50], updated=at(23, 30))
+        w, _, decision = incident([N349, n], {304: [rejected(self.LONG[40])]})
+        self.assertEqual(decision.action, "merge", decision.reason)
+        self.assertFalse(w.paths(r"/compare/"))
+
 
 class NothingToHoldTest(unittest.TestCase):
     """Criteria 7 and 8."""
@@ -442,6 +471,46 @@ class UnknownHoldsTest(unittest.TestCase):
 
     def test_an_unreadable_thread(self):
         _, _, decision = incident(fail=("issues/348/",))
+        self.assertUnknown(decision)
+
+    def test_an_unreadable_thread_never_says_the_branch_carries_it(self):
+        """standards/console-honesty.md rule 1: unknown is said as unknown.
+        The gate could not read #348's thread, so the reason must not open
+        by stating the carry as fact."""
+        _, _, decision = incident(fail=("issues/348/",))
+        self.assertNotIn("would land that work in the base", decision.reason)
+        self.assertFalse(decision.reason.startswith("this branch carries"),
+                         decision.reason)
+        self.assertIn("could not read whether this branch carries work the "
+                      "critic rejected", decision.reason)
+        self.assertIn("#348 (closed without merging) — UNKNOWN",
+                      decision.reason)
+
+    def test_a_known_carry_and_an_unknown_one_are_said_apart(self):
+        o, r, fix = sha("3700f001"), sha("3700f002"), sha("3700f003")
+        n370 = node(370, "OPEN", [o, r, fix])
+        n349 = node(349, "OPEN", [o, r, O348, R348, H349])
+        compare = compare_record([o, r, O348, R348, H349])
+        _, _, decision = incident(
+            [n349, n370, N348], {370: [rejected(r)], 348: [rejected(R348)]},
+            compare, fail=("issues/348/",))
+        self.assertEqual(decision.action, "hold", decision.reason)
+        self.assertEqual(decision.stacked_on, [348, 370])
+        known, _, unknown = decision.reason.partition("could not read whether")
+        self.assertIn("would land that work in the base", known)
+        self.assertNotIn("would land", unknown)
+        self.assertIn("#370 (open)", known)
+        self.assertNotIn("#348", known)
+        self.assertIn("#348 (closed without merging) — UNKNOWN", unknown)
+
+    def test_a_failed_ancestor_read_on_a_long_candidate(self):
+        """A candidate longer than its listed window, on a complete record,
+        is decided by an ancestor read on its oldest commit; that read
+        failing holds."""
+        long = ALongCandidateTest.LONG
+        n = node(304, "CLOSED", long, total=305, updated=at(23, 30))
+        _, _, decision = incident([N349, n], {304: [rejected(long[119])]},
+                                  fail=(f"compare/{long[0]}...",))
         self.assertUnknown(decision)
 
 
@@ -732,6 +801,11 @@ class TheOpenFormMarkerIsTodaysTest(unittest.TestCase):
                                   compare)
         self.assertEqual(decision.stack_mark,
                          "Merge gate: held for #2582 until approved")
+
+
+class TheCliPrintsTheClosedFormMarkerTest(unittest.TestCase):
+    """Criterion 13, second half: the incident's closed blocker, and the
+    gate's CLI prints the head-bound marker on its `stack_mark=` line."""
 
     def test_the_cli_prints_it(self):
         with tempfile.TemporaryDirectory() as td:

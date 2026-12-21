@@ -459,10 +459,10 @@ class GathererTest(unittest.TestCase):
         self.assertEqual(len(calls), 1, calls)
         self.assertEqual(gate(record).action, "merge")
 
-    def test_the_listing_walks_every_page(self):
+    def test_the_listing_is_the_graphql_candidate_listing(self):
         """Since DRE-10779 the listing is GraphQL, newest update first, and
-        the gatherer follows its pages (tests/test_merge_gate_rejected_carry.py
-        pages it)."""
+        asks for its paging cursor; tests/test_merge_gate_rejected_carry.py
+        follows the pages (`UnknownHoldsTest`, `TheReadIsCheapTest`)."""
         fake, calls = gh_answers(OPEN_ALL[2:])
         self.gather(fake)
         self.assertEqual(calls[0][:2], ["api", "graphql"])
