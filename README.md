@@ -1054,15 +1054,16 @@ neither budget and goes to the operator at once (DRE-10802). When the gate's
 newest closed-form stack note (DRE-10779) is bound to the head — `Merge gate:
 held @<head> for <#list> until the rejected commits are fixed or dropped`,
 qa-bot's and on its first line — a critic verdict is bound to the head, and
-a pull request the note names still reads closed without merging when the
-sweep asks GitHub, the first stale sweep that sees it re-triggers nothing and holds the card
-`In Review` under the same `review-cap-spent` hold and once-per-head key as
-the cap. A re-trigger would read the same commits and hold again. Its question
-quotes the note, says how many re-triggers the sweep spent on the head before
-it read the note — the review's and the gate's together (none, on the first
-pass; a head held first in the open form, or nudged for its review before a
-verdict was bound, has spent some) — and recommends rebuilding the branch as the note says. The two
-routes are not the same work. Merging the closed pull request's final head into
+a pull request the note names as closed without merging still reads closed
+when the sweep asks GitHub, the first stale sweep that sees it re-triggers
+nothing and holds the card `In Review` under the same `review-cap-spent` hold
+and once-per-head key as the cap. A re-trigger would read the same commits and
+hold again. Its question quotes the note, says how many re-triggers the sweep
+spent on the head before it read the note — the review's and the gate's
+together (none, on the first pass; a head held first in the open form, or
+nudged for its review before a verdict was bound, has spent some) — and
+recommends rebuilding the branch as the note says. The two routes are not the
+same work. Merging the closed pull request's final head into
 this branch only adds commits: an **Operator decision** on the pull request
 naming that route starts the fix agent once, and the new head it pushes lifts
 the hold. Rebuilding the branch without that pull request's commits rewrites
@@ -1075,9 +1076,12 @@ A hold whose question is already on the card is finished with the blocker that
 says the same thing. The open form, `held for <#list> until approved`, keeps
 the nudge as before. The note's order on the thread does not say the hold
 still stands: the gate posts each marker once, so after a reopen the
-closed-form note can stay the newest. The sweep reads each named pull
-request's state instead, and when all are open or merged — or the read
-fails — it nudges as before.
+closed-form note can stay the newest. The sweep reads the state of each pull
+request the note names as closed without merging instead — not the open pull
+requests the same list holds for their unapproved work, whose closing says
+nothing about the rejection, and every number when the note names none of its
+list that way — and when all are open or merged, or the read fails, it nudges
+as before.
 
 ## The plan artifact (DRE-2720)
 

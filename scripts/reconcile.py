@@ -7039,6 +7039,12 @@ _REJECTED_CARRY_NOTE_RE = re.compile(
     + r"(?P<sha>[0-9a-f]{40}) for (?P<named>#\d+(?:, #\d+)*) until the "
     r"rejected commits are fixed or dropped(?: — .*)?")
 
+#: How the note's reason names a rejected pull request closed without merging
+#: (`merge_gate`'s rejected group, DRE-10779). The `<#list>` also carries the
+#: open pull requests held for their unapproved work (DRE-4103), and one of
+#: those closing says nothing about the rejection.
+_REJECTED_CLOSED_RE = re.compile(r"#(\d+) \(closed without merging\)")
+
 
 def carried_pr_state(number: int) -> str:
     """GitHub's state for a pull request a closed-form stack note names —
@@ -7050,10 +7056,10 @@ def carried_pr_state(number: int) -> str:
 
 
 def _named_pr_still_closed(numbers: list[int]) -> bool:
-    """Is any pull request the note names still closed without merging, read
-    live (DRE-10802)? One that reads CLOSED settles it. A read that fails is
-    said in one line and counts as no answer: unread is not closed
-    (standards/console-honesty.md rule 1)."""
+    """Is any pull request the note names as closed without merging still
+    closed, read live (DRE-10802)? One that reads CLOSED settles it. A read
+    that fails is said in one line and counts as no answer: unread is not
+    closed (standards/console-honesty.md rule 1)."""
     for number in numbers:
         try:
             state = carried_pr_state(number)
@@ -7088,12 +7094,17 @@ def rejected_carry_hold(pr: dict) -> str | None:
     in the open form or not at all — but `gate_note.post_once` writes nothing
     under a marker that already stands, so after a reopen the closed form
     can stay the newest stack note on the thread. So a note bound to the
-    head is corroborated, the `stacked_base_hold` way: each pull request it
-    names is read live, and the hold stands only while one of them is
-    `CLOSED`. All open or merged, the gate has downgraded or lifted it, and
-    the nudge resumes. A read that fails is not taken as the hold either:
-    the nudge goes on, and the gate it re-triggers reads the stack itself.
-    Nothing is read for a note that is not bound to the head."""
+    head is corroborated, the `stacked_base_hold` way: each pull request the
+    note names as closed without merging is read live, and the hold stands
+    only while one of them is `CLOSED`. The `<#list>` also names the open
+    pull requests held for their unapproved work (DRE-4103); one of those
+    closing is not the rejection standing, so it is not read. A note whose
+    reason names none of the list as closed without merging has every
+    number read, so an unreadable reason never lifts a real hold. All open
+    or merged, the gate has downgraded or lifted it, and the nudge resumes.
+    A read that fails is not taken as the hold either: the nudge goes on,
+    and the gate it re-triggers reads the stack itself. Nothing is read for
+    a note that is not bound to the head."""
     head = pr.get("headRefOid") or ""
     for comment in reversed(pr.get("comments") or []):
         body = comment.get("body") or ""
@@ -7107,7 +7118,9 @@ def rejected_carry_hold(pr: dict) -> str | None:
         if not (found and head and found.group("sha") == head):
             return None
         named = [int(n) for n in re.findall(r"#(\d+)", found.group("named"))]
-        return line if _named_pr_still_closed(named) else None
+        closed = {int(n) for n in _REJECTED_CLOSED_RE.findall(line)}
+        rejected = [n for n in named if n in closed] or named
+        return line if _named_pr_still_closed(rejected) else None
     return None
 
 
@@ -7286,9 +7299,10 @@ def hand_review_nudge_to_person(
     commits, which is a person's push — and the new head is what lifts the
     hold. Its Finding counts the re-trigger receipts already on the card for
     the head, the review's and the gate's together: none on the first pass,
-    more when the head was nudged before the lane read the gate's note. A hold whose question or blocker is already
-    posted is finished in the variant that half says, whatever note is on
-    the thread now, so the card and the pull request never disagree.
+    more when the head was nudged before the lane read the gate's note. A
+    hold whose question or blocker is already posted is finished in the
+    variant that half says, whatever note is on the thread now, so the card
+    and the pull request never disagree.
     """
     if proof_record_owned_by_proof_run(card, pr, tag, critic):
         return
