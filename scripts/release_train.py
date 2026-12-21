@@ -2923,10 +2923,9 @@ def _note_started(*, key: str, surface: str, sha: str, url: str) -> str:
         f"{opener}\n\n"
         f"The {surface} infrastructure deploy started by itself at {short}, "
         f"from GitHub Actions: {url}\n\n"
-        "No one needs to run anything. No one should run `deploy.sh` or any "
-        "other hand deploy for this release, because it would change the same "
-        "stacks the automatic deploy is changing. Only a delete would stop it, "
-        "and then the CEO is asked on a card of its own.")
+        "No one needs to run anything. No one should run a hand deploy for "
+        "this release, because it would change the same stacks the automatic "
+        f"deploy is changing. {release_deferral.INFRA_STOPS}")
     if release_deferral.HAND_TOOL in (found.get("description") or ""):
         detail += (
             "\n\nThis card's instruction to run the tool it names no longer "
@@ -3371,10 +3370,12 @@ def render_markdown() -> str:
         "the re-arm uses. The deferral card it files then carries "
         "`repo:<repo>`, `no-code` and `agent:ops`, without `needs-human`, "
         "and tells no one to deploy by hand: a hand deploy would change the"
-        " same stacks the automatic deploy is changing. A card already open"
-        " from before keeps its words and its label, and the train's one `🚀"
-        " infra-deploy-started:` comment on it says that its instruction no"
-        " longer applies. An open `RELEASE ROLLED BACK:` or `RELEASE "
+        " same stacks the automatic deploy is changing. An open card follows"
+        " its newest line (DRE-11538): when its reason changes, a routed line"
+        " makes it an automatic card and a hand line makes it a hand card, "
+        "with its label, its description and a comment saying which, and the"
+        " train's one `🚀 infra-deploy-started:` comment on a card filed with"
+        " the old instruction says that it no longer applies. An open `RELEASE ROLLED BACK:` or `RELEASE "
         "BROKEN:` card on the repo, or a Linear read that fails, starts "
         "nothing, and the next lap tries again. The train is the one owner "
         "of every retry at a commit, and it decides through "

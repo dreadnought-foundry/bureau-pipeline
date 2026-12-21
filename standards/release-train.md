@@ -78,9 +78,12 @@ repository checked out at `RELEASE_SHA`. In return:
    The deferral card it files then carries `repo:<repo>`, `no-code` and
    `agent:ops`, without `needs-human`, and tells no one to deploy by hand: a
    hand deploy would change the same stacks the automatic deploy is
-   changing. A card already open from before keeps its words and its label,
-   and the train's one `🚀 infra-deploy-started:` comment on it says that its
-   instruction no longer applies. An open `RELEASE ROLLED BACK:` or `RELEASE
+   changing. An open card follows its newest line (DRE-11538): when its
+   reason changes, a routed line makes it an automatic card and a hand line
+   makes it a hand card, with its label, its description and a comment
+   saying which, and the train's one `🚀 infra-deploy-started:` comment on a
+   card filed with the old instruction says that it no longer applies. An
+   open `RELEASE ROLLED BACK:` or `RELEASE
    BROKEN:` card on the repo, or a Linear read that fails, starts nothing,
    and the next lap tries again. The train is the one owner of every retry
    at a commit, and it decides through `infra_deploy.run_state`: a run that
