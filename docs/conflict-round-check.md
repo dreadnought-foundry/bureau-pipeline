@@ -14,10 +14,19 @@ cover the files both sides changed. `scripts/conflict_round_check.py` is the
 file's only reader (DRE-10809). Its `check` runs the command on the commit
 about to be pushed and refuses the push when the command fails.
 
-**Status.** Nothing calls `check` yet. A sibling card in this epic wires it
-into the fix agent's pre-push hook and the `Push rescue` step of
-`agent-fix.yml`, after DRE-10750's `conflict_push_guard.py check` in both. This
-page is the contract that wiring, and each repo's declaration, are written to.
+**Where it runs (DRE-10810).** In a conflict round, `agent-fix.yml` calls
+`check` from two places, each right after DRE-10750's `conflict_push_guard.py
+check`. The pre-push hook that the step `Refuse a push onto a merged pull
+request` writes runs it on the agent's own `git push`, before
+`stranded_fix.py guard`. `Push rescue` runs it with `--commit
+refs/heads/<branch>` before `push_rescue.py`. When it refuses there, the step
+writes `refused=true`, pushes nothing and writes no patch. A refusal posts the
+Report's `⛔ Conflict round N refused:` line, which spends none of the five
+conflict rounds and counts toward the refusal limit of two. The agent's
+conflict-mode instruction (`DECLARED_CHECK_RULE` in `scripts/resolve_fix_pr.sh`)
+tells it to push with a 600-second timeout and to amend the merge commit after
+a refusal. Fix mode runs none of this. This page is the contract that wiring,
+and each repo's declaration, are written to.
 
 ## The file
 

@@ -1984,7 +1984,7 @@
       "file": ".github/workflows/agent-fix.yml",
       "anchor": "🛑 Conflict rounds refused",
       "kind": "undeclared-act",
-      "means": "Two conflict rounds on the PR were refused by the pre-push guard as non-merges; the conflict loop is held for an operator decision (DRE-10750).",
+      "means": "Two conflict rounds on the PR were refused by the pre-push hook before anything was pushed, each either not a real merge with the base or a result that fails the repo's declared check; the conflict loop is held for an operator decision (DRE-10750, DRE-10810).",
       "why": "Act-shaped, and the registry has no row for it — the same hold as `🛑 Conflict-resolution budget exhausted` above, stopped by its other cause, and posted through the same hold path with the same release sentences and commit line. Giving the conflict hold a row is a REGISTRY change for both arms together, not an emission change this card makes for one. Named here so the debt is countable rather than invisible."
     },
     {
@@ -2791,7 +2791,7 @@
       "anchor": "🛑 Five conflict-resolution rounds couldn't keep this PR mergeable",
       "step": "Notify hold on Linear",
       "kind": "undeclared-act",
-      "means": "The card-side half of the fix loop's budget-exhausted hold — the review loop stopped converging (or hit its attempt ceiling), or five conflict rounds are spent, or two conflict rounds were refused as non-merges (DRE-10750), and the work waits on a person.",
+      "means": "The card-side half of the fix loop's budget-exhausted hold — the review loop stopped converging (or hit its attempt ceiling), or five conflict rounds are spent, or two conflict rounds were refused before anything was pushed, as non-merges or as results that fail the repo's declared check (DRE-10750, DRE-10810), and the work waits on a person.",
       "why": "Act-shaped, and the registry has no row for it. DRE-2825 declared thirteen acts by reading reconcile.py's ten tag constants, the fix loop's three notices and the medic; this receipt was not among them. Giving it a row is a REGISTRY change — a tag, a kind, a state, a next actor, a subscriber, and the reasoning that fixes each — not an emission change, and this card converts what the registry declares. Named here so the debt is countable rather than invisible. Its two PR-side halves are declared above (`🛑 Fix budget exhausted`, `🛑 Conflict-resolution budget exhausted`); this is the same hold, said where the CEO's queue reads it."
     },
     {
@@ -2895,7 +2895,7 @@
       "anchor": "fix route: refused",
       "step": "Report",
       "kind": "not-an-act",
-      "means": "A conflict round's commit was refused by the pre-push guard as not a merge with the base, and the pull request's head did not move; the one `⛔ Conflict round N refused:` line names the commit and the rule (DRE-10750).",
+      "means": "A conflict round's commit was refused by the pre-push hook, either as not a real merge with the base or as a result that fails the repo's declared check, and the pull request's head did not move; the one `⛔ Conflict round N refused:` line names the commit and the rule, with the check's first failing line (DRE-10750, DRE-10810).",
       "why": "A refusal the pipeline's own guard already made at the push, reported where the pull request reads it. It creates no obligation and hands the work to nobody: the merge gate's next pass dispatches the next conflict round on the still-conflicted pull request as it does today. Its one reader is fix_budget.count_refusals, which reads the line's own fixed opening off worker-authored comments, as it reads the round markers — never a trailer."
     },
     {
