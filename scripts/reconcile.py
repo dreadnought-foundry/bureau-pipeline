@@ -7020,6 +7020,20 @@ def held_branch_draft(body: str | None) -> bool:
             and paragraphs[1].lstrip().startswith(HELD_BRANCH_DRAFT_OPENING))
 
 
+def orphan_draft_already_picked_up(card: dict, number: int | None) -> bool:
+    """Does the card already carry this pull request's `orphan-draft-ready
+    #<number>` line? Read off the comments the sweep already holds, the way
+    `review_nudge_draft_standing` reads its own note, with the number read
+    whole so #62's line is not #629's. It caps the pick-up at once per pull
+    request: anything that puts the pull request back into draft afterwards,
+    a bot included, gets the one draft note instead of a fresh ready mark and
+    critic start every sweep."""
+    if number is None:
+        return False
+    line = re.compile(rf"{re.escape(ORPHAN_DRAFT_READY_KEY)} #{int(number)}(?!\d)")
+    return any(line.search(body) for body in card_comment_bodies(card))
+
+
 def _draft_body_and_converters(number: int) -> tuple[str, list[str | None]]:
     """The pull request's body and the login of every actor that converted it
     to draft (None for an actor GitHub no longer names). Raises
@@ -7030,19 +7044,25 @@ def _draft_body_and_converters(number: int) -> tuple[str, list[str | None]]:
                   "-F", f"number={number}")
     try:
         data = json.loads(out or "{}")
+        if data.get("errors"):
+            raise ReconcileReadError(f"PR #{number}'s timeline read answered errors")
         pull = data["data"]["repository"]["pullRequest"]
         items = pull["timelineItems"]
-    except (ValueError, KeyError, TypeError) as e:
+        if (items.get("pageInfo") or {}).get("hasNextPage"):
+            raise ReconcileReadError(
+                f"PR #{number}'s draft conversions run past one page")
+        nodes = items.get("nodes") or []
+        if not isinstance(nodes, list):
+            raise TypeError(f"nodes is {type(nodes).__name__}, not a list")
+        actors = [((node or {}).get("actor") or {}).get("login") for node in nodes]
+        body = pull.get("body") or ""
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        # Every read of the answer sits inside this one guard: a connection
+        # GitHub answered null, or any other shape, refuses this card rather
+        # than ending the sweep for every card.
         raise ReconcileReadError(
             f"PR #{number}'s timeline answered an unreadable shape ({e})") from e
-    if data.get("errors") or not isinstance(pull, dict):
-        raise ReconcileReadError(f"PR #{number}'s timeline read answered errors")
-    if (items.get("pageInfo") or {}).get("hasNextPage"):
-        raise ReconcileReadError(
-            f"PR #{number}'s draft conversions run past one page")
-    actors = [((node or {}).get("actor") or {}).get("login")
-              for node in items.get("nodes") or []]
-    return pull.get("body") or "", actors
+    return body, actors
 
 
 def orphan_draft_refusal(card: dict, pr: dict) -> str:
@@ -7052,8 +7072,10 @@ def orphan_draft_refusal(card: dict, pr: dict) -> str:
     the card's own `agent/<CARD>-…` branch; a worker bot wrote it; no build run
     for the card is queued or in progress, read the way the dead-run branch
     reads it (`agent_run_alive`), and read at all; the card carries neither
-    `needs-human` nor an open `🔬 proof-waiting` hold; no person converted it
-    to draft; and it is not the sweep's held-branch draft. The cheap tests go
+    `needs-human` nor an open `🔬 proof-waiting` hold, nor this pull request's
+    own `orphan-draft-ready` line, so a draft is picked up once and a second
+    trip to draft keeps the ordinary note; no person converted it to draft;
+    and it is not the sweep's held-branch draft. The cheap tests go
     first, so a person's draft costs no request. Every read that fails is a
     refusal, and is recorded on `_read_failures`."""
     ident = card["identifier"]
@@ -7070,6 +7092,9 @@ def orphan_draft_refusal(card: dict, pr: dict) -> str:
               for lbl in (card.get("labels") or {}).get("nodes", [])}
     if HOLD_LABEL in labels:
         return f"the card carries '{HOLD_LABEL}'"
+    if orphan_draft_already_picked_up(card, number):
+        return (f"the sweep already marked it ready once ({ORPHAN_DRAFT_READY_KEY} "
+                f"#{number}), so its trip back to draft is left to a person")
     try:
         holds = _proof_open_holds(card)
     except ReconcileReadError as e:

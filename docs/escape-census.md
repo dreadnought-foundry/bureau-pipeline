@@ -17,7 +17,7 @@ trap one level up. Every reader named below is resolved by
 `tests/test_escape_census_doc.py`, and the count in the next line is recomputed
 from the table rather than typed.
 
-**6 of 10 routes are unwatched**.
+**5 of 10 routes are unwatched**.
 
 ## The census
 
@@ -26,7 +26,7 @@ from the table rather than typed.
 | A | Branch pushed with commits, **no PR ever opened** | DRE-2655 — nineteen hours invisible, found by eye | `reconcile.flag_unlanded_work` — reports the branch on its card once it has been idle past the bounded interval. A proof's record branch, agent/DRE-&lt;n&gt;-proof-record, is left to the proof dispatcher (DRE-8438): the proof dispatcher owns that branch, its pull request opens only when the record can merge, and the card's 🔬 proof-waiting hold says what it waits on |
 | B | PR opened on a **non-**`agent/*` **branch** | DRE-2664 / portico #339 on `docs/forms-critic-findings` | `reconcile.flag_unowned_prs` — announces it; nothing acts on it |
 | C | Card in a working lane, no dispatch, nothing to point at | DRE-2655 sat In Progress nineteen hours; the state was true and carried no information | `reconcile.flag_stranded` for dispatched cards · `reconcile.flag_unlanded_work` for hand-built ones |
-| D | PR opened but **left a draft indefinitely** | #178 and #343, both held deliberately | — a forgotten draft and a deliberate hold are indistinguishable |
+| D | PR opened but **left a draft indefinitely** | #178 and #343, both held deliberately | `reconcile.pick_up_orphan_draft` — a worker bot's draft on the card's own branch, with no build run for the card alive, no person's hold, never put in draft by a person, is marked ready and the critic started, once per pull request (DRE-11613). A person's draft and the sweep's legacy held-branch draft still get only the one draft note, and no age clock reads either |
 | E | Hand-built through the **GitHub API** — no local test run, no test-first commit order | DRE-2694 — #176 and #178, three hours lost to a history rewrite | `scripts/check_tdd_commits.py` — after CI, and only where the check runs |
 | F | Two agents in **one worktree** — a commit lands on another agent's branch | 2026-08-23; repaired by a refspec push | — |
 | G | Author identity **misleads about which path built it** | DRE-2694 (bot work wearing the operator's identity) and DRE-2655 (operator work wearing the bot's) | — and any author-based check is actively wrong; the dispatch record is the only fact a local git config cannot spoof |
@@ -56,7 +56,13 @@ what hand-built work actually owes (a branch, then a PR) in its place.
 not a row of its own remedy: git authorship misled in both directions in the
 two incidents we have, so any detection distinguishing hand-built from
 dispatched work by author will be wrong. Use the dispatch record — whether an
-`agent-task` run exists — and the pull request.
+`agent-task` run exists — and the pull request. The orphan-draft check of
+route D (DRE-11613) does read an author, and it is not this one: it reads the
+GitHub pull request's author, the App identity GitHub itself recorded when the
+pull request was opened, which a local `git config` cannot set. Nor does it
+rely on that alone — it asks the dispatch record too, through
+`reconcile.agent_run_alive` and `reconcile.build_run_refusal`, and refuses
+whenever no build run's state can be read.
 
 ## The rule to build to
 
@@ -86,9 +92,15 @@ every fifteen minutes, so none of these is expensive.
 2. **Card working, nothing to point at** (C) — *built for hand-built cards,
    DRE-2682*; dispatched cards were already covered by `flag_stranded`. It
    reports what is missing, not that the card is "stalled".
-3. **Draft age** (D) — not built. A draft past a bounded interval reported
-   with the reason it is held **if the body states one**: a deliberate hold
-   stays legitimate, an unexplained one stops being invisible.
+3. **Draft age** (D) — *partly built, DRE-11613*. The half built is the
+   orphan: `reconcile.pick_up_orphan_draft` marks ready a worker bot's draft
+   on the card's own branch that no build run owns, and starts the critic.
+   The half not built is the age clock: a person's draft, and the legacy
+   held-branch draft the sweep opens for a blocker note
+   (`reconcile.HELD_BRANCH_DRAFT_OPENING`), are still watched by no interval.
+   That half stays as written: a draft past a bounded interval reported with
+   the reason it is held **if the body states one**, so a deliberate hold
+   stays legitimate and an unexplained one stops being invisible.
 4. **Commits ahead on a branch whose card is Done or Cancelled** (F, I) — not
    built. `flag_unlanded_work` deliberately says nothing about a terminal
    card's leftover branch, which is this detection's job rather than that

@@ -1049,7 +1049,8 @@ person, and not the held-branch draft the sweep opens for a legacy blocker
 note. An orphan is marked ready for review on the sweep's own token, and only a
 read-back of `isDraft: false` counts; then the critic is started and the card
 gets one `orphan-draft-ready #<pr>` line linking the build run that opened the
-draft. A refused or unconfirmed ready mark posts nothing, turns the sweep red,
+draft. A pull request whose line the card already carries is never picked up
+again: if anything puts it back into draft, it gets the one note. A refused or unconfirmed ready mark posts nothing, turns the sweep red,
 and the next sweep tries again. Any other draft gets the one note, as above.
 
 A stacked pull request held on its base spends neither budget either
