@@ -296,8 +296,27 @@ S. STACK (DRE-4103) — the OTHER open pull requests this branch carries.
    cost, and where it stopped, is said in a note — never in the reason,
    which is the hold note's marker and must not change between wakes on
    one head.
-   The residual — a parent that moved on after the child branched — is in
-   stacked_prs.py's docstring. Evaluated after 2 and 3 (the pull request's
+   Rejected work on a pull request that has not merged (DRE-10779). On
+   2026-12-14 DeltaSolv #349 landed #348's rejected commit `2c3c6117`: #348
+   had closed one second earlier and its head had moved on to the fix, so
+   the rule above never asked about it. The condition now also reads every
+   other pull request that has not merged, open or closed, whose history
+   this branch shares: R is the commit its newest critic REQUEST_CHANGES
+   names, A the commit of the newest APPROVE after that, H its final head.
+   With A, the branch holds while it carries R and not A. Without A, it
+   holds while it carries C's oldest commit or R — and, for a closed pull
+   request, does not carry H, or H is R (a bundle that absorbed a pull
+   request rejected at its final head clears only by a rebuild). A closed
+   pull request is no candidate when it was filed from this pull request's
+   own head branch. "Carries" leaves out a commit already in the base, so
+   every hold names a route that lifts it, and the reason says which
+   (`rejected_reading`). A carried open pull request this rule and the one
+   above both hold is named once, by the rule above. With any closed pull
+   request among the blockers, the stack note's marker (`stack_mark`) is
+   bound to the head: DRE-10802's review lane reads it, because nothing
+   but a new head lifts that hold. A read that cannot be proved holds as
+   UNKNOWN. The residuals of both readings are in stacked_prs.py's
+   docstring. Evaluated after 2 and 3 (the pull request's
    own REQUEST_CHANGES is the more direct answer) and before F and 4, whose
    notes would otherwise say a merge is all that is left.
 

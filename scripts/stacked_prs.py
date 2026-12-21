@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Which other open pull requests a branch carries — the merge gate's stack
-record (DRE-4103).
+"""Which other pull requests' work a branch carries — the merge gate's stack
+record (DRE-4103, widened by DRE-10779).
 
 THE INCIDENT (2026-09-16 17:08 PT, agent-bureau). Three branches were
 stacked, each built on the one below: #2582 (REQUEST_CHANGES) → #2583
@@ -44,43 +44,115 @@ reads gave the exact answer. Any read that fails stops the check and is
 written in, and the gate holds on it. One difference from the commit list,
 on the safe side: a head that is already in the base also reads as
 carried, so at worst such a pull request is asked for its own APPROVE.
+That open-head reading stays exactly as it is.
 
-THE RESIDUAL, named rather than left to be found: a parent that moved on
-after the child branched (a fix pushed onto it) has a head the child does
-not carry, so the child's copy of the parent's OLDER commits is not seen
-here. That merge lands those older commits without marking the parent
-merged — the parent stays open and still passes its own gate. Seeing it
-would cost one commit listing per open pull request on every gate wake.
+REJECTED WORK ON A PULL REQUEST THAT HAS NOT MERGED (DRE-10779). On
+2026-12-14 DeltaSolv #349 landed #348's rejected commit `2c3c6117` on
+`main`: #348 had been closed one second before the gate looked, and its
+head had moved on to the fix, so it was neither open nor a carried head.
+The gate's reading now also asks, of every other pull request that has
+not merged and shares history with this branch, open or closed, what the
+critic sent back (R, its newest REQUEST_CHANGES), what it approved after
+that (A) and where the pull request ended (H, its head), and
+`merge_gate.rejected_reading` holds by the card's table. Every test is
+one of four single commits — C's oldest, R, A and H — so no candidate is
+too long to decide:
+
+  * Candidates come from ONE GraphQL listing (`LISTING_QUERY`), newest
+    update first, each with its oldest 100 commits (oldest first, so
+    `nodes[0]` is C's oldest commit). A closed pull request counts only
+    when updated at or after the cutoff — the oldest committer date of
+    this branch's commits — and the listing stops at a page that passes
+    the cutoff and holds nothing open. On a complete record the cutoff is
+    the oldest date in its `commits[]`; on a truncated one it is never
+    that list, because GitHub's unpaged compare lists the range's NEWEST
+    250: `compare/<base>...<head>?per_page=1&page=1` answers the range's
+    oldest commit, and its date is the cutoff. Confirmed on this repo on
+    2026-12-21: `compare/1b214e7…...c0da385` lists 250 of 634 commits from
+    2026-12-10T22:58:26Z, and the paged read answers `56cb7253`, dated
+    2026-12-08T18:59:35Z. The GraphQL `commits` connection lists oldest
+    first (#854: `9ee630c8` then `31d64ad2`, as REST does), and a closed
+    pull request's commits stay readable after its branch is deleted
+    (#854, `agent/DRE-6476-lost-push`, gone from the remote).
+  * Whose thread is read: a candidate whose listed commits meet this
+    branch's (complete record), or whose oldest commit is an ancestor of
+    the head (truncated record, DRE-10751's read). A merged pull request,
+    this one, and a closed one filed from this pull request's own head
+    branch (the same work filed again) are never candidates.
+  * "Carries X" for the hold is a commit this merge would bring into the
+    base. On a complete record that is membership in the three-dot
+    compare's commits. On a truncated one it is the ancestor read AND
+    `compare/<base>...<X>` answering `ahead` or `diverged` — `behind` or
+    `identical` (confirmed on this repo for a merged commit and for `main`
+    itself) is already in the base. So, unlike the open-head reading, the
+    rejected-carry reading leaves out a commit already in the base: a
+    rejected commit `main` already holds would otherwise hold every later
+    long branch, and nothing could lift that hold.
+
+THE RESIDUALS, named rather than left to be found: a parent that moved on
+after the child branched (a fix pushed onto it) and was never sent back
+has a head the child does not carry, so the child's copy of the parent's
+OLDER commits is not seen here; a pull request whose commits are not one
+chain; a pull request force-pushed after its rejection, so that its current
+oldest commit is no longer one R reaches (the branch can then carry R
+without sharing history with C's current commits); and a pull request
+whose oldest commit is already in the base while a later commit before R
+is not, which the branch can carry without carrying R.
 
 The gatherer is the one seam here that touches the network. It never
 raises and never fails the gate's step: an unreadable read is written INTO
 the record, and the gate HOLDS on it — never "there are no open pull
-requests" on the strength of a listing that failed.
+requests" on the strength of a listing that failed. A failed listing page,
+cutoff, ancestor or base read, or a candidate's unreadable thread, holds as
+UNKNOWN; so does a record that cannot say what this branch carries (a
+blipped compare) once the listing names any other pull request that has
+not merged. Every read is counted, and `gather` prints the counts on one
+`stack-read:` line (`TAG`).
 
-Record shape (what `gather` writes and `read_stack` reads):
+Record shape (what the merge gate's `gather` writes and `read_stack`
+reads):
 
     {"readable": true,
      "open_prs": [{"number": 2582, "head_sha": "<40-hex>"}, …],
      "comments": {"2582": <gh api --paginate --slurp pages> | null, …},
      "ancestry": {"head_sha": "<40-hex>", "reads": 37,
-                  "checked": {"2582": true, …}, "failed": null | "<why>"}}
+                  "checked": {"2582": true, …}, "failed": null | "<why>"},
+     "rejected": {"head_sha": "<40-hex>" | null, "cutoff": "<ISO>" | null,
+                  "failed": null | "<why>",
+                  "candidates": [{"number": 348, "state": "closed",
+                                  "head_ref": "<branch>",
+                                  "head_sha": "<40-hex>",
+                                  "oldest": "<40-hex>"}, …],
+                  "carries": {"<40-hex>": true, …}},
+     "reads": {"open": 3, "closed_unmerged": 1, "github_reads": 2,
+               "carrying_rejected": [348]}}
 
+`open_prs` holds open pull requests only — the listing's, with this one
+among them — so `stacked_on` never treats a closed one's head as a parent.
 `ancestry` is present only when the compare record was truncated and the
 longer check ran: `checked` maps each other open pull request to whether
 this branch carries its head, `reads` is what the check cost, and `failed`
-names the read that failed (the check stops there).
+names the read that failed (the check stops there). `rejected.candidates`
+are the pull requests whose thread was read for the widened reading;
+`carries` answers point 4's reads, on a truncated record only.
 
-`comments` holds a thread only for a pull request this branch carries —
-an unstacked branch, the ordinary case, costs exactly one listing call.
-`null` is a thread the gatherer could not read. `{"readable": false,
-"detail": …}` is a listing it could not read.
+`comments` holds a thread only for a pull request this branch carries or
+shares history with — an unstacked branch, the ordinary case, costs one
+listing read per page and no thread. `null` is a thread the gatherer could
+not read. `{"readable": false, "detail": …}` is a listing it could not
+read. A record with no `rejected` entry is the pre-DRE-10779 shape, and the
+gate reads only open heads from it.
 
-THE SECOND CALLER (DRE-10760). `conflict-check` asks the same question
-before the fix agent's conflict round merges a pull request's base into it:
-a branch that carries another open pull request's head is not merged, so
-that work is never left half-merged. It reuses the listing, `branch_commits`
-and `stacked_on` as they are, reads no comment thread, and answers `clear`,
-`stacked` or `unknown` for scripts/resolve_fix_pr.sh to source.
+THE SECOND CALLER (DRE-10760). `conflict-check` asks only the open-head
+question before the fix agent's conflict round merges a pull request's
+base into it: a branch that carries another open pull request's head is
+not merged, so that work is never left half-merged. A closed pull request
+is not a parent a round can wait for, so it reads exactly what it read
+before DRE-10779: the REST listing of open pull requests
+(`gather_stack(…, read_threads=False)`), `branch_commits` and `stacked_on`
+— no GraphQL listing, no cutoff, no closed candidate and no thread — and
+answers `clear`, `stacked` or `unknown` for scripts/resolve_fix_pr.sh to
+source.
 """
 
 from __future__ import annotations
