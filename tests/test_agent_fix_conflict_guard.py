@@ -20,6 +20,14 @@ FIX UNDER TEST.
    attempt marker, quoting the guard, and naming no credential.
 4. That comment spends the mode's attempt, so repeated refusals end at the
    mode's budget.
+5. `Push rescue` asks the guard about the revision it delivers,
+   `refs/heads/<branch>`, never `HEAD`: the agent often stops with `HEAD`
+   detached at the round's start, and the guard read off `HEAD` then sees no
+   merge at all.
+6. A guard that dies without a `guard refused` line is no verdict on the
+   merge: the rescue writes `guard_failed=<its last line>` instead, still
+   pushes nothing, and the Report says the guard failed, never that the merge
+   kept one whole side.
 
 Run: python3 -m pytest tests/test_agent_fix_conflict_guard.py -v
 """
@@ -65,6 +73,17 @@ GUARD_LINE = (f"conflict-paths: guard refused 8df0b8a2 — {DESIGN}: "
               "no record of the declared merge")
 CONFLICT_OPENING = "🔀 Conflict resolution round 2 refused by the declared-file guard"
 FIX_OPENING = "🔧 Fix attempt 2 refused by the declared-file guard"
+GUARD_CRASH = "RuntimeError: the guard broke"
+CONFLICT_FAILED_OPENING = "🔀 Conflict resolution round 2 stopped: the declared-file guard failed"
+FIX_FAILED_OPENING = "🔧 Fix attempt 2 stopped: the declared-file guard failed"
+
+#: Stands in for a `conflict_paths.py guard` that dies on an uncaught
+#: exception: a traceback on stderr and no `guard refused` line.
+CRASHING_GUARD = r'''#!/usr/bin/env python3
+import sys
+sys.stdin.read()
+raise RuntimeError("the guard broke")
+'''
 
 #: Stands in for `stranded_fix.py guard`: records the stdin it was handed and
 #: refuses when the test says so.
@@ -248,6 +267,16 @@ class _Scratch:
         assert len(self.sha("HEAD^@").split()) == 2
         return self.sha("HEAD")
 
+    def crash_the_guard(self):
+        (self.work / ".bureau-pipeline" / "scripts" / "conflict_paths.py").write_text(CRASHING_GUARD)
+
+    def detach_at_the_start(self):
+        """What the agent often leaves behind: `HEAD` detached at the round's
+        starting commit while the branch holds its merge."""
+        self.git("checkout", "--quiet", "--detach", self.start)
+        assert self.sha("HEAD") == self.start
+        assert self.sha(f"refs/heads/{BRANCH}") != self.start
+
     # ---- the rescue -----------------------------------------------------
     def run_rescue(self):
         step = _step(RESCUE_STEP)
@@ -341,6 +370,18 @@ class TheHookRunsTheDeclaredFileGuard(unittest.TestCase):
         text = self._hook("conflict")
         self.assertLess(text.index("conflict_push_guard.py"), text.index("conflict_paths.py"))
         self.assertLess(text.index("conflict_paths.py"), text.index("stranded_fix.py"))
+
+    def test_the_cheap_declared_file_guard_runs_before_the_declared_check(self):
+        """Both call sites ask in one order — merge guard, declared-file
+        guard, declared check — so a one-sided merge is refused by the local,
+        token-free guard before a run of the declared check is spent, and the
+        same push is reported under the same refusal wherever it is caught."""
+        text = self._hook("conflict")
+        self.assertLess(text.index("conflict_paths.py"), text.index("conflict_round_check.py"))
+        rescue = str(_step(RESCUE_STEP)["run"])
+        order = [rescue.index(name) for name in
+                 ("conflict_push_guard.py", "conflict_paths.py", "conflict_round_check.py")]
+        self.assertEqual(order, sorted(order), "Push rescue asks in another order")
 
 
 class AFixRoundsWholeSideMergeIsRefused(_Case):
@@ -454,6 +495,64 @@ class TheFixRescueKeepsNothingOfARefusedMerge(_RescueCase):
         self.assert_rescued_as_today()
 
 
+class TheRescueReadsTheBranchItDeliversNotHead(_RescueCase):
+    """`push_rescue.py` pushes `<branch>:refs/heads/<branch>`, so the guard is
+    asked about that revision. With `HEAD` detached at the round's start the
+    range read off `HEAD` is empty, and the one-sided merge went on to
+    `push_rescue.py` and into a patch."""
+
+    def _detached(self, mode):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.ws = _Scratch(stack)
+        self.ws.install_hook(mode)
+        self.before = self.ws.remote_head()
+        merge = self.ws.whole_side_merge()
+        self.assertNotEqual(self.ws.push().returncode, 0)
+        self.ws.detach_at_the_start()
+        self.rescue()
+        refused = [l for l in self.ws.output_lines() if l.startswith("conflict_refused=")]
+        self.assertEqual(len(refused), 1, self.ws.output_lines())
+        self.assertTrue(refused[0].startswith(f"conflict_refused={GUARD_PREFIX}{merge[:8]} — "),
+                        refused[0])
+        self.assertEqual(self.ws.rescue_calls(), [], "push_rescue.py ran on a refused merge")
+        self.assertEqual(self.ws.remote_head(), self.before)
+
+    def test_fix_mode(self):
+        self._detached("fix")
+
+    def test_conflict_mode(self):
+        self._detached("conflict")
+
+
+class AGuardThatDiesIsNoVerdictOnTheMerge(_RescueCase):
+    """A guard that exits non-zero with no `guard refused` line has judged
+    nothing: the rescue says it failed, never that the merge was one-sided,
+    and still pushes nothing."""
+
+    def _crashed(self, mode, work):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.ws = _Scratch(stack, main_touches_design=False)
+        self.ws.install_hook(mode)
+        work(self.ws)
+        self.ws.crash_the_guard()
+        done = self.rescue()
+        self.assertFalse([l for l in self.ws.output_lines() if l.startswith("conflict_refused=")],
+                         self.ws.output_lines())
+        failed = [l for l in self.ws.output_lines() if l.startswith("guard_failed=")]
+        self.assertEqual(failed, [f"guard_failed={GUARD_CRASH}"], self.ws.output_lines())
+        self.assertEqual(self.ws.rescue_calls(), [], "push_rescue.py ran past a guard that died")
+        self.assertIn("failed", done.stdout)
+        self.assertNotIn("refused this run's merge", done.stdout)
+
+    def test_fix_mode(self):
+        self._crashed("fix", lambda ws: ws.clean_commit())
+
+    def test_conflict_mode(self):
+        self._crashed("conflict", lambda ws: ws.clean_merge())
+
+
 class TheConflictRescueOfACleanMergeIsToday(_RescueCase):
     MODE = "conflict"
     MAIN_TOUCHES_DESIGN = False
@@ -469,6 +568,8 @@ class TheRescueStepSaysWhyItsHookIsNotItsGuard(unittest.TestCase):
         env = _step(REPORT_STEP).get("env") or {}
         self.assertEqual(env.get("RESCUE_CONFLICT_REFUSED"),
                          "${{ steps.rescue.outputs.conflict_refused }}")
+        self.assertEqual(env.get("RESCUE_GUARD_FAILED"),
+                         "${{ steps.rescue.outputs.guard_failed }}")
 
     def test_the_upload_is_gated_on_the_patch(self):
         self.assertIn("steps.rescue.outputs.patch != ''",
@@ -511,7 +612,7 @@ class _Report:
 
 
 def _report(*, refused, mode="conflict", attempt="2", card=cnp.CARD,
-            unset=False) -> _Report:
+            unset=False, guard_failed="") -> _Report:
     """The real report_fix_result.sh: the runner holds a commit beyond
     PRE_SHA, the pull request's head is still PRE_SHA, and the rescue wrote
     no patch."""
@@ -555,9 +656,11 @@ def _report(*, refused, mode="conflict", attempt="2", card=cnp.CARD,
                    RESCUE_PATCH="", RESCUE_ARTIFACT=cnp.ARTIFACT,
                    RESCUE_PUSH_STATUS="", RESCUE_ERROR="",
                    RESCUE_TARGET_BRANCH=cnp.BRANCH,
-                   RESCUE_CONFLICT_REFUSED=refused)
+                   RESCUE_CONFLICT_REFUSED=refused,
+                   RESCUE_GUARD_FAILED=guard_failed)
         if unset:
             env.pop("RESCUE_CONFLICT_REFUSED")
+            env.pop("RESCUE_GUARD_FAILED")
         proc = subprocess.run(["bash", cnp.SCRIPT], cwd=td, env=env,
                               capture_output=True, text=True, timeout=120)
 
@@ -645,6 +748,59 @@ class TheReportNamesTheGuardInFixMode(unittest.TestCase):
         run = _report(refused=GUARD_LINE, mode="fix", card="")
         self.assertEqual(len(run.comments), 1, run.comments)
         self.assertEqual(run.result.card_notes, [])
+
+
+class TheReportSaysTheGuardFailedNotThatTheMergeWasOneSided(unittest.TestCase):
+
+    def _run(self, mode, card=cnp.CARD):
+        run = _report(refused="", guard_failed=GUARD_CRASH, mode=mode, card=card)
+        self.assertEqual(run.result.proc.returncode, 0,
+                         run.result.proc.stdout + run.result.proc.stderr)
+        self.assertEqual(len(run.comments), 1, run.comments)
+        return run
+
+    def test_each_mode_opens_its_own_marker(self):
+        for mode, opening in (("conflict", CONFLICT_FAILED_OPENING), ("fix", FIX_FAILED_OPENING)):
+            with self.subTest(mode=mode):
+                first = self._run(mode).comments[0].splitlines()[0]
+                self.assertTrue(first.startswith(opening), first)
+
+    def test_it_quotes_the_failure_and_claims_nothing_about_the_merge(self):
+        body = self._run("conflict").comments[0]
+        self.assertIn(GUARD_CRASH, body)
+        self.assertIn("nothing was pushed", body)
+        self.assertIn("could not judge", body)
+        for claim in ("kept one whole side", "on purpose", "refused by the declared-file guard"):
+            self.assertNotIn(claim, body)
+        for word in ("credential", "HTTP", "artifact", "GitHub refused"):
+            self.assertNotIn(word, body)
+        self.assertTrue(body.rstrip().endswith(self._run("conflict").result.trailer), body)
+
+    def test_it_delivers_and_parks_nothing(self):
+        run = self._run("conflict")
+        self.assertFalse([c for c in run.script_calls if c[0] == "deliver_rescue.py"],
+                         run.script_calls)
+        self.assertFalse([c for c in run.script_calls
+                          if c[:2] == ["fix_budget.py", "committed-not-pushed"]], run.script_calls)
+        self.assertEqual(run.result.dispatches, [])
+        self.assertEqual(run.result.parks, [])
+
+    def test_one_plain_card_note_that_makes_no_claim_about_the_merge(self):
+        notes = self._run("fix").result.card_notes
+        self.assertEqual(len(notes), 1, notes)
+        note = notes[0][-1]
+        self.assertIn(f"PR #{cnp.PR}", note)
+        self.assertIn("declared-file guard failed", note)
+        self.assertNotIn("one whole side", note)
+        self.assertNotIn("\n", note.strip())
+        self.assertEqual(self._run("fix", card="").result.card_notes, [])
+
+    def test_it_spends_the_attempt(self):
+        posted = self._run("fix").comments[0]
+        earlier = [_rest(WORKER, "🔧 Fix attempt 1 pushed — CI and critic review re-running.")]
+        without = fix_budget.decide(earlier, WORKER, mode="fix", pr=PR)
+        with_it = fix_budget.decide(earlier + [_rest(WORKER, posted)], WORKER, mode="fix", pr=PR)
+        self.assertEqual(with_it.attempt, without.attempt + 1)
 
 
 class WithTheVariableEmptyEveryRouteIsTodays(unittest.TestCase):
