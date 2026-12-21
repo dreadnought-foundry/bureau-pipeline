@@ -137,6 +137,24 @@ class TestTheReader:
         pr["comments"].append(_qa(_closed_note(at=OLD_HEAD)))
         assert reconcile.rejected_carry_hold(pr) is None
 
+    def test_a_newer_open_form_note_outranks_the_closed_form(self):
+        # A reopen: the gate posts the open form under its own marker, and
+        # the older closed-form note stays on the thread.
+        pr = _carry_pr(_closed_note())
+        pr["comments"].append(_qa(_open_note()))
+        assert reconcile.rejected_carry_hold(pr) is None
+
+    def test_a_newer_closed_form_note_outranks_the_open_form(self):
+        pr = _carry_pr(_open_note())
+        pr["comments"].append(_qa(_closed_note()))
+        assert reconcile.rejected_carry_hold(pr) == _closed_note()
+
+    def test_a_person_quoting_the_open_form_does_not_hide_the_hold(self):
+        pr = _carry_pr(_closed_note())
+        pr["comments"].append({"author": {"login": "someone"},
+                               "body": _open_note()})
+        assert reconcile.rejected_carry_hold(pr) == _closed_note()
+
 
 # --------------------------------------------------------------------------- #
 # the review lane                                                              #
@@ -218,6 +236,73 @@ class TestEveryOtherNoteKeepsTheNudge:
     def test_the_note_quoted_below_another_first_line(self):
         self._assert_re_triggered(
             _carry_pr(f"Quoting the gate:\n{_closed_note()}"))
+
+    def test_a_closed_form_note_a_reopen_has_superseded(self):
+        pr = _carry_pr(_closed_note())
+        pr["comments"].append(_qa(_open_note()))
+        self._assert_re_triggered(pr)
+
+
+class TestAHeadThatAlreadySpentReTriggersSaysSo:
+    """The usual way in: the open form is re-triggered first, and the gate
+    posts the closed form at the same head once #348 is closed."""
+
+    def test_the_finding_names_the_re_triggers_already_spent(self):
+        board = _Board()
+        pr = _carry_pr(_open_note())
+        for _ in range(2):
+            board.sweep(pr)
+        assert len(_gate_receipts(board.comments)) == 2
+
+        pr["comments"].append(_qa(_closed_note()))
+        nudge, _, posted = board.sweep(pr)
+        nudge.assert_not_called()
+        notice = _cap_notices(posted)[0]
+        finding = _field(notice, ce.FINDING_PREFIX)
+        assert "no re-trigger was spent" not in finding
+        assert "spent 2 re-triggers on this head" in finding
+        assert "same commits" in finding
+        blocker = board.pr_notes[0]
+        assert _field(blocker, ce.FINDING_PREFIX) == finding
+
+
+class TestAHoldFinishedPartWayKeepsTheCardsVariant:
+    """A hold whose question is already on the card is finished with the
+    blocker that says the same thing, whatever note lands in between."""
+
+    @pytest.mark.parametrize("critic", ["APPROVE", None])
+    def test_a_generic_question_gets_the_generic_blocker(self, critic):
+        board = _Board()
+        pr = _pr(critic=critic)
+        for _ in range(3):
+            board.sweep(pr)
+        board.refuse_pr_notes = 1
+        board.sweep(pr)  # the cap: held and asked, the blocker refused
+        assert reconcile.HOLD_LABEL in board.labels
+        assert board.pr_notes == []
+        card_notice = _cap_notices(board.comments)[0]
+
+        pr["comments"].append(_qa(_closed_note()))
+        _, _, posted = board.sweep(pr)
+        assert posted == []
+        assert len(board.pr_notes) == 1
+        blocker = board.pr_notes[0]
+        assert (_field(blocker, ce.FINDING_PREFIX)
+                == _field(card_notice, ce.FINDING_PREFIX))
+        assert "rejected" not in blocker
+
+    def test_a_rejected_carry_question_keeps_its_blocker_after_a_reopen(self):
+        board = _Board()
+        pr = _carry_pr()
+        board.refuse_pr_notes = 1
+        board.sweep(pr)
+        card_notice = _cap_notices(board.comments)[0]
+
+        pr["comments"].append(_qa(_open_note()))
+        board.sweep(pr)
+        assert len(board.pr_notes) == 1
+        assert (_field(board.pr_notes[0], ce.FINDING_PREFIX)
+                == _field(card_notice, ce.FINDING_PREFIX))
 
 
 class TestNoVerdictBoundIsNotAsked:
@@ -311,6 +396,26 @@ class TestTheQuestion:
         assert "rebuilt" in question
         assert "gate's note" in question
         assert "closing the pull request and canceling the card by hand" in question
+
+    def test_the_finding_names_the_re_triggers_spent_before_the_note(self):
+        finding = ce.parse(rcq.compose_rejected_carry(**_kw(spent=2))).finding
+        assert "no re-trigger was spent" not in finding
+        assert "spent 2 re-triggers on this head" in finding
+        assert "spends no more" in finding
+        one = ce.parse(rcq.compose_rejected_carry(**_kw(spent=1))).finding
+        assert "spent 1 re-trigger on this head" in one
+
+    @pytest.mark.parametrize("compose", ["compose_rejected_carry",
+                                         "pr_blocker_rejected_carry"])
+    def test_the_way_back_gives_each_route_to_who_can_take_it(self, compose):
+        text = getattr(rcq, compose)(**_kw())
+        # The fix agent adds commits: the merge route is its to take.
+        assert "merge the closed pull request's final head" in text
+        # The rebuild rewrites history, which the fix agent cannot push.
+        assert "force-push" in text
+        assert "a person's push" in text
+        assert "will not produce a head" in text
+        assert "the one the fix agent rebuilds" not in text
 
     def test_the_recommendation_is_to_rebuild_and_ends_with_the_new_head_ways(self):
         esc = ce.parse(rcq.compose_rejected_carry(**_kw()))
