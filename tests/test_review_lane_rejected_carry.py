@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,6 +51,28 @@ from test_review_lane_nudge_cap import (  # noqa: E402
 
 REASON = ("this branch carries commits of #348, which was closed without "
           "merging after the critic sent it back")
+
+#: The live reader, kept before the fixture below stands in for it.
+_REAL_STATE_READ = getattr(reconcile, "carried_pr_state", None)
+
+
+@pytest.fixture(autouse=True)
+def pr_states(monkeypatch):
+    """What GitHub answers for each pull request a note names: closed without
+    merging unless a test says otherwise. An exception is raised as the read's
+    failure. `asked` is every number read, in order."""
+    states = {348: "CLOSED", 350: "CLOSED"}
+    asked: list[int] = []
+
+    def read(number):
+        asked.append(number)
+        state = states[number]
+        if isinstance(state, Exception):
+            raise state
+        return state
+
+    monkeypatch.setattr(reconcile, "carried_pr_state", read, raising=False)
+    return SimpleNamespace(states=states, asked=asked)
 
 
 def _closed_note(at=HEAD, numbers=(348,)):
@@ -137,23 +160,68 @@ class TestTheReader:
         pr["comments"].append(_qa(_closed_note(at=OLD_HEAD)))
         assert reconcile.rejected_carry_hold(pr) is None
 
-    def test_a_newer_open_form_note_outranks_the_closed_form(self):
-        # A reopen: the gate posts the open form under its own marker, and
-        # the older closed-form note stays on the thread.
-        pr = _carry_pr(_closed_note())
-        pr["comments"].append(_qa(_open_note()))
-        assert reconcile.rejected_carry_hold(pr) is None
-
-    def test_a_newer_closed_form_note_outranks_the_open_form(self):
+    def test_a_reopened_pull_request_is_not_this_hold(self, pr_states):
+        # The order gate_note.post_once leaves (DRE-10779): the open form
+        # first, the closed form at the same head once #348 is closed, and
+        # nothing written on the reopen — the open-form note already stands,
+        # so the closed form stays the newest. The pull request's own state
+        # is what says the hold went.
         pr = _carry_pr(_open_note())
         pr["comments"].append(_qa(_closed_note()))
         assert reconcile.rejected_carry_hold(pr) == _closed_note()
+        pr_states.states[348] = "OPEN"
+        assert reconcile.rejected_carry_hold(pr) is None
+
+    def test_a_pull_request_merged_since_is_not_this_hold(self, pr_states):
+        pr_states.states[348] = "MERGED"
+        assert reconcile.rejected_carry_hold(_carry_pr()) is None
+
+    def test_one_of_two_still_closed_is_this_hold(self, pr_states):
+        note = _closed_note(numbers=(348, 350))
+        pr_states.states[348] = "OPEN"
+        assert reconcile.rejected_carry_hold(_carry_pr(note)) == note
+        pr_states.states[350] = "OPEN"
+        assert reconcile.rejected_carry_hold(_carry_pr(note)) is None
+
+    def test_an_unreadable_state_is_not_read_as_the_hold(self, pr_states,
+                                                          capsys):
+        pr_states.states[348] = reconcile.ReconcileReadError("HTTP 502")
+        assert reconcile.rejected_carry_hold(_carry_pr()) is None
+        out = capsys.readouterr().out
+        assert "#348" in out and "HTTP 502" in out
+
+    def test_a_closed_read_settles_it_without_reading_the_rest(self, pr_states):
+        note = _closed_note(numbers=(348, 350))
+        pr_states.states[350] = reconcile.ReconcileReadError("HTTP 502")
+        assert reconcile.rejected_carry_hold(_carry_pr(note)) == note
+        assert pr_states.asked == [348]
+
+    def test_nothing_is_read_for_a_note_that_is_not_at_the_head(self, pr_states):
+        reconcile.rejected_carry_hold(_carry_pr(_closed_note(at=OLD_HEAD)))
+        reconcile.rejected_carry_hold(_carry_pr(_open_note()))
+        assert pr_states.asked == []
 
     def test_a_person_quoting_the_open_form_does_not_hide_the_hold(self):
         pr = _carry_pr(_closed_note())
         pr["comments"].append({"author": {"login": "someone"},
                                "body": _open_note()})
         assert reconcile.rejected_carry_hold(pr) == _closed_note()
+
+
+class TestTheStateRead:
+    def test_it_asks_github_for_the_named_pull_request_s_state(
+            self, monkeypatch):
+        assert _REAL_STATE_READ is not None
+        calls = []
+
+        def gh_read(*args):
+            calls.append(args)
+            return '{"state": "CLOSED"}'
+
+        monkeypatch.setattr(reconcile, "gh_read", gh_read)
+        assert _REAL_STATE_READ(348) == "CLOSED"
+        assert calls == [("pr", "view", "348", "--repo", reconcile.REPO,
+                          "--json", "state")]
 
 
 # --------------------------------------------------------------------------- #
@@ -237,15 +305,20 @@ class TestEveryOtherNoteKeepsTheNudge:
         self._assert_re_triggered(
             _carry_pr(f"Quoting the gate:\n{_closed_note()}"))
 
-    def test_a_closed_form_note_a_reopen_has_superseded(self):
-        pr = _carry_pr(_closed_note())
-        pr["comments"].append(_qa(_open_note()))
+    def test_a_closed_form_note_whose_pull_request_reopened(self, pr_states):
+        # The thread post_once leaves after a reopen: the closed form newest.
+        pr = _carry_pr(_open_note())
+        pr["comments"].append(_qa(_closed_note()))
+        pr_states.states[348] = "OPEN"
         self._assert_re_triggered(pr)
 
 
 class TestAHeadThatAlreadySpentReTriggersSaysSo:
     """The usual way in: the open form is re-triggered first, and the gate
-    posts the closed form at the same head once #348 is closed."""
+    posts the closed form at the same head once #348 is closed. Or the review
+    is re-triggered first, while no critic verdict is bound to the head, and
+    the verdict lands with the closed form already on the thread. Both
+    budgets' receipts on the head are counted."""
 
     def test_the_finding_names_the_re_triggers_already_spent(self):
         board = _Board()
@@ -264,6 +337,27 @@ class TestAHeadThatAlreadySpentReTriggersSaysSo:
         assert "same commits" in finding
         blocker = board.pr_notes[0]
         assert _field(blocker, ce.FINDING_PREFIX) == finding
+
+    def test_review_re_triggers_spent_before_the_verdict_are_counted(self):
+        board = _Board()
+        pr = _pr()
+        pr["comments"].append(_qa(_closed_note()))
+        for _ in range(2):
+            nudge, _, _ = board.sweep(pr)
+            nudge.assert_called_once_with("qa-review.yml", 42)
+        review_receipts = [b for b in board.comments
+                           if f"{reconcile.REVIEW_NUDGE_KEY} @{HEAD} (" in b]
+        assert len(review_receipts) == 2
+        assert _gate_receipts(board.comments) == []
+
+        pr["comments"].append(
+            _qa(f"🔎 QA Critic — VERDICT: APPROVE @{HEAD}\n\nok"))
+        nudge, _, posted = board.sweep(pr)
+        nudge.assert_not_called()
+        finding = _field(_cap_notices(posted)[0], ce.FINDING_PREFIX)
+        assert "no re-trigger was spent" not in finding
+        assert "spent 2 re-triggers on this head" in finding
+        assert _field(board.pr_notes[0], ce.FINDING_PREFIX) == finding
 
 
 class TestAHoldFinishedPartWayKeepsTheCardsVariant:
@@ -291,13 +385,15 @@ class TestAHoldFinishedPartWayKeepsTheCardsVariant:
                 == _field(card_notice, ce.FINDING_PREFIX))
         assert "rejected" not in blocker
 
-    def test_a_rejected_carry_question_keeps_its_blocker_after_a_reopen(self):
+    def test_a_rejected_carry_question_keeps_its_blocker_after_a_reopen(
+            self, pr_states):
         board = _Board()
         pr = _carry_pr()
         board.refuse_pr_notes = 1
         board.sweep(pr)
         card_notice = _cap_notices(board.comments)[0]
 
+        pr_states.states[348] = "OPEN"
         pr["comments"].append(_qa(_open_note()))
         board.sweep(pr)
         assert len(board.pr_notes) == 1
@@ -401,6 +497,7 @@ class TestTheQuestion:
         finding = ce.parse(rcq.compose_rejected_carry(**_kw(spent=2))).finding
         assert "no re-trigger was spent" not in finding
         assert "spent 2 re-triggers on this head" in finding
+        assert "before it read the gate's note" in finding
         assert "spends no more" in finding
         one = ce.parse(rcq.compose_rejected_carry(**_kw(spent=1))).finding
         assert "spent 1 re-trigger on this head" in one
