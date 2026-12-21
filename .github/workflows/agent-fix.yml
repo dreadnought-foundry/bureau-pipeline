@@ -969,6 +969,22 @@ jobs:
           fi
           echo "inherited=true" >> "$GITHUB_OUTPUT"
 
+      # KEEL'S PACKAGE REGISTRY, FOR A REPOSITORY THAT OPTS IN (DRE-11784).
+      # agent-task.yml's step, under the setup step's own condition: a
+      # repository sets `KEEL_AGENT_READ` to `on`, and with it unset this is
+      # skipped. One line, `KEEL_INDEX_URL=<address>`, reaches `$GITHUB_ENV`,
+      # masked first; no AWS session stays in this job, and the `Fix` step's
+      # shell inherits the address only while Claude Code's subprocess scrub
+      # is off (tests/test_keel_agent_read.py). Every path exits 0.
+      - name: Sign in to Keel's package registry (opt-in)
+        if: vars.KEEL_AGENT_READ == 'on' && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        continue-on-error: true
+        env:
+          KEEL_CODEARTIFACT_DOMAIN_OWNER: ${{ vars.KEEL_CODEARTIFACT_DOMAIN_OWNER }}
+          KEEL_AWS_REGION: ${{ vars.KEEL_AWS_REGION }}
+        run: |
+          python3 .bureau-pipeline/scripts/keel_agent_read.py --duration-seconds 10800 || true
+
       # Product-specific environment setup (submodules, toolchains, test DB).
       - name: Product environment setup (optional)
         if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
@@ -2364,6 +2380,20 @@ jobs:
           SCRUB_LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           SCRUB_LINEAR_PLANNER_KEY: ${{ secrets.LINEAR_PLANNER_KEY }}
         run: |
+          # DRE-11784: Keel's registry address, when the sign-in wrote one, and
+          # the bare token cut out of it — the text between `https://aws:`
+          # and the first `@` — because a product's install uses the token
+          # alone. Neither is a `secrets.` value, so neither has an `env:`
+          # line above; a run that did not sign in passes neither.
+          if [ -n "${KEEL_INDEX_URL:-}" ]; then
+            export SCRUB_KEEL_INDEX_URL="$KEEL_INDEX_URL"
+            case "$KEEL_INDEX_URL" in
+              https://aws:*@*)
+                KEEL_AFTER_USER="${KEEL_INDEX_URL#https://aws:}"
+                export SCRUB_KEEL_TOKEN="${KEEL_AFTER_USER%%@*}"
+                ;;
+            esac
+          fi
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
           python3 .bureau-pipeline/scripts/upload_agent_log.py \
               --secrets-env-prefix SCRUB_ \

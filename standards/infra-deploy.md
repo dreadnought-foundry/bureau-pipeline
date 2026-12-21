@@ -137,6 +137,20 @@ private registry signs in itself with the job's own OIDC token. DeltaSolv's
 `release.sh` is the example: it assumes `KEEL_READ_ROLE_ARN` with
 `aws sts assume-role-with-web-identity` and never prints the token (DRE-9287).
 
+A product's CI signs in by its own variable, `KEEL_READ_ROLE_ARN` (DRE-8157).
+The build agent and the fix agent sign in by a different one (DRE-11784). To
+opt a repository's agent runs in, set its repository variable
+`KEEL_AGENT_READ` to `on`; the repository's existing
+`KEEL_CODEARTIFACT_DOMAIN_OWNER` and `KEEL_AWS_REGION` say where the registry
+is. `agent-task.yml` and `agent-fix.yml` then run
+`scripts/keel_agent_read.py` before `Product environment setup (optional)`.
+It assumes `keel-read-agent-sandbox` from the run's OIDC token, leaves no AWS
+session in the job, and writes `KEEL_INDEX_URL` to `$GITHUB_ENV`, in the
+form product CI writes it. The role admits only repositories foundry's
+`infra/keel-registry/agent-readers.json` lists, so a second repository is one
+entry there plus the variable. A refused sign-in is one line in the run, and
+the run goes on without the variable.
+
 ## 4. The environment and the role
 
 - An `infra-deploy` GitHub Environment, whose deployment rule admits only the
