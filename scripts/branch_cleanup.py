@@ -69,7 +69,7 @@ import subprocess  # nosec B404 — fixed-arg calls to gh and linear_ops.py only
 import sys
 import time
 from pathlib import Path
-from typing import Callable
+from collections.abc import Callable
 from urllib.parse import quote
 
 import gate_note
@@ -144,11 +144,12 @@ def retarget_failed_marker(dependent: int, branch: str) -> str:
 
 
 def card_comment(dependent: int, branch: str, base: str, merged_pr: int,
-                 answer: str) -> str:
+                 answer: str, repo: str) -> str:
+    """The comment on the dependent's card. Its first line is the marker."""
     return (
         f"{retarget_failed_marker(dependent, branch)}\n\n"
-        f"#{dependent} is still based on `{branch}`, whose pull request "
-        f"#{merged_pr} merged. The merge gate tried to retarget it to "
+        f"#{dependent} in {repo} is still based on `{branch}`, whose pull "
+        f"request #{merged_pr} merged. The merge gate tried to retarget it to "
         f"`{base}`, and GitHub answered: {answer}\n\n"
         f"The gate kept `{branch}`, so #{dependent} stays open, and it holds "
         f"#{dependent} until its base changes. What clears it: change "
@@ -270,7 +271,8 @@ class Cleanup:
                       f"({one_line(err or out or f'exit {code}')}), so it posts anyway; ")
         code, out, err = self.linear([
             "comment", card,
-            card_comment(number, self.branch, self.base, self.merged_pr, answer)])
+            card_comment(number, self.branch, self.base, self.merged_pr, answer,
+                         self.repo)])
         if code != 0:
             return (prefix + f"the comment on {card} did not post "
                     f"({one_line(err or out or f'exit {code}')})")
