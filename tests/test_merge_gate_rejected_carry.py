@@ -445,6 +445,27 @@ class UnknownHoldsTest(unittest.TestCase):
         self.assertUnknown(decision)
 
 
+class ABlippedRecordTest(unittest.TestCase):
+    """A compare record that cannot say what this branch carries (`{}`, or
+    one with no `total_commits`) decides no candidate: the first one the
+    listing names holds as UNKNOWN, and with none there is nothing to hold."""
+
+    def test_a_closed_candidate_holds_unknown(self):
+        w = World([N349, N348, N331], THREADS)
+        record = gather(w, {})
+        decision = decide(record, {})
+        self.assertEqual(decision.action, "hold", decision.reason)
+        self.assertIn("UNKNOWN", decision.reason)
+        self.assertFalse(w.paths(r"issues/348/"))
+
+    def test_nothing_else_filed_is_not_held_by_the_stack(self):
+        w = World([N349], {})
+        record = gather(w, {})
+        self.assertIsNone(merge_gate.evaluate_stack(
+            stacked_prs.read_stack(record), None, 349, QA, H349))
+        self.assertEqual(len(w.calls), 1)
+
+
 class TheReadIsCheapTest(unittest.TestCase):
     """Criterion 12: an unstacked branch costs one listing read per page."""
 
