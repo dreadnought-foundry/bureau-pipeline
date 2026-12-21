@@ -500,8 +500,13 @@ class TheChecksSitInOrder(_Case):
         run = merge_guard._step(RESCUE_STEP)["run"]
         self.assertLess(run.index("conflict_push_guard.py"),
                         run.index("conflict_round_check.py"))
+        # The delivering call is the last one. DRE-10641's guard-failed branch
+        # calls it earlier only to keep a patch, with no credential to push.
         self.assertLess(run.index("conflict_round_check.py"),
-                        run.index("push_rescue.py"))
+                        run.rindex("push_rescue.py"))
+        for earlier in run[:run.rindex("push_rescue.py")].split("\n"):
+            if "push_rescue.py" in earlier and not earlier.lstrip().startswith("#"):
+                self.assertIn("PUSH_TOKEN= PUSH_TOKEN_RETRY= ", earlier)
 
 
 # --------------------------------------------------------------------------

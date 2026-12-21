@@ -27,7 +27,9 @@ FIX UNDER TEST.
 6. A guard that dies without a `guard refused` line is no verdict on the
    merge: the rescue writes `guard_failed=<its last line>` instead, still
    pushes nothing, and the Report says the guard failed, never that the merge
-   kept one whole side.
+   kept one whole side. Unlike a refusal it keeps the round's work: the
+   rescue writes the patch with no credential in hand, so the artifact is
+   uploaded and the Report names it (DRE-3098).
 
 Run: python3 -m pytest tests/test_agent_fix_conflict_guard.py -v
 """
@@ -525,32 +527,78 @@ class TheRescueReadsTheBranchItDeliversNotHead(_RescueCase):
         self._detached("conflict")
 
 
+#: Stands in for `push_rescue.py` where the test needs what the real one
+#: writes: records the call and the credentials it was handed, then runs the
+#: real script beside it.
+PUSH_RESCUE_RECORDER = r'''#!/usr/bin/env python3
+import json, os, runpy, sys
+open(os.environ["PUSH_RESCUE_LOG"], "a").write(json.dumps({
+    "argv": sys.argv[1:],
+    "tokens": [os.environ.get("PUSH_TOKEN", ""), os.environ.get("PUSH_TOKEN_RETRY", "")],
+}) + "\n")
+here = os.path.dirname(os.path.abspath(__file__))
+sys.argv[0] = os.path.join(here, "push_rescue_real.py")
+runpy.run_path(sys.argv[0], run_name="__main__")
+'''
+
+
 class AGuardThatDiesIsNoVerdictOnTheMerge(_RescueCase):
     """A guard that exits non-zero with no `guard refused` line has judged
     nothing: the rescue says it failed, never that the merge was one-sided,
-    and still pushes nothing."""
+    pushes nothing — and, unlike a refusal, keeps the round's work as a patch,
+    because unjudged work is not the one-sided copy a refusal withholds
+    (DRE-3098: the runner is never the last copy)."""
 
     def _crashed(self, mode, work):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         self.ws = _Scratch(stack, main_touches_design=False)
         self.ws.install_hook(mode)
-        work(self.ws)
+        self.before = self.ws.remote_head()
+        commit = work(self.ws)
+        scripts = self.ws.work / ".bureau-pipeline" / "scripts"
+        shutil.copy(SCRIPTS / "push_rescue.py", scripts / "push_rescue_real.py")
+        (scripts / "push_rescue.py").write_text(PUSH_RESCUE_RECORDER)
         self.ws.crash_the_guard()
+        self.assertNotEqual(self.ws.push().returncode, 0, "the hook let an unjudged push through")
         done = self.rescue()
-        self.assertFalse([l for l in self.ws.output_lines() if l.startswith("conflict_refused=")],
-                         self.ws.output_lines())
-        failed = [l for l in self.ws.output_lines() if l.startswith("guard_failed=")]
-        self.assertEqual(failed, [f"guard_failed={GUARD_CRASH}"], self.ws.output_lines())
-        self.assertEqual(self.ws.rescue_calls(), [], "push_rescue.py ran past a guard that died")
+        lines = self.ws.output_lines()
+        self.assertFalse([l for l in lines if l.startswith("conflict_refused=")], lines)
+        failed = [l for l in lines if l.startswith("guard_failed=")]
+        self.assertEqual(failed, [f"guard_failed={GUARD_CRASH}"], lines)
         self.assertIn("failed", done.stdout)
         self.assertNotIn("refused this run's merge", done.stdout)
+        # Nothing reached the remote: the rescue was handed no credential.
+        self.assertEqual(self.ws.remote_head(), self.before,
+                         "an unjudged commit reached the remote branch")
+        calls = self.ws.rescue_calls()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0]["tokens"], ["", ""],
+                         "push_rescue.py was handed a credential past a guard that died")
+        self.assertEqual(calls[0]["argv"][:1], ["rescue"])
+        for flag, value in (("--branch", BRANCH), ("--existing-pr", str(PR)),
+                            ("--base", self.ws.start)):
+            self.assertEqual(calls[0]["argv"][calls[0]["argv"].index(flag) + 1], value)
+        # The round's work is kept: the patch is written and named for the upload.
+        patch = self.ws.dir / f"rescue-{CARD}.patch"
+        self.assertIn(f"patch={patch}", lines)
+        self.assertTrue(patch.is_file() and patch.read_text().strip(), "no patch of the round's work")
+        self.assertIn("pushed=false", lines)
+        sidecar = self.ws.outputs().get("sidecar", "")
+        self.assertTrue(sidecar and Path(sidecar).is_file(), lines)
+        self.assertEqual(json.loads(Path(sidecar).read_text()).get("branch"), BRANCH)
+        return commit
 
     def test_fix_mode(self):
         self._crashed("fix", lambda ws: ws.clean_commit())
 
     def test_conflict_mode(self):
         self._crashed("conflict", lambda ws: ws.clean_merge())
+
+    def test_a_refusal_still_keeps_nothing_beside_it(self):
+        """The distinction is the whole point: the same workspace shape, the
+        guard alive and refusing, keeps nothing at all."""
+        self.assert_refused_and_kept_nothing(self.ws.whole_side_merge())
 
 
 class TheConflictRescueOfACleanMergeIsToday(_RescueCase):
@@ -612,7 +660,7 @@ class _Report:
 
 
 def _report(*, refused, mode="conflict", attempt="2", card=cnp.CARD,
-            unset=False, guard_failed="") -> _Report:
+            unset=False, guard_failed="", patch="") -> _Report:
     """The real report_fix_result.sh: the runner holds a commit beyond
     PRE_SHA, the pull request's head is still PRE_SHA, and the rescue wrote
     no patch."""
@@ -653,7 +701,7 @@ def _report(*, refused, mode="conflict", attempt="2", card=cnp.CARD,
                    **_report_env(td, mode))
         env.update(PRE_SHA=pre, ATTEMPT=attempt, CARD=card, RUN_ID=cnp.RUN_ID,
                    RUN_URL=cnp.RUN_URL, RESCUE_LOCAL_WORK="true", RESCUE_PUSHED="",
-                   RESCUE_PATCH="", RESCUE_ARTIFACT=cnp.ARTIFACT,
+                   RESCUE_PATCH=patch, RESCUE_ARTIFACT=cnp.ARTIFACT,
                    RESCUE_PUSH_STATUS="", RESCUE_ERROR="",
                    RESCUE_TARGET_BRANCH=cnp.BRANCH,
                    RESCUE_CONFLICT_REFUSED=refused,
@@ -795,6 +843,28 @@ class TheReportSaysTheGuardFailedNotThatTheMergeWasOneSided(unittest.TestCase):
         self.assertNotIn("\n", note.strip())
         self.assertEqual(self._run("fix", card="").result.card_notes, [])
 
+    def test_with_the_work_kept_it_names_the_artifact_and_still_delivers_nothing(self):
+        """The rescue keeps a guard-failed round's work as a patch: the
+        comment says where it is, and that only the push was withheld."""
+        run = _report(refused="", guard_failed=GUARD_CRASH, mode="fix",
+                      patch=f"/tmp/rescue-{cnp.CARD}.patch")  # nosec B108 — a name, never opened
+        self.assertEqual(run.result.proc.returncode, 0,
+                         run.result.proc.stdout + run.result.proc.stderr)
+        self.assertEqual(len(run.comments), 1, run.comments)
+        body = run.comments[0]
+        self.assertTrue(body.splitlines()[0].startswith(FIX_FAILED_OPENING), body)
+        self.assertIn(f"artifact `{cnp.ARTIFACT}`", body)
+        self.assertIn("only the push was withheld", body)
+        self.assertIn(cnp.RUN_URL, body)
+        for claim in ("kept one whole side", "on purpose", "no copy"):
+            self.assertNotIn(claim, body)
+        self.assertFalse([c for c in run.script_calls if c[0] == "deliver_rescue.py"],
+                         run.script_calls)
+        self.assertEqual(run.result.parks, [])
+        note = run.result.card_notes[0][-1]
+        self.assertIn("kept", note)
+        self.assertNotIn("\n", note.strip())
+
     def test_it_spends_the_attempt(self):
         posted = self._run("fix").comments[0]
         earlier = [_rest(WORKER, "🔧 Fix attempt 1 pushed — CI and critic review re-running.")]
@@ -882,6 +952,11 @@ class TheGuideExplainsAConflictStop(unittest.TestCase):
         self.assertIn("one whole side", self.section)
         self.assertIn("neither rescued nor saved", self.section)
         self.assertIn("by hand", self.section)
+
+    def test_it_says_a_guard_that_fails_keeps_the_work(self):
+        self.assertIn("A guard that fails is not a refusal", self.section)
+        self.assertIn("the work is kept", self.section)
+        self.assertIn("only the push is withheld", self.section)
 
 
 if __name__ == "__main__":
