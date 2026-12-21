@@ -62,6 +62,21 @@ operator's to answer, so the variant words two cases apart:
     accept, so it asks whether to start the review again by hand, push the
     record to a new head, or drop it.
 
+A branch the merge gate holds because it carries work the critic rejected
+on a pull request closed without merging (DRE-10779) is held the same way on
+the first sweep that sees the gate's note at the head, with no re-trigger
+spent (DRE-10802): `compose_rejected_carry(...)` and
+`pr_blocker_rejected_carry(...)`, the same notice, blocker line and key. The
+Finding quotes the note and says how many re-triggers the sweep spent on the
+head before the note named it — none, on the first pass; the Question asks
+whether the branch is rebuilt as the note says or the change dropped; the
+Recommendation is to rebuild it. Of the two routes the note names, merging
+the closed pull request's final head in only adds commits, so the fix agent
+takes it once on an Operator decision; rebuilding the branch without that
+pull request's commits rewrites its history, which needs the force-push the
+fix agent does not have (`unfixable_checks.py` records the same fact for
+commit order), so that route is a person's push.
+
 Neither asks a person to read the change. No text here names the CEO or
 Green Light: every card at the cap is held In Review for the operator.
 
@@ -381,3 +396,131 @@ def pr_blocker_proof_record(*, card, pr_number, head, tag, critic, verifier,
         verifier=verifier, spent=spent, hours=hours,
         gate_note_line=gate_note_line, cap=cap))
     return _blocker(lines, _way_back_record(card), pr_number, head)
+
+
+# --------------------------------------------------------------------------- #
+# the rejected-carry variant (DRE-10802)                                       #
+# --------------------------------------------------------------------------- #
+
+# What the operator decides about a branch the gate holds because it carries
+# work the critic rejected on a pull request closed without merging
+# (DRE-10779): (question, the sweep's pick, why). Rebuilding is a person's
+# pick because the two routes land different work on main — the closed pull
+# request's later work, or none of it.
+_REBUILD = (
+    "Is the branch rebuilt as the gate's note says, or is the change "
+    f"dropped, {_DROP}?",
+    "Rebuild the branch as the gate's note says",
+    "only a new head clears this hold — the branch made to carry the closed "
+    "pull request's final head, or rebuilt without that pull request's "
+    "commits — and which of the two lands the right work on main is yours to "
+    "say",
+)
+
+
+#: The words that tell the rejected-carry question from the review cap's
+#: others on a card or pull request already asked (DRE-10802): a hold
+#: finished on a later sweep says what the first half of it said.
+REJECTED_CARRY_FINDING = (
+    "because the branch carries work the critic rejected on a pull request "
+    "closed without merging")
+
+_NOTE_OPENS = "The gate's note on the pull request reads \""
+_NOTE_CLOSES = "\". The sweep "
+
+
+def rejected_carry_note_in(text) -> str | None:
+    """The gate's note a rejected-carry question already posted quotes, or
+    None when `text` is another variant of the review cap's question."""
+    text = text or ""
+    if REJECTED_CARRY_FINDING not in text:
+        return None
+    line = next((ln for ln in text.split("\n") if _NOTE_OPENS in ln), "")
+    start = line.find(_NOTE_OPENS)
+    end = line.rfind(_NOTE_CLOSES)
+    if start < 0 or end < start + len(_NOTE_OPENS):
+        return None
+    return line[start + len(_NOTE_OPENS):end]
+
+
+def _spent_on_head(spent) -> str:
+    """What the sweep spent on the head before it read the note. `spent`
+    counts the review's and the merge gate's re-trigger receipts on the head
+    together. The loop reads the note before it spends, so a head first seen
+    held this way spent nothing; a head held first in the open form, or
+    nudged for its review before a critic verdict was bound to it, spent
+    what its receipts say."""
+    if not spent:
+        return ("The sweep held it on the first pass, and no re-trigger was "
+                "spent on this head")
+    plural = "" if spent == 1 else "s"
+    return (f"The sweep spent {spent} re-trigger{plural} on this head before "
+            "it read the gate's note, and it spends no more")
+
+
+def rejected_carry_escalation(*, card, pr_number, head, critic, verifier,
+                              carried_note,
+                              spent=0) -> console_escalation.Escalation:
+    """The one reading both rejected-carry texts render. `carried_note` is the
+    first line of the gate's stack note bound to `head`
+    (`reconcile.rejected_carry_hold`). `spent` is the re-trigger receipts
+    already on the card for this head, the review's and the gate's together,
+    so the Finding says what the record says."""
+    question, pick, reason = _REBUILD
+    finding = " ".join((
+        f"The merge gate holds head {head[:7]} of pull request #{pr_number} "
+        f"{REJECTED_CARRY_FINDING}.",
+        f"Standing on it: critic {critic}, verifier {verifier}.",
+        "The gate's note on the pull request reads "
+        f"\"{(carried_note or '').strip()}\".",
+        f"{_spent_on_head(spent)}: the same head reads the same commits and "
+        "holds again.",
+    ))
+    return console_escalation.Escalation(
+        finding=finding,
+        question=question,
+        recommendation=pick,
+        why=f"{reason}; the hold lifts only on a new head, so {NEW_HEAD_WAYS}",
+    )
+
+
+def _way_back_carry(card) -> str:
+    return (
+        f"{card} is held {REVIEW_LANE} for the operator, and the sweep "
+        "re-triggers nothing on this head. The hold lifts on its own once a "
+        "new head lands on the pull request. The two routes the gate's note "
+        "names are not the same work. To merge the closed pull request's "
+        "final head into this branch only adds commits: the fix agent does "
+        "that once on your Operator decision naming that route, and the head "
+        "it pushes lifts the hold. To rebuild this branch without that pull "
+        "request's commits rewrites its history, which needs a force-push "
+        "the fix agent does not have: that route is a person's push, and an "
+        "Operator decision naming it will not produce a head. When the note "
+        "says the hold clears only on a rebuild, the closed pull request's "
+        "final head is the rejected commit, and only a person's push clears "
+        "it. The decision alone lifts nothing. Dropping the change means "
+        f"{_DROP}: the cancel is what lifts the hold, and no comment on this "
+        "card or the pull request does it."
+    )
+
+
+def compose_rejected_carry(*, card, pr_number, head, critic, verifier,
+                           carried_note, spent=0) -> str:
+    """The Linear comment the review lane posts on the card it holds In
+    Review for a rejected carry (DRE-10802) — the review cap's notice and
+    key, so the once-per-head checks read it unchanged."""
+    lines = console_escalation.render(rejected_carry_escalation(
+        card=card, pr_number=pr_number, head=head, critic=critic,
+        verifier=verifier, carried_note=carried_note, spent=spent))
+    notice = f"🚨 {REVIEW_NUDGE_CAP_KEY} PR #{pr_number} @{head}:"
+    return "\n\n".join((notice, lines, _way_back_carry(card), _key(head)))
+
+
+def pr_blocker_rejected_carry(*, card, pr_number, head, critic, verifier,
+                              carried_note, spent=0) -> str:
+    """The fix-loop blocker the same hold posts on the pull request, so a
+    person's Operator decision starts the fix agent once on those words."""
+    lines = console_escalation.render(rejected_carry_escalation(
+        card=card, pr_number=pr_number, head=head, critic=critic,
+        verifier=verifier, carried_note=carried_note, spent=spent))
+    return _blocker(lines, _way_back_carry(card), pr_number, head)
