@@ -411,7 +411,7 @@ posts only the stamp, through `hold.post_stamp`: `dead_run.py park --reason
 A writer other than the hygiene agent that lifts a hold posts the lift line
 through `hold.lift`, after the label comes off:
 
-    🔓 hold lifted: reason=<code> because=<lift-kind or card-closed or operator or triage-repair> by=<writer-file>
+    🔓 hold lifted: reason=<code> because=<lift-kind or card-closed or operator or triage-repair or deferral-routed> by=<writer-file>
 
 `triage-repair` is the Triage repair's own lift (DRE-7178), and no lift kind:
 no sweep reads a fact and lifts on it. `scripts/triage_repair.py apply` lifts
@@ -423,6 +423,14 @@ for the hold — one of three reasons, each declared under `triage_repair_lift`
     🔓 hold lifted: reason=plan-critic-bound because=triage-repair by=triage_repair.py
     🔓 hold lifted: reason=epic-rereview-twice because=triage-repair by=triage_repair.py
     🔓 hold lifted: reason=no-route because=triage-repair by=triage_repair.py
+
+`deferral-routed` is the release train's own lift (DRE-11538), and no lift
+kind either: on a surface that declares `infra`, `release_deferral.file_deferral`
+lifts the `manual` hold of an open deferral card whose newest line the train
+deploys by itself, as it turns the card automatic. A later hand line puts the
+hold back through `hold.apply`, with reason `manual`:
+
+    🔓 hold lifted: reason=manual because=deferral-routed by=scripts/release_deferral.py
 
 The hygiene agent's own lift is its receipt instead: act `hygiene-hold-clear`,
 tag `hyg-hold-cleared`, cause `reason=<code> because=<lift-kind>`.
@@ -686,7 +694,8 @@ without a person before it holds.
 | `.github/workflows/agent-fix.yml` · Escalate checks the loop structurally cannot fix | `unfixable-check-hold` | `unfixable-check` | `new-head` | sweep, fix-dispatch, medic, limit-recovery | The fix run itself, which read the check |
 | `.github/workflows/agent-fix.yml` · Report (`park_for_human` in `scripts/report_fix_result.sh`) | `park_for_human` | `fix-dispute` | `new-head` | sweep, fix-dispatch, medic, limit-recovery | The fix loop's rounds, up to its budget |
 | `scripts/model_adoption_actions.py` · `<module>` (`QUESTION_LABELS`) | `The question card` | `manual` | `manual` | sweep, fix-dispatch, medic, limit-recovery | None — a person, or a writer creating a card already held, chose it |
-| `scripts/release_deferral.py` · `<module>` (`CARD_LABELS`) | `a person finishes it, nothing builds it` | `manual` | `manual` | sweep, fix-dispatch, medic, limit-recovery | None — a person, or a writer creating a card already held, chose it |
+| `scripts/release_deferral.py` · `<module>` (`CARD_LABELS`) | `a person finishes it, nothing builds it` | `manual` | `manual` | sweep, fix-dispatch, medic, limit-recovery | None — a person, or a writer creating a card already held, chose it; the release train lifts it with `because=deferral-routed` when the card's newest line becomes routed (DRE-11538) |
+| `scripts/release_deferral.py` · `file_deferral` (an open card turned to a hand card) | `This card now needs a person:` | `manual` | `manual` | sweep, fix-dispatch, medic, limit-recovery | None — the newest line is one only a person can deploy, so the card is held for a person as a card newly filed for that line is (DRE-11538) |
 | `scripts/linear_ops.py` · `_file_operator_hold` (`subissue`, `oneoff`) | `filed as an operator step` | `operator-step` | `blockers-terminal` | fix-dispatch, medic, limit-recovery | None — the card is filed held by design; the sweep lifts it when every blocker is terminal |
 | `scripts/hand_work_migration.py` · `_convert_one` (`operator-backlog`) | `one card of the operator-backlog pass` | `operator-step` | `blockers-terminal` | fix-dispatch, medic, limit-recovery | None — the card already wears the hold; the pass names the reason a person's label left unsaid |
 | `scripts/repo_held_epics.py` · `_hold` (`hold_pass`) | `Hold one Queued child for the cap` | `wip-cap-held` | `cap-restored` | sweep | None — a cap of 0 is the repo's own hold, and nothing in it is built or promoted until a person restores the cap |
