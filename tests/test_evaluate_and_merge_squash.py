@@ -42,7 +42,9 @@ from test_merge_gate_one_read import (  # noqa: E402
 RECORD_BRANCH = "agent/DRE-8171-proof-record"
 CARD_BRANCH = "agent/DRE-8171-squash-proof-records"
 REPAIR_BRANCH = "repair/main-red-1a2b3c4"
-TRAILING = ["--delete-branch", "--match-head-commit", HEAD]
+# No --delete-branch since DRE-10780: the branch goes after its dependents
+# are retargeted, through scripts/branch_cleanup.py.
+TRAILING = ["--match-head-commit", HEAD]
 
 
 def merge_argv(flag: str) -> list:
@@ -193,7 +195,7 @@ class TheScriptAsksTheOneReaderTest(unittest.TestCase):
         self.assertEqual(len(calls), 2, calls)
         for call in calls:
             with self.subTest(call=call):
-                self.assertIn('"$MERGE_METHOD" --delete-branch --match-head-commit "$SHA"', call)
+                self.assertIn('"$MERGE_METHOD" --match-head-commit "$SHA"', call)
         self.assertIn("proof_record.proof_record_branch", text)
         self.assertNotRegex(text, r"proof-record\)|\*-proof-record")
 

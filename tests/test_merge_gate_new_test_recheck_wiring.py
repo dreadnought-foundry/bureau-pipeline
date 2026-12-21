@@ -630,9 +630,19 @@ def todays_calls(*, base_advance):
     ]
     if base_advance:
         calls.append(["api", f"repos/{REPO}/compare/{MERGE_BASE}...main"])
-    calls.append(["pr", "merge", str(PR), "--merge", "--delete-branch",
-                  "--match-head-commit", HEAD])
+    # No --delete-branch since DRE-10780.
+    calls.append(["pr", "merge", str(PR), "--merge", "--match-head-commit", HEAD])
     return calls
+
+
+def is_branch_cleanup_call(call) -> bool:
+    """A gh call scripts/branch_cleanup.py makes after the merge (DRE-10780):
+    the listing of the pull requests based on the merged branch, their
+    retarget and its confirming read, and the branch's delete."""
+    path = next((a for a in call if a.startswith("repos/")), "")
+    return ("/pulls?state=open&base=" in path or "/git/refs/heads/" in path
+            or (call[:1] == ["api"] and "-f" in call
+                and any(a.startswith("base=") for a in call)))
 
 
 class SwitchOffCostsNothingTest(unittest.TestCase):
@@ -642,9 +652,16 @@ class SwitchOffCostsNothingTest(unittest.TestCase):
 
     def assert_today(self, result, *, base_advance):
         self.assertEqual(result.proc.returncode, 0, result.explain())
-        self.assertEqual(result.calls,
-                         todays_calls(base_advance=base_advance),
+        # Through the merge, today's calls exactly. After it, only the
+        # branch cleanup's own (DRE-10780, tests/test_branch_cleanup.py),
+        # which reads the pull requests based on the merged branch and
+        # deletes it.
+        expected = todays_calls(base_advance=base_advance)
+        self.assertEqual(result.calls[:len(expected)], expected,
                          result.explain())
+        after = result.calls[len(expected):]
+        self.assertEqual([c for c in after if not is_branch_cleanup_call(c)],
+                         [], result.explain())
         self.assertEqual(result.until_reads, [])
         self.assertEqual(result.listing_reads, [])
         self.assertEqual(result.since_run_reads, [])

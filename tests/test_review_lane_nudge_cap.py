@@ -301,8 +301,9 @@ class TestAStackedBaseHoldSpendsNothing:
         pr = _stacked_pr()
         for _ in range(4):
             board.sweep(pr)
-        # The parent merged with --delete-branch: GitHub retargets the child,
-        # and the head does not move.
+        # The parent merged: the merge gate retargets the child onto the
+        # parent's own base before it deletes the branch (DRE-10780), and the
+        # head does not move.
         pr["baseRefName"] = "main"
         nudge, cmd_state, posted = board.sweep(pr)
         nudge.assert_called_once_with("merge-gate.yml", 42)
