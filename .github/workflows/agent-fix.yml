@@ -980,21 +980,23 @@ jobs:
       #     `prepare` again.
       #   undeclared, current — nothing changed and no plan is written.
       #
-      # That is all this step does: no later step reads these outputs yet.
-      # A repo with no declaration on its base is untouched (`undeclared`),
-      # and so is a branch already holding the base (`current`). On `stop`
-      # the branch is left at its head and the agent merges as today. A
-      # declared repo's other two answers are NOT yet as safe as today, and
-      # wait on the sibling cards (DRE-10639, then DRE-10640 and DRE-10641):
+      # Later steps read `answer`: on `stop` the round ends at `Report the
+      # conflict stop` (DRE-10639), and every later step carries the
+      # `answer != 'stop'` conjunct. A repo with no declaration on its base
+      # is untouched (`undeclared`), and so is a branch already holding the
+      # base (`current`); the agent merges as before. On the other two
+      # answers the `Fix` prompt's step 2b reads the plan (DRE-10640):
       #
-      #   partial — the merge is left IN PROGRESS with unmerged paths, and
-      #     the `Fix` prompt's step 2b still says `git merge origin/<base>`,
-      #     which git refuses while MERGE_HEAD exists. Nothing tells the
-      #     agent to read the plan or run `conflict_paths.py rebuild` until
-      #     DRE-10640 lands.
+      #   partial — the merge is left IN PROGRESS with unmerged paths. Step
+      #     2b tells the agent to follow `.bureau-pipeline/conflict-plan.md`,
+      #     not to run `git merge` again (git refuses it while MERGE_HEAD
+      #     exists) or `git merge --abort`, and to run
+      #     `conflict_paths.py rebuild --base origin/<base>` before
+      #     committing when files remain.
       #   committed — the merge commit sits beyond `steps.pr.outputs.head_sha`,
       #     which is `Push rescue`'s base, so that commit is delivered even
-      #     when the agent writes a blocker and pushes nothing.
+      #     when the agent writes a blocker and pushes nothing. That is the
+      #     part still owed, to DRE-10641.
       #
       # THE IDENTITY. Nothing in this job sets a git identity before `Fix`,
       # where claude-code-action writes `claude[bot]` into the checkout from
@@ -1913,6 +1915,30 @@ jobs:
             2b. Check for a merge conflict with the pull request's own base
                branch, ${{ steps.pr.outputs.base_ref }}
                (gh pr view ${{ steps.pr.outputs.number }} --json mergeStateStatus).
+               If .bureau-pipeline/conflict-plan.md exists, the merge is
+               already in progress, started for you by the repo's
+               declaration, and the merge below is not yours to run: do NOT
+               run git merge again, and do NOT run git merge --abort, which
+               throws away the merge it built; follow that file, and never
+               resolve a file it names by taking one whole side (git checkout
+               --ours or --theirs, or checking out the base's copy, except a
+               generated lockfile, which is resolved as below). When it
+               says files remain, resolve them, then run
+               python3 .bureau-pipeline/scripts/conflict_paths.py rebuild --base origin/${{ steps.pr.outputs.base_ref }}
+               before committing, with the Bash tool's timeout set to 600000:
+               the default of 120 seconds is shorter than a rebuild may take,
+               and rebuild stops the command itself at its 540-second limit
+               and reports why.
+               If the pull request is DIRTY, there is no
+               .bureau-pipeline/conflict-plan.md, and, after git fetch origin,
+               git cat-file -e origin/${{ steps.pr.outputs.base_ref }}:.github/bureau/conflict-paths.json
+               succeeds (the base declares its drawings), do NOT merge the
+               base in this round: the merge below is not yours to run. Fix
+               the critic's findings and push them alone. The pull request
+               stays conflicted, and with that push newer than the verdict
+               the next dispatch — the sweep's, within 15 minutes — picks
+               conflict mode, which merges by the declaration. With no
+               declaration on the base, merge it by hand as below.
                If DIRTY: git fetch origin && git merge origin/${{ steps.pr.outputs.base_ref }},
                never the default branch unless it IS the base: a stacked pull
                request's base is another agent branch, and merging the default
