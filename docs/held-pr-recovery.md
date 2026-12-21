@@ -287,7 +287,11 @@ nothing, and the report opens `🔀 Conflict resolution round <n> stopped: the
 declared-file guard failed` (or `🔧 Fix attempt <n> stopped: the
 declared-file guard failed`), quotes the error's last line, and says the
 guard could not judge the work. It claims nothing about the merge, and it
-spends the mode's attempt the same way. The error is in the run's log.
+spends the mode's attempt the same way. The error is in the run's log. Unlike
+a refusal, the work is kept and only the push is withheld: `Push rescue`
+writes the round's commits to the `rescue-<card>.patch` artifact without a
+credential, and the report names it. Nothing hands it to the delivery
+follow-up, because that would push work the guard never judged.
 
 The refused work must not be pushed by hand. It holds the one-sided copy the
 guard exists to keep off the branch. The next conflict round merges the base

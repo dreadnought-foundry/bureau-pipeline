@@ -77,7 +77,8 @@ set -e
 #    Guard-failed (DRE-10641), read right after it. RESCUE_GUARD_FAILED holds
 #    the last line a `conflict_paths.py guard` that exited non-zero WITHOUT a
 #    `guard refused` line wrote: it died before judging the merge, and the
-#    rescue pushed nothing. One comment opening `🔀 Conflict resolution round
+#    rescue pushed nothing but kept the work as a patch (RESCUE_PATCH, the
+#    artifact the comment names). One comment opening `🔀 Conflict resolution round
 #    N stopped: the declared-file guard failed` (conflict mode) or `🔧 Fix
 #    attempt N stopped: the declared-file guard failed` (fix mode), the mode's
 #    own attempt marker, quoting that line and saying the guard could not
@@ -677,8 +678,11 @@ fi
 # The declared-file guard died before it judged the merge (DRE-10641): it
 # exited non-zero with no `guard refused` line, so `Push rescue` pushed
 # nothing — the pre-push hook would refuse the same push — and handed on the
-# error's last line instead of a refusal. This route says the guard failed and
-# claims nothing about the merge. The mode's own attempt marker opens it, so a
+# error's last line instead of a refusal. Unlike a refusal the work is kept:
+# the rescue wrote its patch with no credential in hand, and only the push is
+# withheld, so the comment names the artifact. Nothing goes to
+# `deliver_rescue.py`, which would push work the guard never judged. This
+# route says the guard failed and claims nothing about the merge. The mode's own attempt marker opens it, so a
 # guard that keeps dying ends at that mode's budget rather than looping.
 if [ -n "${RESCUE_GUARD_FAILED:-}" ]; then
   echo "fix route: guard-failed (the declared-file guard died before judging this run's merge)"
@@ -694,13 +698,16 @@ if [ -n "${RESCUE_GUARD_FAILED:-}" ]; then
     printf '%s\n\n' "$FAILED_OPENING — nothing was pushed."
     printf '> %s\n\n' "$RESCUE_GUARD_FAILED"
     printf '%s\n\n' "The guard that checks this run's merge against \`.github/bureau/conflict-paths.json\` stopped with an error, so it could not judge the work, and nothing was pushed rather than deliver work it never checked. Whether the merge kept the declared files intact is not known."
+    if [ -n "$RESCUE_PATCH" ]; then
+      printf '%s\n\n' "The work is kept in artifact \`$RESCUE_ARTIFACT\` on $RUN_URL — only the push was withheld."
+    fi
     printf '%s\n\n' "The error and the guard's full output are in this run's log: $RUN_URL"
     printf '%s\n' "$ANSWERS"
   } > "$FAILED_BODY"
   gh pr comment "$PR" --repo "$REPO" --body-file "$FAILED_BODY"
   if [ -n "$CARD" ]; then
     python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
-      "🤖 PR #$PR's $FAILED_WHAT stopped because the declared-file guard failed before it could check the work, so nothing was pushed — the error is in the run log, $RUN_URL." || true
+      "🤖 PR #$PR's $FAILED_WHAT stopped because the declared-file guard failed before it could check the work, so nothing was pushed${RESCUE_PATCH:+ and the work is kept as a run artifact} — the error is in the run log, $RUN_URL." || true
   fi
   exit 0
 fi

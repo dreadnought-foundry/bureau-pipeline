@@ -2482,7 +2482,11 @@ jobs:
           # non-zero with no such line died before judging the merge: it
           # still pushes nothing, as the hook would refuse the push, but
           # writes `guard_failed=` with the error's last line, so the Report
-          # never calls an unjudged merge one-sided.
+          # never calls an unjudged merge one-sided. Unjudged work is not the
+          # one-sided copy a refusal withholds, so it is KEPT (DRE-3098):
+          # `push_rescue.py` runs with no credential at all, which cannot
+          # push and always writes the patch and its sidecar, and `Upload
+          # rescued work` takes them.
           RESCUE_HEAD=$(git rev-parse --verify --quiet "refs/heads/$BRANCH" || true)
           if [ -n "$RESCUE_HEAD" ]; then
             GUARD_ERR="$RUNNER_TEMP/conflict-paths-guard.err"
@@ -2495,8 +2499,13 @@ jobs:
                 echo "conflict_refused=$REFUSED" >> "$GITHUB_OUTPUT"
               else
                 FAILED=$(sed '/^[[:space:]]*$/d' "$GUARD_ERR" | tail -n1)
-                echo "push rescue: the declared-file guard failed without judging this run's merge — pushing nothing and writing no patch (DRE-10641)"
+                echo "push rescue: the declared-file guard failed without judging this run's merge — pushing nothing, keeping the work as a patch (DRE-10641)"
                 echo "guard_failed=${FAILED:-conflict_paths.py guard exited non-zero and wrote nothing}" >> "$GITHUB_OUTPUT"
+                PUSH_TOKEN= PUSH_TOKEN_RETRY= python3 .bureau-pipeline/scripts/push_rescue.py rescue \
+                  --card "$CARD" --repo "$REPO" --base "$PRE_SHA" \
+                  --branch "$BRANCH" --existing-pr "$PR" \
+                  --patch "$RUNNER_TEMP/rescue-$CARD.patch" \
+                  >> "$GITHUB_OUTPUT"
               fi
               exit 0
             fi
