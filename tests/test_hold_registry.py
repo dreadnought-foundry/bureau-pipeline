@@ -125,10 +125,12 @@ class TestTheRealTree:
         # eighteen with the deferred-release card filed held (DRE-5235);
         # nineteen with the held repo's waiting children (DRE-7754);
         # twenty with the planning exit's no-repo refusal (DRE-8145);
-        # twenty-one with the medic's hold on an inherited red main (DRE-8849).
+        # twenty-one with the medic's hold on an inherited red main (DRE-8849);
+        # twenty-two with an open deferral card turned to a hand card
+        # (DRE-11538).
         doc = _real_doc()
         sites = hold.discover()
-        assert len(sites) == 21, [s.where for s in sites]
+        assert len(sites) == 22, [s.where for s in sites]
         for site in sites:
             hits = [r for r in doc["sites"] if hold.row_matches(r, site)]
             assert len(hits) == 1, f"{site.where} ({site.scope}) matches {len(hits)} rows"
