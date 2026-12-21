@@ -277,7 +277,17 @@ comment opening `🔀 Conflict resolution round <n> refused by the
 declared-file guard` (or `🔧 Fix attempt <n> refused by the declared-file
 guard` in fix mode), quoting the guard's line. That comment is the mode's own
 attempt marker, so a refused round spends its attempt and repeated refusals
-end at that mode's budget.
+end at that mode's budget. `Push rescue` asks about the branch it would push,
+`refs/heads/<branch>`, not wherever the agent left `HEAD`, so a run that
+stopped with `HEAD` back at its starting commit is refused the same way.
+
+A guard that fails is not a refusal. When `conflict_paths.py guard` stops
+with an error instead of judging the merge, `Push rescue` still pushes
+nothing, and the report opens `🔀 Conflict resolution round <n> stopped: the
+declared-file guard failed` (or `🔧 Fix attempt <n> stopped: the
+declared-file guard failed`), quotes the error's last line, and says the
+guard could not judge the work. It claims nothing about the merge, and it
+spends the mode's attempt the same way. The error is in the run's log.
 
 The refused work must not be pushed by hand. It holds the one-sided copy the
 guard exists to keep off the branch. The next conflict round merges the base

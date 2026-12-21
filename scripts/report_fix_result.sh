@@ -74,6 +74,15 @@ set -e
 #    be pushed by hand, and names no credential and no artifact. With a card,
 #    one plain card note says the same. No `deliver_rescue.py`, no
 #    `fix_budget.py committed-not-pushed`, no park; exits 0.
+#    Guard-failed (DRE-10641), read right after it. RESCUE_GUARD_FAILED holds
+#    the last line a `conflict_paths.py guard` that exited non-zero WITHOUT a
+#    `guard refused` line wrote: it died before judging the merge, and the
+#    rescue pushed nothing. One comment opening `🔀 Conflict resolution round
+#    N stopped: the declared-file guard failed` (conflict mode) or `🔧 Fix
+#    attempt N stopped: the declared-file guard failed` (fix mode), the mode's
+#    own attempt marker, quoting that line and saying the guard could not
+#    judge the merge — never that it kept one whole side. With a card, one
+#    plain card note. No delivery, no committed-not-pushed marker, no park.
 # 4b. In fix mode, a round that wrote a refutation or a blocker, or left
 #    the head where it started, is classified first by `fix_exit.py
 #    classify`, over the thread as it stands now. A critic APPROVE at the
@@ -174,6 +183,8 @@ set -e
 #   RESCUE_TARGET_BRANCH  the pull request's branch the patch belongs on
 #   RESCUE_CONFLICT_REFUSED  the declared-file guard's first refusal line
 #                    when it refused the rescue's push, empty otherwise
+#   RESCUE_GUARD_FAILED  the last line the declared-file guard wrote when it
+#                    exited non-zero with no refusal line, empty otherwise
 # RUNNER_TEMP, which the runner sets, holds the handoff. GITHUB_RUN_ATTEMPT
 # and RUNNER_NAME, which it also sets, find this job among the attempt's jobs.
 #
@@ -659,6 +670,37 @@ if [ -n "${RESCUE_CONFLICT_REFUSED:-}" ]; then
   if [ -n "$CARD" ]; then
     python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
       "🤖 PR #$PR's $WHAT was refused by the declared-file guard because its merge kept one whole side of a file this repo declares, so nothing was pushed or kept, on purpose — it must not be pushed by hand, and the next conflict round merges by the declaration." || true
+  fi
+  exit 0
+fi
+
+# The declared-file guard died before it judged the merge (DRE-10641): it
+# exited non-zero with no `guard refused` line, so `Push rescue` pushed
+# nothing — the pre-push hook would refuse the same push — and handed on the
+# error's last line instead of a refusal. This route says the guard failed and
+# claims nothing about the merge. The mode's own attempt marker opens it, so a
+# guard that keeps dying ends at that mode's budget rather than looping.
+if [ -n "${RESCUE_GUARD_FAILED:-}" ]; then
+  echo "fix route: guard-failed (the declared-file guard died before judging this run's merge)"
+  if [ "$MODE" = "conflict" ]; then
+    FAILED_OPENING="🔀 Conflict resolution round $ATTEMPT stopped: the declared-file guard failed"
+    FAILED_WHAT="conflict round $ATTEMPT"
+  else
+    FAILED_OPENING="🔧 Fix attempt $ATTEMPT stopped: the declared-file guard failed"
+    FAILED_WHAT="fix attempt $ATTEMPT"
+  fi
+  FAILED_BODY=$(mktemp)
+  {
+    printf '%s\n\n' "$FAILED_OPENING — nothing was pushed."
+    printf '> %s\n\n' "$RESCUE_GUARD_FAILED"
+    printf '%s\n\n' "The guard that checks this run's merge against \`.github/bureau/conflict-paths.json\` stopped with an error, so it could not judge the work, and nothing was pushed rather than deliver work it never checked. Whether the merge kept the declared files intact is not known."
+    printf '%s\n\n' "The error and the guard's full output are in this run's log: $RUN_URL"
+    printf '%s\n' "$ANSWERS"
+  } > "$FAILED_BODY"
+  gh pr comment "$PR" --repo "$REPO" --body-file "$FAILED_BODY"
+  if [ -n "$CARD" ]; then
+    python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
+      "🤖 PR #$PR's $FAILED_WHAT stopped because the declared-file guard failed before it could check the work, so nothing was pushed — the error is in the run log, $RUN_URL." || true
   fi
   exit 0
 fi
