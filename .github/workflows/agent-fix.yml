@@ -1898,6 +1898,29 @@ jobs:
             2b. Check for a merge conflict with the pull request's own base
                branch, ${{ steps.pr.outputs.base_ref }}
                (gh pr view ${{ steps.pr.outputs.number }} --json mergeStateStatus).
+               If .bureau-pipeline/conflict-plan.md exists, the merge is
+               already in progress, started for you by the repo's
+               declaration, and the merge below is not yours to run: do NOT
+               run git merge again, and do NOT run git merge --abort, which
+               throws away the merge it built; follow that file, and never
+               resolve a file it names by taking one whole side (git checkout
+               --ours or --theirs, or checking out the base's copy). When it
+               says files remain, resolve them, then run
+               python3 .bureau-pipeline/scripts/conflict_paths.py rebuild --base origin/${{ steps.pr.outputs.base_ref }}
+               before committing, with the Bash tool's timeout set to 600000:
+               the default of 120 seconds is shorter than a rebuild may take,
+               and rebuild stops the command itself at its 540-second limit
+               and reports why.
+               If the pull request is DIRTY, there is no
+               .bureau-pipeline/conflict-plan.md, and, after git fetch origin,
+               git cat-file -e origin/${{ steps.pr.outputs.base_ref }}:.github/bureau/conflict-paths.json
+               succeeds (the base declares its drawings), do NOT merge the
+               base in this round: the merge below is not yours to run. Fix
+               the critic's findings and push them alone. The pull request
+               stays conflicted, and with that push newer than the verdict
+               the next dispatch — the sweep's, within 15 minutes — picks
+               conflict mode, which merges by the declaration. With no
+               declaration on the base, merge it by hand as below.
                If DIRTY: git fetch origin && git merge origin/${{ steps.pr.outputs.base_ref }},
                never the default branch unless it IS the base: a stacked pull
                request's base is another agent branch, and merging the default
