@@ -507,6 +507,16 @@ REVIEW_NUDGE_DRAFT_KEY = "review-nudge-draft"
 # approved-but-red sweep's re-run count (`canceled_check.RERUN_TAG`) is never
 # read here. Spelled so it matches none of the four keys above.
 REVIEW_NUDGE_CAP_RERUN_KEY = "review-nudge-cap-rerun"
+# A draft the pipeline's own build opened and no build run owns any more is
+# marked ready by the sweep, and the critic started on it (DRE-11613): a build
+# that dies after opening its draft is otherwise finished by nobody, because the
+# critic, the fix loop and the gate all leave a draft alone and the run's own
+# re-run is skipped as a duplicate while the pull request is open. Said once on
+# the card under `orphan-draft-ready #<pr>`. Spelled `_KEY`, not `_TAG`, so
+# pipeline_act does not read it as a declared act (it ships as an
+# `unconverted` row of config/pipeline-acts.json until the console gives it
+# one), and with no `@<head> (` so review_nudges_spent never counts it.
+ORPHAN_DRAFT_READY_KEY = "orphan-draft-ready"
 #: The Verify stub whose runs the cap reads at the head (DRE-9191).
 VERIFY_WORKFLOW = "verify.yml"
 #: A Verify run that ended with no verdict is re-run once per head, long
@@ -6322,7 +6332,9 @@ def pr_for(identifier: str) -> dict | None:
     # without it verdict_bound has nothing to compare and the carry never
     # fires, so the In Review sweep would re-review every carried head.
     # isDraft: the review lane nudges no draft (DRE-6423).
-    fields = "number,url,headRefName,state,comments,headRefOid,baseRefName,isDraft"
+    # author: a draft the worker bot opened and no run owns is marked ready
+    # (DRE-11613); a person's draft is left alone.
+    fields = "number,url,headRefName,state,comments,headRefOid,baseRefName,isDraft,author"
 
     def newest_match(out: str) -> dict | None:
         return card_pr.newest([
@@ -6957,6 +6969,242 @@ def _review_nudge_draft_index(bodies: list[str], head: str) -> int:
         if key in bodies[index]:
             return index
     return -1
+
+
+# ── A draft nobody owns (DRE-11613) ──────────────────────────────────────────
+# The build agent opens its pull request as a draft at its "pushed, CI running"
+# step. A run that dies after that leaves a draft everything else reads as a
+# person's work in progress: the critic and the fix loop skip it (DRE-5801),
+# the gate never merges it, the run's own re-run is skipped as a duplicate
+# because the pull request is open (`dedupe_dispatch.py gate`), and this sweep
+# said only once that it is a draft (DRE-6423). DeltaSolv DRE-11200's #629 sat
+# so until a person marked it ready; agent-bureau DRE-11134's #5171 sat five
+# days In Review with a medic `fix-path` receipt nobody could act on.
+#
+# So the review-lane branch asks first whether the draft is an ORPHAN, and if
+# it is, marks it ready — what `push_rescue.py` already does for a dead run
+# that opened no pull request — and starts the critic. Every condition fails
+# closed: anything unread leaves the draft to today's one note.
+
+#: What `blocker_branch_pr.pr_body(..., legacy=True)` opens its second
+#: paragraph with: the held-branch draft that waits on a person's decision in
+#: Green Light, where marking it ready IS that decision.
+HELD_BRANCH_DRAFT_OPENING = "OPENED AS A DRAFT BY THE SWEEP"
+
+#: The pull request's body and every `ConvertToDraftEvent`'s actor, in one read.
+#: A pull request converted to draft more than a page's worth of times is not
+#: read as whole (`hasNextPage`), and so is never an orphan.
+_DRAFT_TIMELINE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      body
+      timelineItems(itemTypes: [CONVERT_TO_DRAFT_EVENT], first: 100) {
+        pageInfo { hasNextPage }
+        nodes { ... on ConvertToDraftEvent { actor { login } } }
+      }
+    }
+  }
+}
+"""
+
+
+def is_worker_pool_login(login: str | None) -> bool:
+    """Is this GitHub login one of the pipeline's worker bots
+    (`WORKER_BOT_POOL_LOGINS`)? gh reports an App author as `app/<slug>`, the
+    REST shape adds `[bot]` and GraphQL neither — normalised the way
+    `is_dependabot_pr` normalises dependabot's. An empty login (a deleted
+    account, an unread author) is nobody's bot."""
+    bare = (login or "").removeprefix("app/").removesuffix("[bot]")
+    return bool(bare) and bare in WORKER_BOT_POOL_LOGINS
+
+
+def held_branch_draft(body: str | None) -> bool:
+    """Is this the legacy held-branch draft `blocker_branch_pr.py` opens? Read
+    off the body's second paragraph, where that writer puts its opening."""
+    paragraphs = re.split(r"\n[ \t]*\n", (body or "").replace("\r\n", "\n"))
+    return (len(paragraphs) > 1
+            and paragraphs[1].lstrip().startswith(HELD_BRANCH_DRAFT_OPENING))
+
+
+def orphan_draft_already_picked_up(card: dict, number: int | None) -> bool:
+    """Does the card already carry this pull request's `orphan-draft-ready
+    #<number>` line? Read off the comments the sweep already holds, the way
+    `review_nudge_draft_standing` reads its own note, with the number read
+    whole so #62's line is not #629's. It caps the pick-up at once per pull
+    request: anything that puts the pull request back into draft afterwards,
+    a bot included, gets the one draft note instead of a fresh ready mark and
+    critic start every sweep."""
+    if number is None:
+        return False
+    line = re.compile(rf"{re.escape(ORPHAN_DRAFT_READY_KEY)} #{int(number)}(?!\d)")
+    return any(line.search(body) for body in card_comment_bodies(card))
+
+
+def _draft_body_and_converters(number: int) -> tuple[str, list[str | None]]:
+    """The pull request's body and the login of every actor that converted it
+    to draft (None for an actor GitHub no longer names). Raises
+    ReconcileReadError when the answer cannot be read whole."""
+    owner, _, name = REPO.partition("/")
+    out = gh_read("api", "graphql", "-f", f"query={_DRAFT_TIMELINE_QUERY}",
+                  "-f", f"owner={owner}", "-f", f"name={name}",
+                  "-F", f"number={number}")
+    try:
+        data = json.loads(out or "{}")
+        if data.get("errors"):
+            raise ReconcileReadError(f"PR #{number}'s timeline read answered errors")
+        pull = data["data"]["repository"]["pullRequest"]
+        items = pull["timelineItems"]
+        if (items.get("pageInfo") or {}).get("hasNextPage"):
+            raise ReconcileReadError(
+                f"PR #{number}'s draft conversions run past one page")
+        nodes = items.get("nodes") or []
+        if not isinstance(nodes, list):
+            raise TypeError(f"nodes is {type(nodes).__name__}, not a list")
+        actors = [((node or {}).get("actor") or {}).get("login") for node in nodes]
+        body = pull.get("body") or ""
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        # Every read of the answer sits inside this one guard: a connection
+        # GitHub answered null, or any other shape, refuses this card rather
+        # than ending the sweep for every card.
+        raise ReconcileReadError(
+            f"PR #{number}'s timeline answered an unreadable shape ({e})") from e
+    return body, actors
+
+
+def orphan_draft_refusal(card: dict, pr: dict) -> str:
+    """Why this pull request is NOT an orphaned draft, or '' when it is.
+
+    An orphan only when ALL of these hold (DRE-11613): it is open, a draft, on
+    the card's own `agent/<CARD>-…` branch; a worker bot wrote it; no build run
+    for the card is queued or in progress, read the way the dead-run branch
+    reads it (`agent_run_alive`), and read at all; the card carries neither
+    `needs-human` nor an open `🔬 proof-waiting` hold, nor this pull request's
+    own `orphan-draft-ready` line, so a draft is picked up once and a second
+    trip to draft keeps the ordinary note; no person converted it to draft;
+    and it is not the sweep's held-branch draft. The cheap tests go
+    first, so a person's draft costs no request. Every read that fails is a
+    refusal, and is recorded on `_read_failures`."""
+    ident = card["identifier"]
+    number = pr.get("number")
+    head_ref = pr.get("headRefName") or ""
+    if (pr.get("state") or "").upper() != "OPEN" or not pr.get("isDraft"):
+        return "it is not an open draft"
+    if not (card_branch(head_ref) and card_pr.matches_card(head_ref, ident)):
+        return f"its branch {head_ref!r} is not the card's own agent/{ident}-… branch"
+    login = (pr.get("author") or {}).get("login")
+    if not is_worker_pool_login(login):
+        return f"its author ({login or 'unread'}) is not one of the pipeline's worker bots"
+    labels = {(lbl.get("name") or "").lower()
+              for lbl in (card.get("labels") or {}).get("nodes", [])}
+    if HOLD_LABEL in labels:
+        return f"the card carries '{HOLD_LABEL}'"
+    if orphan_draft_already_picked_up(card, number):
+        return (f"the sweep already marked it ready once ({ORPHAN_DRAFT_READY_KEY} "
+                f"#{number}), so its trip back to draft is left to a person")
+    try:
+        holds = _proof_open_holds(card)
+    except ReconcileReadError as e:
+        _read_failures.append(f"{ident} orphan-draft holds: {e}")
+        return f"the card's holds could not be read ({e})"
+    if holds:
+        return f"the card has an open {PROOF_WAITING_TAG} hold"
+    # agent_run_alive reads an unreadable run status as "ask the receipts"; an
+    # unreadable status is recorded on _read_failures, and is a refusal here.
+    reads_before = len(_read_failures)
+    try:
+        alive = agent_run_alive(ident)
+    except Exception as e:  # noqa: BLE001 — an unread card is not a dead run
+        _read_failures.append(f"{ident} orphan-draft liveness: {e}")
+        return f"whether a build run is alive could not be read ({e})"
+    if alive:
+        return "a build run for the card is still queued or in progress"
+    if len(_read_failures) > reads_before:
+        return "whether a build run is alive could not be read from GitHub"
+    refusal = build_run_refusal(ident)
+    if refusal:
+        return refusal
+    try:
+        body, converters = _draft_body_and_converters(number)
+    except ReconcileReadError as e:
+        _read_failures.append(f"{ident} orphan-draft timeline: {e}")
+        return f"its timeline could not be read ({e})"
+    people = [who for who in converters if not is_worker_pool_login(who)]
+    if people:
+        return f"a person ({people[0] or 'an unnamed account'}) converted it to draft"
+    if held_branch_draft(body):
+        return ("it is the sweep's held-branch draft, waiting on a person's "
+                "decision in Green Light")
+    return ""
+
+
+def _gh_write(*args: str) -> tuple[int, str]:
+    """One gh write on the sweep's own App token (GH_TOKEN): its exit code and
+    the head of its stderr. Never raises; the caller records a refusal."""
+    p = subprocess.run(  # nosec B603 B607 — fixed-arg gh call, shell=False
+        ["gh", *args], capture_output=True, text=True, check=False,
+    )
+    return p.returncode, p.stderr.strip()[:400]
+
+
+def mark_pr_ready(number: int) -> bool:
+    """Mark the draft ready for review, and read `isDraft` back. True only on
+    a read-back of `false`; a refused write, an unread read-back or a pull
+    request still a draft is recorded on `_write_failures`, so the sweep goes
+    red and the next one tries again."""
+    rc, err = _gh_write("pr", "ready", str(number), "--repo", REPO)
+    if rc != 0:
+        failure = f"orphan draft: marking PR #{number} ready failed rc={rc}: {err}"
+    else:
+        try:
+            out = gh_read("pr", "view", str(number), "--repo", REPO, "--json", "isDraft")
+            still = json.loads(out or "{}").get("isDraft")
+        except (ReconcileReadError, ValueError, AttributeError) as e:
+            still = f"unread ({e})"
+        if still is False:
+            return True
+        failure = (f"orphan draft: PR #{number} was marked ready but reads back "
+                   f"isDraft={still!r} — not confirmed")
+    _write_failures.append(failure)
+    print(f"ERROR: {failure}", file=sys.stderr)
+    return False
+
+
+def pick_up_orphan_draft(card: dict, pr: dict) -> bool:
+    """DRE-11613: True when this draft was an orphan and the sweep acted on it
+    — marked it ready, started the critic and said so in one card line — or
+    tried to, and recorded the refusal for the next sweep. False when it is
+    not an orphan, and today's one `review-nudge-draft` note is the caller's.
+    """
+    ident = card["identifier"]
+    number = pr["number"]
+    why = orphan_draft_refusal(card, pr)
+    if why:
+        print(f"orphan-draft: {ident} PR #{number} is left as a draft — {why}")
+        return False
+    if not mark_pr_ready(number):
+        return True
+    # GitHub's ready_for_review event is not relied on: a product repo's
+    # review stub may not list it. The critic's per-pull-request concurrency
+    # group collapses a second start into one review.
+    started = _nudge(review_workflow(), number)
+    run_id = dedupe_dispatch.heartbeat_run_id(card_comment_bodies(card))
+    if run_id:
+        ended = (f"the build run that opened this draft has ended "
+                 f"(https://github.com/{REPO}/actions/runs/{run_id})")
+    else:
+        ended = ("no build run could be read off the card as the one that "
+                 "opened this draft")
+    critic = ("the critic was started" if started else
+              "starting the critic failed, so the sweep's review nudge re-triggers it")
+    linear_ops.cmd_comment(
+        ident,
+        f"🧹 Reconcile: {ORPHAN_DRAFT_READY_KEY} #{number} — {ended} and no run "
+        f"owns it, so it was marked ready for review and {critic}.",
+    )
+    print(f"orphan-draft: {ident} PR #{number} marked ready; critic "
+          f"{'started' if started else 'NOT started'}")
+    return True
 
 
 def review_nudge_draft_standing(card: dict, head: str) -> bool:
@@ -23323,6 +23571,12 @@ def main(
                 # can read off the thread and that no merge followed.
                 head = pr.get("headRefOid") or ""
                 if pr.get("isDraft"):
+                    # DRE-11613: a draft the worker bot opened that no build
+                    # run owns any more is marked ready and the critic
+                    # started; nobody else ever finishes it. Any other draft
+                    # gets the note below, as before.
+                    if pick_up_orphan_draft(card, pr):
+                        continue
                     # DRE-6423: the critic skips a draft by design (DRE-5801)
                     # and the gate never merges one, so neither budget is
                     # spent here and a draft at the cap is not handed to a

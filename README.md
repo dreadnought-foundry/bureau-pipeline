@@ -1037,6 +1037,22 @@ says so once per head with a `review-nudge-draft` comment on the card. Only the
 receipts after that comment count, so once the pull request is marked ready the
 budget for the same head starts again from zero.
 
+One kind of draft is picked up instead (DRE-11613): a draft nobody owns. A build
+run that dies after opening its draft leaves it finished by nobody — its own
+re-run is skipped as a duplicate while the pull request is open, and the critic,
+the fix loop and the gate all leave a draft alone. So before the note, the sweep
+asks whether the draft is an orphan: open, a draft, on the card's own `agent/`
+branch, written by one of the worker bots, with no build run for the card
+queued or in progress (and that read actually made), no `needs-human` label
+and no open `🔬 proof-waiting` hold on the card, never converted to draft by a
+person, and not the held-branch draft the sweep opens for a legacy blocker
+note. An orphan is marked ready for review on the sweep's own token, and only a
+read-back of `isDraft: false` counts; then the critic is started and the card
+gets one `orphan-draft-ready #<pr>` line linking the build run that opened the
+draft. A pull request whose line the card already carries is never picked up
+again: if anything puts it back into draft, it gets the one note. A refused or unconfirmed ready mark posts nothing, turns the sweep red,
+and the next sweep tries again. Any other draft gets the one note, as above.
+
 A stacked pull request held on its base spends neither budget either
 (DRE-8503). When the gate's newest hold note at the head is condition B's —
 the base is another branch, waiting to be retargeted — and the pull request is

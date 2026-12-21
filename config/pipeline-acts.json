@@ -2725,6 +2725,13 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "f\"🧹 Reconcile: {ORPHAN_DRAFT_READY_KEY} #{number} — {ended} and no run \"",
+      "kind": "undeclared-act",
+      "means": "A review-lane card whose open pull request is a draft the worker bot opened, on the card's own branch, with no build run for the card queued or in progress, no `needs-human` or open `🔬 proof-waiting` hold, never converted to draft by a person and not the sweep's held-branch draft, has that draft marked ready for review (read back as `isDraft: false`) and the critic started on it; the card says so once under `orphan-draft-ready #<pr>`, linking the build run that opened the draft (DRE-11613). A pull request whose line the card already carries is not picked up again, so a later trip back to draft keeps the one `review-nudge-draft` note, as any other draft does.",
+      "why": "Act-shaped — the sweep marked a pull request ready and started the critic by itself — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first in agent-bureau (docs/pipeline-acts.md), which this card does not own. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act, and with no `@<head> (` so review_nudges_spent never counts it as a review spend. Named here so the debt is countable rather than invisible."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "f\"🔁 {VERIFY_NO_VERDICT_RERUN_KEY} @{head}: the Verify run {run_id} \"",
       "kind": "undeclared-act",
       "means": "A Verify run that ended with no verdict — failed, timed out or canceled, with no Verifier verdict bound to the head — is re-run once per head with `gh run rerun <id> --failed`, after the medic's two retries and, when it died on a GitHub rate limit, an hour after its newest attempt ended, and the pull request says so under `verify-no-verdict-rerun @<head>`, naming the run, the cause and when the attempt ended, instead of waiting hours for the merge-gate nudge cap or a person (DRE-9529).",
