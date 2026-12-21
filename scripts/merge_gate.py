@@ -231,8 +231,10 @@ B. BASE (DRE-8503) — the pull request's own base branch, against the
    stack, and it was re-filed. A merge into a branch that is not the default
    is not a landing, so the gate never makes one: a base that is not the
    default branch is `hold`, naming both, until the pull request is
-   retargeted — GitHub does that itself when the parent merges and its
-   branch is deleted. The workflow posts the hold once per head and reason,
+   retargeted — when the parent merges, the merge gate retargets it onto the
+   parent's own base before it deletes the parent's branch, and deletes the
+   branch only once GitHub confirms the retarget (DRE-10780,
+   scripts/branch_cleanup.py). The workflow posts the hold once per head and reason,
    like any other hold. Either name missing or unreadable is UNKNOWN and
    holds: a blip is never "the base is the default branch". Evaluated after
    2 and 3, so the pull request's own verdicts still speak first, and
@@ -1449,9 +1451,11 @@ def evaluate_base(base_ref, default_branch) -> Optional[Decision]:
     when the branch it merged into merged on and was deleted.
 
     `hold`, never `wait` or `human`: retargeting the pull request is what
-    changes the answer — GitHub does it when the parent merges and its
-    branch is deleted — and the held pull request is reconsidered the way
-    any held one is. The reason is the note's text and its once-per-head
+    changes the answer — when the parent merges, the merge gate retargets it
+    onto the parent's own base before it deletes the parent's branch, and
+    deletes the branch only once GitHub confirms the retarget (DRE-10780) —
+    and the
+    held pull request is reconsidered the way any held one is. The reason is the note's text and its once-per-head
     marker, so it names only the two branches and never a verdict marker.
 
     `None` for `base_ref` is the pre-DRE-8503 caller and gates nothing, the

@@ -7001,10 +7001,20 @@ def stacked_base_hold(pr: dict) -> str | None:
     head's budget on one: no gate nudge, no receipt, no cap, no park. A
     stack can wait on its parent for hours, and three sweeps at the cap
     would otherwise ask the CEO a review-cap question that is not his. Once
-    the base moves — GitHub retargets the child when the parent merges with
-    --delete-branch, and the head does not move — the note names a base the
-    pull request no longer has, and the nudge resumes at the head's unspent
-    budget. The UNKNOWN hold is not this one: a re-read can answer it."""
+    the base moves — when the parent merges, the merge gate retargets the
+    child onto the parent's own base before it deletes the parent's branch,
+    deletes the branch only once GitHub confirms the retarget, and the head
+    does not move (DRE-10780, scripts/branch_cleanup.py) — the note names a
+    base the pull request no longer has, and the nudge resumes at the head's
+    unspent budget. When the retarget failed, the branch is kept: the pull
+    request stays based on it and held, the review lane still spends nothing
+    on it because a re-trigger cannot retarget it, and the gate's
+    `⛓️ retarget-failed:` comment on its card says so and names the base to
+    change it to; once a person changes the base, the nudge resumes as for
+    any retargeted stack. The one case no note reports is a listing of
+    dependents that failed three times: no dependent is known, so the branch
+    stays and only the gate's log line names the failed read. The UNKNOWN
+    hold is not this one: a re-read can answer it."""
     line = gate_hold_note_line(pr)
     head = pr.get("headRefOid") or ""
     found = _GATE_HOLD_NOTE_RE.search(line or "")

@@ -584,54 +584,54 @@ def run_gate_with_cleanup(dependents, refuse=None):
 class TheGateRetargetsBeforeItDeletesTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.run = run_gate_with_cleanup([(CHILD, CHILD_HEAD)])
+        cls.gate = run_gate_with_cleanup([(CHILD, CHILD_HEAD)])
 
     def test_it_merges_and_exits_clean(self):
-        self.assertEqual(self.run.proc.returncode, 0, self.run.explain())
-        self.assertIn("merged PR", self.run.proc.stdout, self.run.explain())
+        self.assertEqual(self.gate.proc.returncode, 0, self.gate.explain())
+        self.assertIn("merged PR", self.gate.proc.stdout, self.gate.explain())
 
     def test_the_merge_carries_no_delete_branch(self):
-        self.assertEqual(len(self.run.merges), 1, self.run.explain())
-        self.assertNotIn("--delete-branch", self.run.merges[0])
-        self.assertIn("--match-head-commit", self.run.merges[0])
+        self.assertEqual(len(self.gate.merges), 1, self.gate.explain())
+        self.assertNotIn("--delete-branch", self.gate.merges[0])
+        self.assertIn("--match-head-commit", self.gate.merges[0])
 
     def test_merge_retarget_confirm_delete_in_that_order(self):
-        kinds = [classify(c) for c in self.run.calls]
+        kinds = [classify(c) for c in self.gate.calls]
         self.assertTrue(is_subsequence(["merge", "retarget", "confirm", "delete"], kinds),
-                        self.run.explain())
+                        self.gate.explain())
 
     def test_the_confirming_read_shows_the_new_base_and_the_branch_goes(self):
-        self.assertEqual(self.run.state["prs"][str(CHILD)]["base"], "main")
-        self.assertEqual([unquote(d) for d in self.run.state["deleted"]], [PARENT])
+        self.assertEqual(self.gate.state["prs"][str(CHILD)]["base"], "main")
+        self.assertEqual([unquote(d) for d in self.gate.state["deleted"]], [PARENT])
 
     def test_the_log_carries_the_cleanup_line(self):
-        self.assertIn("branch cleanup:", self.run.proc.stdout, self.run.explain())
+        self.assertIn("branch cleanup:", self.gate.proc.stdout, self.gate.explain())
 
 
 class TheGateKeepsTheBranchWhenTheRetargetIsRefusedTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.run = run_gate_with_cleanup([(CHILD, CHILD_HEAD)], refuse=REFUSED)
+        cls.gate = run_gate_with_cleanup([(CHILD, CHILD_HEAD)], refuse=REFUSED)
 
     def test_the_merge_still_reads_as_a_merge(self):
-        self.assertEqual(self.run.proc.returncode, 0, self.run.explain())
+        self.assertEqual(self.gate.proc.returncode, 0, self.gate.explain())
 
     def test_no_delete(self):
-        self.assertEqual(self.run.state["deleted"], [], self.run.explain())
-        self.assertNotIn("delete", [classify(c) for c in self.run.calls
+        self.assertEqual(self.gate.state["deleted"], [], self.gate.explain())
+        self.assertNotIn("delete", [classify(c) for c in self.gate.calls
                                     if "/git/refs/" in " ".join(c)])
 
     def test_one_line_on_the_dependent_and_none_on_the_merged_pull_request(self):
-        notes = [r["body"] for r in self.run.state["notes"].get(str(CHILD), [])]
-        self.assertEqual(len(notes), 1, self.run.explain())
+        notes = [r["body"] for r in self.gate.state["notes"].get(str(CHILD), [])]
+        self.assertEqual(len(notes), 1, self.gate.explain())
         self.assertTrue(notes[0].startswith(KEPT_LINE), notes)
-        self.assertFalse([c for c in self.run.comments
-                          if "Merge gate: kept" in c["body"]], self.run.comments)
+        self.assertFalse([c for c in self.gate.comments
+                          if "Merge gate: kept" in c["body"]], self.gate.comments)
 
     def test_one_comment_on_the_dependents_card_and_none_on_the_merged_card(self):
-        comments = [c for c in self.run.linear if c[:1] == ["comment"]]
+        comments = [c for c in self.gate.linear if c[:1] == ["comment"]]
         failed = [c for c in comments if any("retarget-failed" in a for a in c)]
-        self.assertEqual(len(failed), 1, self.run.linear)
+        self.assertEqual(len(failed), 1, self.gate.linear)
         self.assertEqual(failed[0][1], CHILD_CARD)
         self.assertTrue(failed[0][2].startswith(CARD_MARKER))
 
