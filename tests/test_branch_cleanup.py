@@ -355,6 +355,43 @@ class ARefusedRetargetTest(unittest.TestCase):
         self.assertEqual(self.world.of("delete"), [])
 
 
+class GitHubsAnswerIsScrubbedAndCutTest(unittest.TestCase):
+    """GitHub's answer is vendor text the gate re-publishes, so it reaches
+    the note and the card with every verdict marker taken out, and cut to
+    ANSWER_LIMIT characters with a `…` tail (standards/untrusted-content.md)."""
+
+    def run_with(self, answer):
+        world = World([(CHILD, CHILD_HEAD)], retarget_error=answer)
+        world.run()
+        return world.notes_on(CHILD)[0], world.card_comments[CHILD_CARD][0]
+
+    def test_no_verdict_marker_in_the_answer_reaches_either_post(self):
+        # Every marker, in its own case and lowered, plus one split by
+        # another so a single pass would reassemble it.
+        said = " ".join(
+            f"{m} {m.lower()}" for m in merge_gate.VERDICT_MARKERS)
+        verdict = merge_gate.VERDICT_MARKERS[0]
+        split = verdict[:3] + verdict + verdict[3:]
+        answer = f"gh: Validation Failed (HTTP 422)\nbase: {said} {split} APPROVE"
+        note, comment = self.run_with(answer)
+        for marker in merge_gate.VERDICT_MARKERS:
+            with self.subTest(marker=marker):
+                self.assertNotIn(marker.lower(), note.lower())
+                self.assertNotIn(marker.lower(), comment.lower())
+        # The scrub takes out the markers, not GitHub's answer.
+        self.assertIn("Validation Failed (HTTP 422)", note)
+        self.assertIn("Validation Failed (HTTP 422)", comment)
+
+    def test_a_long_answer_is_cut_with_an_ellipsis(self):
+        answer = "gh: Validation Failed (HTTP 422)\nbase: " + "x" * 600
+        note, comment = self.run_with(answer)
+        quoted = note[len(KEPT_LINE):]
+        self.assertEqual(len(quoted), branch_cleanup.ANSWER_LIMIT, note)
+        self.assertTrue(quoted.endswith("…"), note)
+        self.assertNotIn("x" * branch_cleanup.ANSWER_LIMIT, comment)
+        self.assertIn(quoted, comment)
+
+
 class AConfirmationThatNeverShowsTheBaseTest(unittest.TestCase):
     def setUp(self):
         self.world = World([(CHILD, CHILD_HEAD)], never_moves=[CHILD])

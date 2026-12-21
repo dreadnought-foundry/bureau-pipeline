@@ -36,6 +36,7 @@ Three halves:
 import hashlib
 import json
 import os
+import re
 import subprocess  # nosec B404 — fixed argv, our own workflow body
 import sys
 import tempfile
@@ -642,7 +643,10 @@ def is_branch_cleanup_call(call) -> bool:
     path = next((a for a in call if a.startswith("repos/")), "")
     return ("/pulls?state=open&base=" in path or "/git/refs/heads/" in path
             or (call[:1] == ["api"] and "-f" in call
-                and any(a.startswith("base=") for a in call)))
+                and any(a.startswith("base=") for a in call))
+            or (call[:1] == ["api"] and re.search(r"/pulls/\d+$", path)
+                and "--jq" in call
+                and call[call.index("--jq") + 1] == ".base.ref"))
 
 
 class SwitchOffCostsNothingTest(unittest.TestCase):
