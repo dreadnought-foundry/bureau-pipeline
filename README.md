@@ -1049,6 +1049,21 @@ move), the note names a base the pull
 request no longer has, and the next stale sweep re-triggers the gate at the
 head's unspent budget.
 
+A branch the gate holds for a closed pull request's rejected work spends
+neither budget and goes to the operator at once (DRE-10802). When the gate's
+newest closed-form stack note (DRE-10779) is bound to the head — `Merge gate:
+held @<head> for <#list> until the rejected commits are fixed or dropped`,
+qa-bot's and on its first line — and a critic verdict is bound to the head,
+the first stale sweep that sees it re-triggers nothing and holds the card
+`In Review` under the same `review-cap-spent` hold and once-per-head key as
+the cap. A re-trigger would read the same commits and hold again. Its question
+quotes the note, says no re-trigger was spent, and recommends rebuilding the
+branch as the note says. An **Operator decision** on the pull request names the
+route: merge the closed pull request's final head into this branch, or rebuild
+it without that pull request's commits. That decision starts the fix agent
+once, and the new head it pushes lifts the hold. The open form, `held for
+<#list> until approved`, keeps the nudge as before.
+
 ## The plan artifact (DRE-2720)
 
 An epic's CEO-facing output is a published document, not a Linear comment.
