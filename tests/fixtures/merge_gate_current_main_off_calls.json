@@ -92,9 +92,20 @@
    "merge",
    "246",
    "--merge",
-   "--delete-branch",
    "--match-head-commit",
    "4646464646464646464646464646464646464646"
+  ],
+  [
+   "api",
+   "--paginate",
+   "--slurp",
+   "repos/dreadnought-foundry/example/pulls?state=open&base=agent%2Fpr-246&per_page=100"
+  ],
+  [
+   "api",
+   "--method",
+   "DELETE",
+   "repos/dreadnought-foundry/example/git/refs/heads/agent/pr-246"
   ]
  ],
  "absent/live/main-green/hold": [
@@ -400,9 +411,20 @@
    "merge",
    "246",
    "--merge",
-   "--delete-branch",
    "--match-head-commit",
    "4646464646464646464646464646464646464646"
+  ],
+  [
+   "api",
+   "--paginate",
+   "--slurp",
+   "repos/dreadnought-foundry/example/pulls?state=open&base=agent%2Fpr-246&per_page=100"
+  ],
+  [
+   "api",
+   "--method",
+   "DELETE",
+   "repos/dreadnought-foundry/example/git/refs/heads/agent/pr-246"
   ]
  ],
  "absent/live/main-red/merge": [
@@ -498,9 +520,20 @@
    "merge",
    "246",
    "--merge",
-   "--delete-branch",
    "--match-head-commit",
    "4646464646464646464646464646464646464646"
+  ],
+  [
+   "api",
+   "--paginate",
+   "--slurp",
+   "repos/dreadnought-foundry/example/pulls?state=open&base=agent%2Fpr-246&per_page=100"
+  ],
+  [
+   "api",
+   "--method",
+   "DELETE",
+   "repos/dreadnought-foundry/example/git/refs/heads/agent/pr-246"
   ]
  ],
  "absent/live/main-red/hold": [
@@ -806,9 +839,20 @@
    "merge",
    "246",
    "--merge",
-   "--delete-branch",
    "--match-head-commit",
    "4646464646464646464646464646464646464646"
+  ],
+  [
+   "api",
+   "--paginate",
+   "--slurp",
+   "repos/dreadnought-foundry/example/pulls?state=open&base=agent%2Fpr-246&per_page=100"
+  ],
+  [
+   "api",
+   "--method",
+   "DELETE",
+   "repos/dreadnought-foundry/example/git/refs/heads/agent/pr-246"
   ]
  ],
  "absent/prelaunch/main-green/merge": [
@@ -914,9 +958,20 @@
    "merge",
    "246",
    "--merge",
-   "--delete-branch",
    "--match-head-commit",
    "4646464646464646464646464646464646464646"
+  ],
+  [
+   "api",
+   "--paginate",
+   "--slurp",
+   "repos/dreadnought-foundry/example/pulls?state=open&base=agent%2Fpr-246&per_page=100"
+  ],
+  [
+   "api",
+   "--method",
+   "DELETE",
+   "repos/dreadnought-foundry/example/git/refs/heads/agent/pr-246"
   ]
  ],
  "absent/prelaunch/main-green/hold": [
@@ -1232,9 +1287,20 @@
    "merge",
    "246",
    "--merge",
-   "--delete-branch",
    "--match-head-commit",
    "4646464646464646464646464646464646464646"
+  ],
+  [
+   "api",
+   "--paginate",
+   "--slurp",
+   "repos/dreadnought-foundry/example/pulls?state=open&base=agent%2Fpr-246&per_page=100"
+  ],
+  [
+   "api",
+   "--method",
+   "DELETE",
+   "repos/dreadnought-foundry/example/git/refs/heads/agent/pr-246"
   ]
  ],
  "absent/prelaunch/main-red/merge": [
@@ -1794,9 +1860,20 @@
    "merge",
    "246",
    "--merge",
-   "--delete-branch",
    "--match-head-commit",
    "4646464646464646464646464646464646464646"
+  ],
+  [
+   "api",
+   "--paginate",
+   "--slurp",
+   "repos/dreadnought-foundry/example/pulls?state=open&base=agent%2Fpr-246&per_page=100"
+  ],
+  [
+   "api",
+   "--method",
+   "DELETE",
+   "repos/dreadnought-foundry/example/git/refs/heads/agent/pr-246"
   ]
  ],
  "false/live/main-green/hold": [
@@ -2219,9 +2296,20 @@
    "merge",
    "246",
    "--merge",
-   "--delete-branch",
    "--match-head-commit",
    "4646464646464646464646464646464646464646"
+  ],
+  [
+   "api",
+   "--paginate",
+   "--slurp",
+   "repos/dreadnought-foundry/example/pulls?state=open&base=agent%2Fpr-246&per_page=100"
+  ],
+  [
+   "api",
+   "--method",
+   "DELETE",
+   "repos/dreadnought-foundry/example/git/refs/heads/agent/pr-246"
   ]
  ],
  "false/live/main-red/hold": [
@@ -2654,9 +2742,20 @@
    "merge",
    "246",
    "--merge",
-   "--delete-branch",
    "--match-head-commit",
    "4646464646464646464646464646464646464646"
+  ],
+  [
+   "api",
+   "--paginate",
+   "--slurp",
+   "repos/dreadnought-foundry/example/pulls?state=open&base=agent%2Fpr-246&per_page=100"
+  ],
+  [
+   "api",
+   "--method",
+   "DELETE",
+   "repos/dreadnought-foundry/example/git/refs/heads/agent/pr-246"
   ]
  ],
  "false/prelaunch/main-green/hold": [
