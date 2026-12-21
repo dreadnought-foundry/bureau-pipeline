@@ -212,7 +212,14 @@ class _World:
         ), patch.object(
             reconcile.linear_ops, "comment_timeline", side_effect=timeline
         ), patch.object(reconcile.linear_ops, "cmd_state") as cmd_state:
-            reconcile.main()
+            # A recorded write or read failure ends the sweep red (a
+            # SystemExit naming the count), which is how the next sweep
+            # comes to try again. 0 green, 1 red.
+            try:
+                reconcile.main()
+                self.exit_code = 0
+            except SystemExit as e:
+                self.exit_code = 0 if e.code in (0, None) else 1
         self.mocks = mocks
         self.cmd_state = cmd_state
         return posted
@@ -281,6 +288,7 @@ class TestCase1ADeadBuildWithARerun:
         assert _draft_notes(posted) == []
         assert posted == lines, posted  # the one line, and nothing else
         assert reconcile._write_failures == []
+        assert world.exit_code == 0
 
     def test_the_build_run_was_asked_about_before_anything_was_written(self):
         world = _case_1()
@@ -372,6 +380,7 @@ class TestTheReadyMarkIsTheAct:
         assert _critic_starts(world, 629) == []
         assert any("629" in f and "ready" in f for f in reconcile._write_failures), \
             reconcile._write_failures
+        assert world.exit_code == 1
 
     def test_a_read_back_still_draft_posts_nothing_and_starts_nothing(self):
         world = _case_1()
@@ -380,6 +389,7 @@ class TestTheReadyMarkIsTheAct:
         assert _orphan_lines(posted, 629) == []
         assert _critic_starts(world, 629) == []
         assert any("629" in f for f in reconcile._write_failures), reconcile._write_failures
+        assert world.exit_code == 1
 
     def test_an_unreadable_read_back_posts_nothing_and_starts_nothing(self):
         world = _case_1()
@@ -388,6 +398,7 @@ class TestTheReadyMarkIsTheAct:
         assert _orphan_lines(posted, 629) == []
         assert _critic_starts(world, 629) == []
         assert any("629" in f for f in reconcile._write_failures), reconcile._write_failures
+        assert world.exit_code == 1
 
     def test_the_next_sweep_tries_again(self):
         world = _case_1()
