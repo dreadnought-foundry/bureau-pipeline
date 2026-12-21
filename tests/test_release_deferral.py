@@ -1375,8 +1375,8 @@ def test_a_hand_line_turns_an_open_automatic_card_into_a_hand_card(fake, holds):
 
 def test_the_hold_is_written_before_the_description_and_the_comment(
         fake, monkeypatch):
-    """The comment is the line's record: written last, so a write that fails
-    before it leaves the next lap reading the old line and turning again."""
+    """The hold and the description, which the card's kind is read off, are
+    written before the comment, the line's record."""
     import hold
     ident = _automatic_card(fake)
     order: list[str] = []

@@ -72,15 +72,17 @@ by `infra_body`, which says the deploy runs by itself and what stops it
 AN OPEN CARD FOLLOWS ITS NEWEST LINE (DRE-11538). On such a surface, when
 its reason changes, an open card follows its newest line: a routed line
 makes it an automatic card and a hand line makes it a hand card, with its
-label, its description and a comment saying which. The card's kind is read off its
-description, as the train's `_note_started` reads it — `HAND_TOOL` in it is
-a hand card — and the line's kind is `is_infra`. When the two differ, the
-hold is written first (`hold.lift` with `hold.DEFERRAL_ROUTED`, or
-`hold.apply` with `manual`), then the description of a card newly filed for
-the line, then the one comment, which carries the new facts and a paragraph
-opening `This card now deploys itself:` or `This card now needs a person:`. The comment is last because its
-`Deferred line:` is what the next lap reads back: a write that fails before
-it leaves the old line recorded, and the next lap turns the card again.
+label, its description and a comment saying which. The card's kind is read
+off its description, as the train's `_note_started` reads it — `HAND_TOOL`
+in it is a hand card — and the line's kind is `is_infra`. When the two
+differ, the hold is written first (`hold.lift` with `hold.DEFERRAL_ROUTED`,
+or `hold.apply` with `manual`), then the description of a card newly filed
+for the line, then the one comment, which carries the new facts and a
+paragraph opening `This card now deploys itself:` or `This card now needs a
+person:`. The description is written before the comment because the kind is
+read off it: a lap whose comment failed leaves a card that already reads as
+its new kind, and the next lap that reads the reason changed posts only the
+comment.
 
 NO IMPORT OF `release_train`. The train imports this module; importing it
 back would be a cycle. The three strings shared with the train are written
