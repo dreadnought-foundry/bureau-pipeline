@@ -546,6 +546,12 @@
       "printed_by": "scripts/stacked_prs.py",
       "constant": "TAG",
       "when": "every stacked_prs.py gather since DRE-10779, in the merge gate's log"
+    },
+    {
+      "tag": "pytest-temp:",
+      "printed_by": ".github/actions/pytest-temp-in-memory/pytest_temp.py",
+      "constant": "TAG",
+      "when": "every job that calls the shared action pytest-temp-in-memory since DRE-10849: one line in the log of the step `Keep pytest's temp folder in memory`, `pytest-temp: in-memory root=<dir> free_mb=<n>` or `pytest-temp: on-disk reason=<reason>`"
     }
   ],
   "causes": [
