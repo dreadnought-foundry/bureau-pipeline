@@ -1,0 +1,731 @@
+"""A push that kept one whole side of a declared file is refused, and nothing re-delivers it (DRE-10641).
+
+THE FAULT. DeltaSolv PR #193 and PR #194 (2026-12-13): the fix agent's
+conflict rounds settled design files by taking one whole side, and the
+designer repaired every loss by hand. DRE-10607's `conflict_paths.py guard`
+reads the commits about to be pushed and fails on a merge that kept one whole
+side of a declared file, but nothing ran it.
+
+FIX UNDER TEST.
+
+1. The pre-push hook the `Refuse a push onto a merged pull request` step
+   writes runs `conflict_paths.py guard --base origin/<base_ref>`, in both
+   modes. Git's pre-push stdin is captured once and handed to every guard,
+   and the push fails when any one refuses.
+2. `Push rescue` asks the same guard about the one push it would make, and
+   on a refusal writes `conflict_refused=<the guard's first refusal line>`,
+   pushes nothing and writes no patch.
+3. `report_fix_result.sh` reads `RESCUE_CONFLICT_REFUSED` ahead of its
+   `committed` route: one pull request comment opening the mode's own
+   attempt marker, quoting the guard, and naming no credential.
+4. That comment spends the mode's attempt, so repeated refusals end at the
+   mode's budget.
+
+Run: python3 -m pytest tests/test_agent_fix_conflict_guard.py -v
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fix_budget  # noqa: E402
+import fix_handoff  # noqa: E402
+import test_fix_committed_not_pushed as cnp  # noqa: E402
+from test_act_emission_scenario import _checkout, _report_env  # noqa: E402
+
+AGENT_FIX = ROOT / ".github" / "workflows" / "agent-fix.yml"
+HOOK_STEP = "Refuse a push onto a merged pull request"
+RESCUE_STEP = "Push rescue"
+REPORT_STEP = "Report"
+WORKER = "agent-bureau-bot[bot]"
+BRANCH = "agent/DRE-193-deltasolv-tabs"
+REPO = "dreadnought-foundry/deltasolv"
+PR = 193
+CARD = "DRE-193"
+DESIGN = "design/app.pen"
+DECLARATION = {"design_sources": ["design/"], "generated": []}
+GUARD_PREFIX = "conflict-paths: guard refused "
+GUARD_LINE = (f"conflict-paths: guard refused 8df0b8a2 — {DESIGN}: "
+              "no record of the declared merge")
+CONFLICT_OPENING = "🔀 Conflict resolution round 2 refused by the declared-file guard"
+FIX_OPENING = "🔧 Fix attempt 2 refused by the declared-file guard"
+
+#: Stands in for `stranded_fix.py guard`: records the stdin it was handed and
+#: refuses when the test says so.
+STRANDED_STUB = r'''#!/usr/bin/env python3
+import json, os, sys
+data = sys.stdin.read()
+open(os.environ["STRANDED_LOG"], "a").write(json.dumps({"argv": sys.argv[1:], "stdin": data}) + "\n")
+if os.environ.get("STRANDED_REFUSE") == "1":
+    print("stranded stub: refused", file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+'''
+
+#: Stands in for `push_rescue.py`: records every call and pushes nothing.
+PUSH_RESCUE_STUB = r'''#!/usr/bin/env python3
+import json, os, sys
+open(os.environ["PUSH_RESCUE_LOG"], "a").write(json.dumps(sys.argv[1:]) + "\n")
+print("local_work=true")
+sys.exit(0)
+'''
+
+
+def _steps() -> list:
+    return yaml.safe_load(AGENT_FIX.read_text(encoding="utf-8"))["jobs"]["fix"]["steps"]
+
+
+def _step(name: str) -> dict:
+    found = [s for s in _steps() if isinstance(s, dict) and s.get("name") == name]
+    assert len(found) == 1, f"agent-fix.yml has {len(found)} steps named {name!r}"
+    return found[0]
+
+
+def _substitute(text: str, values: dict) -> str:
+    def repl(m):
+        key = m.group(1).strip()
+        assert key in values, f"harness has no value for ${{{{ {key} }}}}"
+        return values[key]
+    out = re.sub(r"\$\{\{([^}]*)\}\}", repl, str(text))
+    assert "${{" not in out
+    return out
+
+
+def _run_git(cwd, *args, env=None, check=True):
+    return subprocess.run(["git", "-c", "commit.gpgsign=false", *args],  # nosec B603 B607
+                          cwd=str(cwd), env=env, capture_output=True, text=True,
+                          check=check)
+
+
+# --------------------------------------------------------------------------
+# the scratch repository: a bare origin, a pull request branch, a base that
+# moved, and a `.bureau-pipeline` holding the real guards
+# --------------------------------------------------------------------------
+class _Scratch:
+
+    def __init__(self, stack, *, declared=True, main_touches_design=True):
+        self.dir = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.origin = self.dir / "origin.git"
+        self.work = self.dir / "work"
+        self.output = self.dir / "github_output"
+        self.output.write_text("")
+        self.stranded_log = self.dir / "stranded.jsonl"
+        self.rescue_log = self.dir / "push_rescue.jsonl"
+        self.refuse_stranded = False
+        _run_git(self.dir, "init", "--bare", "-q", "-b", "main", str(self.origin))
+        _run_git(self.dir, "init", "-q", "-b", "main", str(self.work))
+        self.git("config", "user.email", "bot@example.invalid")
+        self.git("config", "user.name", "bureau bot")
+        if declared:
+            self.write(".github/bureau/conflict-paths.json", json.dumps(DECLARATION))
+        self.write(DESIGN, '{"children": [{"id": "tab", "name": "Tabs"}]}\n')
+        self.write("app.py", "value = 1\n")
+        self.git("commit", "-qm", "base")
+        self.git("remote", "add", "origin", str(self.origin))
+        self.git("push", "-q", "origin", "main")
+        # The pull request's own drawing change, already on GitHub.
+        self.git("checkout", "-qb", BRANCH)
+        self.write(DESIGN, '{"children": [{"id": "tab", "name": "Tabs", "icon": "branch"}]}\n')
+        self.git("commit", "-qm", "design: the branch's icon order")
+        self.git("push", "-q", "origin", BRANCH)
+        # The base moves under the branch.
+        if main_touches_design:
+            self.main_moves(DESIGN, '{"children": [{"id": "tab", "name": "Tabs", "mark": "base"}]}\n')
+        else:
+            self.main_moves("other.py", "other = 1\n")
+        self.git("fetch", "-q", "origin")
+        self.start = self.sha("HEAD")
+        scripts = self.work / ".bureau-pipeline" / "scripts"
+        scripts.mkdir(parents=True)
+        for name in ("conflict_paths.py", "conflict_push_guard.py"):
+            shutil.copy(SCRIPTS / name, scripts / name)
+        (scripts / "stranded_fix.py").write_text(STRANDED_STUB)
+        (scripts / "push_rescue.py").write_text(PUSH_RESCUE_STUB)
+        with open(self.work / ".git" / "info" / "exclude", "a") as fh:
+            fh.write(".bureau-pipeline/\n")
+
+    def env(self) -> dict:
+        env = {**os.environ, "RUNNER_TEMP": str(self.dir),
+               "GITHUB_OUTPUT": str(self.output),
+               "STRANDED_LOG": str(self.stranded_log),
+               "PUSH_RESCUE_LOG": str(self.rescue_log)}
+        env["STRANDED_REFUSE"] = "1" if self.refuse_stranded else "0"
+        return env
+
+    def git(self, *args, check=True):
+        return _run_git(self.work, *args, env=self.env(), check=check)
+
+    def sha(self, ref: str) -> str:
+        return self.git("rev-parse", ref).stdout.strip()
+
+    def write(self, path: str, text: str):
+        full = self.work / path
+        full.parent.mkdir(parents=True, exist_ok=True)
+        full.write_text(text)
+        self.git("add", path)
+
+    def main_moves(self, path: str, text: str):
+        """Another pull request merges into main on GitHub."""
+        other = self.dir / "other"
+        _run_git(self.dir, "clone", "-q", str(self.origin), str(other))
+        (other / path).parent.mkdir(parents=True, exist_ok=True)
+        (other / path).write_text(text)
+        _run_git(other, "add", path)
+        _run_git(other, "-c", "user.email=o@example.invalid", "-c", "user.name=other",
+                 "commit", "-qm", f"main: {path}")
+        _run_git(other, "push", "-q", "origin", "main")
+
+    # ---- the hook -------------------------------------------------------
+    def install_hook(self, mode: str):
+        step = _step(HOOK_STEP)
+        values = {
+            "steps.reader.outputs.token": "reader-token",
+            "github.repository": REPO,
+            "steps.pr.outputs.number": str(PR),
+            "github.workspace": str(self.work),
+            "steps.pr.outputs.mode": mode,
+            "steps.pr.outputs.base_ref": "main",
+            "steps.pr.outputs.head_sha": self.start,
+        }
+        env = {**self.env(),
+               **{k: _substitute(v, values) for k, v in (step.get("env") or {}).items()}}
+        done = subprocess.run(["bash", "-e", "-c", _substitute(step["run"], {})],  # nosec B603 B607
+                              cwd=str(self.work), env=env, capture_output=True, text=True)
+        assert done.returncode == 0, done.stdout + done.stderr
+        self.mode = mode
+
+    def hook_text(self) -> str:
+        hooks = self.git("rev-parse", "--git-path", "hooks").stdout.strip()
+        return (self.work / hooks / "pre-push").read_text()
+
+    def push(self):
+        return self.git("push", "origin", BRANCH, check=False)
+
+    def remote_head(self) -> str:
+        return _run_git(self.dir, "--git-dir", str(self.origin), "rev-parse",
+                        f"refs/heads/{BRANCH}").stdout.strip()
+
+    def stranded_calls(self) -> list:
+        if not self.stranded_log.exists():
+            return []
+        return [json.loads(l) for l in self.stranded_log.read_text().splitlines()]
+
+    # ---- what the agent does --------------------------------------------
+    def whole_side_merge(self) -> str:
+        """The DeltaSolv shape: merge the base, then settle the drawing both
+        sides changed by taking the base's whole copy."""
+        merged = self.git("merge", "-q", "--no-edit", "origin/main", check=False)
+        assert merged.returncode != 0, "the fixture's drawing did not conflict"
+        self.git("checkout", "--theirs", "--", DESIGN)
+        self.git("add", DESIGN)
+        self.git("commit", "-q", "--no-edit")
+        assert len(self.sha("HEAD^@").split()) == 2
+        return self.sha("HEAD")
+
+    def clean_commit(self) -> str:
+        self.write("app.py", "value = 2\n")
+        self.git("commit", "-qm", "fix: answer the review")
+        return self.sha("HEAD")
+
+    def clean_merge(self) -> str:
+        self.git("merge", "-q", "--no-edit", "origin/main")
+        assert len(self.sha("HEAD^@").split()) == 2
+        return self.sha("HEAD")
+
+    # ---- the rescue -----------------------------------------------------
+    def run_rescue(self):
+        step = _step(RESCUE_STEP)
+        base_commit = self.outputs().get("base_commit", "")
+        self.output.write_text("")
+        values = {
+            "steps.pushtoken.outputs.token": "fresh-token",
+            "steps.pushtoken2.outputs.token": "retry-token",
+            "steps.pr.outputs.card": CARD,
+            "github.repository": REPO,
+            "steps.pr.outputs.head_sha": self.start,
+            "steps.pr.outputs.branch": BRANCH,
+            "steps.pr.outputs.number": str(PR),
+            "steps.pr.outputs.mode": self.mode,
+            "steps.pr.outputs.base_ref": "main",
+            "steps.pushguard.outputs.base_commit": base_commit,
+        }
+        env = {**self.env(),
+               **{k: _substitute(v, values) for k, v in (step.get("env") or {}).items()}}
+        return subprocess.run(["bash", "-e", "-c", _substitute(step["run"], values)],  # nosec B603 B607
+                              cwd=str(self.work), env=env, capture_output=True, text=True)
+
+    def outputs(self) -> dict:
+        return dict(line.split("=", 1) for line in self.output.read_text().splitlines()
+                    if "=" in line)
+
+    def output_lines(self) -> list:
+        return self.output.read_text().splitlines()
+
+    def rescue_calls(self) -> list:
+        if not self.rescue_log.exists():
+            return []
+        return [json.loads(l) for l in self.rescue_log.read_text().splitlines()]
+
+
+class _Case(unittest.TestCase):
+    MODE = "fix"
+    DECLARED = True
+    MAIN_TOUCHES_DESIGN = True
+
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.ws = _Scratch(stack, declared=self.DECLARED,
+                           main_touches_design=self.MAIN_TOUCHES_DESIGN)
+        self.ws.install_hook(self.MODE)
+        self.before = self.ws.remote_head()
+
+    def assert_refused_by_the_guard(self, pushed, commit):
+        self.assertNotEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)
+        self.assertEqual(self.ws.remote_head(), self.before,
+                         "the refused merge reached the remote branch")
+        self.assertIn(f"{GUARD_PREFIX}{commit[:8]} — {DESIGN}: ", pushed.stderr)
+
+    def assert_pushed(self, pushed, commit):
+        self.assertEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)
+        self.assertEqual(self.ws.remote_head(), commit)
+
+
+# --------------------------------------------------------------------------
+# 1. the hook runs the guard
+# --------------------------------------------------------------------------
+class TheHookRunsTheDeclaredFileGuard(unittest.TestCase):
+
+    def _hook(self, mode):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        ws = _Scratch(stack)
+        ws.install_hook(mode)
+        return ws.hook_text()
+
+    def test_both_modes_run_it_against_the_base(self):
+        for mode in ("fix", "conflict"):
+            with self.subTest(mode=mode):
+                text = self._hook(mode)
+                self.assertRegex(
+                    text, r"conflict_paths\.py'? guard --base '?origin/main'?",
+                    "the pre-push hook does not run conflict_paths.py guard "
+                    "--base origin/<base_ref>")
+
+    def test_stdin_is_read_once_and_every_guard_reads_the_capture(self):
+        for mode in ("fix", "conflict"):
+            with self.subTest(mode=mode):
+                text = self._hook(mode)
+                self.assertEqual(text.count('cat > "$PUSHED"'), 1, text)
+                for line in text.splitlines():
+                    if ".py" in line and "python3" in line:
+                        self.assertIn('< "$PUSHED"', line, line)
+
+    def test_the_conflict_hook_keeps_the_merge_guard_first(self):
+        text = self._hook("conflict")
+        self.assertLess(text.index("conflict_push_guard.py"), text.index("conflict_paths.py"))
+        self.assertLess(text.index("conflict_paths.py"), text.index("stranded_fix.py"))
+
+
+class AFixRoundsWholeSideMergeIsRefused(_Case):
+    MODE = "fix"
+
+    def test_the_push_is_refused_and_the_remote_is_unchanged(self):
+        merge = self.ws.whole_side_merge()
+        self.assert_refused_by_the_guard(self.ws.push(), merge)
+
+    def test_a_clean_commit_is_pushed(self):
+        commit = self.ws.clean_commit()
+        self.assert_pushed(self.ws.push(), commit)
+        calls = self.ws.stranded_calls()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertIn(commit, calls[0]["stdin"])
+
+    def test_the_stranded_guard_still_refuses_with_the_same_stdin(self):
+        commit = self.ws.clean_commit()
+        self.ws.refuse_stranded = True
+        pushed = self.ws.push()
+        self.assertNotEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)
+        self.assertEqual(self.ws.remote_head(), self.before)
+        calls = self.ws.stranded_calls()
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0]["argv"][:1], ["guard"])
+        self.assertEqual(calls[0]["stdin"].split(),
+                         [f"refs/heads/{BRANCH}", commit,
+                          f"refs/heads/{BRANCH}", self.before])
+
+
+class AConflictRoundsWholeSideMergeIsRefused(_Case):
+    """A real merge with the base, so `conflict_push_guard` lets it by: the
+    declared-file guard is the one that refuses."""
+    MODE = "conflict"
+
+    def test_the_push_is_refused_and_the_remote_is_unchanged(self):
+        merge = self.ws.whole_side_merge()
+        pushed = self.ws.push()
+        self.assert_refused_by_the_guard(pushed, merge)
+        self.assertEqual(self.ws.stranded_calls(), [],
+                         "the stranded guard ran after a refusal")
+
+
+class AConflictRoundsCleanMergeIsPushed(_Case):
+    MODE = "conflict"
+    MAIN_TOUCHES_DESIGN = False
+
+    def test_a_merge_touching_no_declared_file(self):
+        merge = self.ws.clean_merge()
+        self.assert_pushed(self.ws.push(), merge)
+        self.assertEqual(len(self.ws.stranded_calls()), 1)
+
+
+class ARepoWithNoDeclarationPushesAsToday(_Case):
+    MODE = "fix"
+    DECLARED = False
+
+    def test_even_a_whole_side_merge_is_pushed(self):
+        merge = self.ws.whole_side_merge()
+        self.assert_pushed(self.ws.push(), merge)
+
+
+# --------------------------------------------------------------------------
+# 2. the rescue does not push a refused merge again
+# --------------------------------------------------------------------------
+class _RescueCase(_Case):
+
+    def rescue(self):
+        done = self.ws.run_rescue()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return done
+
+    def assert_refused_and_kept_nothing(self, merge):
+        pushed = self.ws.push()
+        self.assertNotEqual(pushed.returncode, 0)
+        self.rescue()
+        refused = [l for l in self.ws.output_lines() if l.startswith("conflict_refused=")]
+        self.assertEqual(len(refused), 1, self.ws.output_lines())
+        self.assertTrue(refused[0].startswith(f"conflict_refused={GUARD_PREFIX}{merge[:8]} — "),
+                        refused[0])
+        self.assertIn(DESIGN, refused[0])
+        self.assertEqual(self.ws.rescue_calls(), [], "push_rescue.py ran on a refused merge")
+        self.assertFalse([l for l in self.ws.output_lines() if l.startswith("patch=")])
+        self.assertEqual(self.ws.remote_head(), self.before)
+        self.assertEqual(list(self.ws.dir.glob("rescue-*.patch")), [])
+
+    def assert_rescued_as_today(self):
+        self.rescue()
+        self.assertNotIn("conflict_refused", self.ws.outputs())
+        self.assertEqual(self.ws.rescue_calls(), [[
+            "rescue", "--card", CARD, "--repo", REPO, "--base", self.ws.start,
+            "--branch", BRANCH, "--existing-pr", str(PR),
+            "--patch", str(self.ws.dir / f"rescue-{CARD}.patch")]])
+
+
+class TheConflictRescueKeepsNothingOfARefusedMerge(_RescueCase):
+    MODE = "conflict"
+
+    def test_a_whole_side_merge(self):
+        self.assert_refused_and_kept_nothing(self.ws.whole_side_merge())
+
+
+class TheFixRescueKeepsNothingOfARefusedMerge(_RescueCase):
+    MODE = "fix"
+
+    def test_a_whole_side_merge(self):
+        self.assert_refused_and_kept_nothing(self.ws.whole_side_merge())
+
+    def test_a_clean_commit_is_rescued_as_today(self):
+        self.ws.clean_commit()
+        self.assert_rescued_as_today()
+
+
+class TheConflictRescueOfACleanMergeIsToday(_RescueCase):
+    MODE = "conflict"
+    MAIN_TOUCHES_DESIGN = False
+
+    def test_a_merge_touching_no_declared_file(self):
+        self.ws.clean_merge()
+        self.assert_rescued_as_today()
+
+
+class TheRescueStepSaysWhyItsHookIsNotItsGuard(unittest.TestCase):
+
+    def test_the_report_reads_the_rescue_output(self):
+        env = _step(REPORT_STEP).get("env") or {}
+        self.assertEqual(env.get("RESCUE_CONFLICT_REFUSED"),
+                         "${{ steps.rescue.outputs.conflict_refused }}")
+
+    def test_the_upload_is_gated_on_the_patch(self):
+        self.assertIn("steps.rescue.outputs.patch != ''",
+                      str(_step("Upload rescued work").get("if")))
+
+
+# --------------------------------------------------------------------------
+# 3. the report names the guard, never a credential
+# --------------------------------------------------------------------------
+_WRAPPER = '''#!/usr/bin/env python3
+import json, os, runpy, sys
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if __name__ == "__main__":
+    open({log!r}, "a").write(json.dumps([{name!r}] + sys.argv[1:]) + "\\n")
+    sys.path.insert(0, _HERE)
+    runpy.run_path(os.path.join(_HERE, {real!r}), run_name="__main__")
+else:
+    sys.path.insert(0, _HERE)
+    import importlib
+    sys.modules[__name__] = importlib.import_module({module!r})
+'''
+
+
+def _wrap(scripts: str, name: str, log: str) -> None:
+    """Records every command-line call of `name` and then runs the real one."""
+    module = name[:-3] + "_real"
+    os.rename(os.path.join(scripts, name), os.path.join(scripts, module + ".py"))
+    with open(os.path.join(scripts, name), "w") as fh:
+        fh.write(_WRAPPER.format(log=log, name=name, real=module + ".py", module=module))
+
+
+class _Report:
+    def __init__(self, result, script_calls):
+        self.result = result
+        self.script_calls = script_calls
+
+    @property
+    def comments(self):
+        return self.result.comments
+
+
+def _report(*, refused, mode="conflict", attempt="2", card=cnp.CARD,
+            unset=False) -> _Report:
+    """The real report_fix_result.sh: the runner holds a commit beyond
+    PRE_SHA, the pull request's head is still PRE_SHA, and the rescue wrote
+    no patch."""
+    for path in cnp.RECEIPT_PATHS:
+        if os.path.exists(path):
+            os.remove(path)
+    with tempfile.TemporaryDirectory() as td:
+        cnp._git(td, "init", "-q")
+        cnp._git(td, "commit", "-q", "--allow-empty", "-m", "the round's start")
+        pre = cnp._git(td, "rev-parse", "HEAD")
+        cnp._git(td, "commit", "-q", "--allow-empty", "-m", "merge: kept one side")
+        local = cnp._git(td, "rev-parse", "HEAD")
+        base = _checkout(td)
+        scripts = os.path.join(base, "scripts")
+        linear_log = os.path.join(td, "linear.jsonl")
+        with open(os.path.join(scripts, "linear_ops.py"), "w") as fh:
+            fh.write(cnp.LINEAR_STUB.format(log=linear_log))
+        with open(os.path.join(scripts, "hold.py"), "w") as fh:
+            fh.write("#!/usr/bin/env python3\nimport json, sys\n"
+                     f"open({linear_log!r}, 'a').write(json.dumps(['hold.py'] + sys.argv[1:]) + '\\n')\n")
+        calls_log = os.path.join(td, "scripts.jsonl")
+        for name in ("deliver_rescue.py", "fix_budget.py"):
+            _wrap(scripts, name, calls_log)
+        binary = os.path.join(td, "bin")
+        os.makedirs(binary)
+        with open(os.path.join(binary, "gh"), "w") as fh:
+            fh.write(cnp.GH_STUB)
+        os.chmod(os.path.join(binary, "gh"), 0o755)
+        thread_file = os.path.join(td, "thread.json")
+        with open(thread_file, "w", encoding="utf-8") as fh:
+            json.dump([[]], fh)
+        fix_handoff.open_handoff(td, cnp.REPO, cnp.PR, pre,
+                                 legacy_dir=os.path.join(td, "legacy"))
+        gh_log = os.path.join(td, "gh.jsonl")
+        env = dict(os.environ, PATH=binary + os.pathsep + os.environ["PATH"],
+                   CLASSIFICATION="", DISPATCH_TOKEN="the-workflow-token",
+                   GH_LOG=gh_log, GH_HEAD=pre, GH_THREAD=thread_file, GH_STATE="OPEN",
+                   **_report_env(td, mode))
+        env.update(PRE_SHA=pre, ATTEMPT=attempt, CARD=card, RUN_ID=cnp.RUN_ID,
+                   RUN_URL=cnp.RUN_URL, RESCUE_LOCAL_WORK="true", RESCUE_PUSHED="",
+                   RESCUE_PATCH="", RESCUE_ARTIFACT=cnp.ARTIFACT,
+                   RESCUE_PUSH_STATUS="", RESCUE_ERROR="",
+                   RESCUE_TARGET_BRANCH=cnp.BRANCH,
+                   RESCUE_CONFLICT_REFUSED=refused)
+        if unset:
+            env.pop("RESCUE_CONFLICT_REFUSED")
+        proc = subprocess.run(["bash", cnp.SCRIPT], cwd=td, env=env,
+                              capture_output=True, text=True, timeout=120)
+
+        def lines(path):
+            if not os.path.exists(path):
+                return []
+            with open(path, encoding="utf-8") as fh:
+                return [json.loads(line) for line in fh.read().splitlines()]
+
+        trailer = fix_handoff.attribution(td, cnp.REPO, cnp.PR, pre, card)
+        result = cnp.Result(proc, lines(gh_log), lines(linear_log), trailer, pre, local)
+        return _Report(result, lines(calls_log))
+
+
+class TheReportNamesTheGuardInConflictMode(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.run_ = _report(refused=GUARD_LINE, mode="conflict")
+
+    def test_it_exits_clean(self):
+        proc = self.run_.result.proc
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_exactly_one_comment_opening_the_round_marker(self):
+        self.assertEqual(len(self.run_.comments), 1, self.run_.comments)
+        first = self.run_.comments[0].splitlines()[0]
+        self.assertTrue(first.startswith(CONFLICT_OPENING), first)
+
+    def test_it_quotes_the_guard_and_says_why_and_what_not_to_do(self):
+        body = self.run_.comments[0]
+        self.assertIn(GUARD_LINE, body)
+        self.assertIn("one whole side", body)
+        self.assertIn("nothing was pushed", body)
+        self.assertIn("no copy", body)
+        self.assertIn("on purpose", body)
+        self.assertIn("must not be pushed by hand", body)
+        self.assertIn("next conflict round merges", body)
+
+    def test_it_names_no_credential_status_or_artifact(self):
+        body = self.run_.comments[0]
+        for word in ("credential", "HTTP", "artifact", "GitHub refused"):
+            self.assertNotIn(word, body)
+        self.assertNotIn("fix-run-committed-not-pushed", body)
+
+    def test_it_ends_with_the_answers_line(self):
+        self.assertTrue(self.run_.comments[0].rstrip().endswith(self.run_.result.trailer),
+                        self.run_.comments[0])
+
+    def test_it_delivers_and_counts_nothing_else(self):
+        calls = self.run_.script_calls
+        self.assertFalse([c for c in calls if c[0] == "deliver_rescue.py"], calls)
+        self.assertFalse([c for c in calls if c[:2] == ["fix_budget.py", "committed-not-pushed"]],
+                         calls)
+        self.assertEqual(self.run_.result.dispatches, [])
+
+    def test_one_plain_card_comment(self):
+        notes = self.run_.result.card_notes
+        self.assertEqual(len(notes), 1, self.run_.result.calls)
+        self.assertEqual(notes[0][1], cnp.CARD)
+        note = notes[0][-1]
+        self.assertIn(f"PR #{cnp.PR}", note)
+        self.assertIn("declared-file guard", note)
+        self.assertIn("by hand", note)
+        self.assertNotIn("\n", note.strip())
+
+    def test_nothing_is_parked(self):
+        self.assertEqual(self.run_.result.parks, [])
+
+
+class TheReportNamesTheGuardInFixMode(unittest.TestCase):
+
+    def test_the_fix_attempt_marker_opens_it(self):
+        run = _report(refused=GUARD_LINE, mode="fix")
+        self.assertEqual(run.result.proc.returncode, 0,
+                         run.result.proc.stdout + run.result.proc.stderr)
+        self.assertEqual(len(run.comments), 1, run.comments)
+        first = run.comments[0].splitlines()[0]
+        self.assertTrue(first.startswith(FIX_OPENING), first)
+        self.assertIn(GUARD_LINE, run.comments[0])
+        for word in ("credential", "HTTP", "artifact", "GitHub refused"):
+            self.assertNotIn(word, run.comments[0])
+
+    def test_a_pull_request_with_no_card_posts_no_card_note(self):
+        run = _report(refused=GUARD_LINE, mode="fix", card="")
+        self.assertEqual(len(run.comments), 1, run.comments)
+        self.assertEqual(run.result.card_notes, [])
+
+
+class WithTheVariableEmptyEveryRouteIsTodays(unittest.TestCase):
+
+    def test_the_committed_route_runs_as_before(self):
+        empty = _report(refused="", mode="conflict")
+        unset = _report(refused="", mode="conflict", unset=True)
+        self.assertEqual(len(empty.comments), 1, empty.comments)
+        self.assertTrue(empty.comments[0].startswith("fix-run-committed-not-pushed"),
+                        empty.comments[0])
+        self.assertTrue([c for c in empty.script_calls
+                         if c[:2] == ["fix_budget.py", "committed-not-pushed"]])
+        self.assertEqual(empty.comments, unset.comments)
+        self.assertEqual(empty.result.card_notes, unset.result.card_notes)
+
+
+# --------------------------------------------------------------------------
+# 4. a refused round is counted
+# --------------------------------------------------------------------------
+def _rest(login, body):
+    return {"user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"},
+            "body": body}
+
+
+class ARefusedRoundSpendsItsAttempt(unittest.TestCase):
+
+    def _posted(self, mode):
+        return _report(refused=GUARD_LINE, mode=mode).comments[0]
+
+    def test_conflict_mode(self):
+        earlier = [_rest(WORKER, "🔀 Conflict resolution round 1 pushed — CI and critic review re-running.")]
+        without = fix_budget.decide(earlier, WORKER, mode="conflict", pr=PR)
+        with_it = fix_budget.decide(earlier + [_rest(WORKER, self._posted("conflict"))],
+                                    WORKER, mode="conflict", pr=PR)
+        self.assertEqual(with_it.attempt, without.attempt + 1)
+
+    def test_fix_mode(self):
+        earlier = [_rest(WORKER, "🔧 Fix attempt 1 pushed — CI and critic review re-running.")]
+        without = fix_budget.decide(earlier, WORKER, mode="fix", pr=PR)
+        with_it = fix_budget.decide(earlier + [_rest(WORKER, self._posted("fix"))],
+                                    WORKER, mode="fix", pr=PR)
+        self.assertEqual(with_it.attempt, without.attempt + 1)
+
+    def test_a_person_writing_it_spends_nothing(self):
+        thread = [_rest("mallory", self._posted("conflict"))]
+        out = fix_budget.decide(thread, WORKER, mode="conflict", pr=PR)
+        self.assertEqual(out.attempt, 1)
+
+
+# --------------------------------------------------------------------------
+# 5. the guide
+# --------------------------------------------------------------------------
+class TheGuideExplainsAConflictStop(unittest.TestCase):
+
+    def setUp(self):
+        text = (ROOT / "docs" / "held-pr-recovery.md").read_text(encoding="utf-8")
+        found = re.search(r"^## .*[Cc]onflict stop.*$(.*?)(?=^## )", text, re.M | re.S)
+        self.assertIsNotNone(found, "docs/held-pr-recovery.md has no conflict-stop section")
+        self.section = found.group(0)
+
+    def test_it_points_to_the_declarations_contract(self):
+        self.assertIn("conflict-paths-declaration.md", self.section)
+
+    def test_it_names_each_stop_and_what_releases_it(self):
+        for cause in ("drawings", "rebuild", "declaration"):
+            self.assertIn(f"`{cause}`", self.section)
+        self.assertIn("✋ conflict-stop @", self.section)
+        self.assertIn("designer", self.section)
+        self.assertIn("spends no attempt", self.section)
+        self.assertIn("new commit", self.section)
+        self.assertIn("does nothing", self.section)
+
+    def test_it_says_the_fix_round_leaves_the_merge(self):
+        self.assertIn("next conflict round", self.section)
+
+    def test_it_says_a_whole_side_push_is_refused_and_kept_nowhere(self):
+        self.assertIn("refused by the declared-file guard", self.section)
+        self.assertIn("one whole side", self.section)
+        self.assertIn("neither rescued nor saved", self.section)
+        self.assertIn("by hand", self.section)
+
+
+if __name__ == "__main__":
+    unittest.main()
