@@ -701,9 +701,10 @@ class TheGuideExplainsAConflictStop(unittest.TestCase):
 
     def setUp(self):
         text = (ROOT / "docs" / "held-pr-recovery.md").read_text(encoding="utf-8")
-        found = re.search(r"^## .*[Cc]onflict stop.*$(.*?)(?=^## )", text, re.M | re.S)
+        found = re.search(r"^## [^\n]*[Cc]onflict stop[^\n]*\n(.*?)(?=^## )", text, re.M | re.S)
         self.assertIsNotNone(found, "docs/held-pr-recovery.md has no conflict-stop section")
-        self.section = found.group(0)
+        # One line per sentence fragment is how the doc wraps; read it as prose.
+        self.section = " ".join(found.group(0).split())
 
     def test_it_points_to_the_declarations_contract(self):
         self.assertIn("conflict-paths-declaration.md", self.section)
