@@ -14,7 +14,9 @@ A product repo can now say three things in one optional file:
   pictures, generated name lists,
 - and the **command that rebuilds** the generated ones.
 
-`scripts/conflict_paths.py` is the file's only reader (DRE-10607), and its
+`scripts/conflict_paths.py` is the file's only parser (DRE-10607) — the one
+other reader, `scripts/server_merge_check.py` (below), fetches it over the
+API and parses it with `conflict_paths.parse_declaration` — and its
 `prepare` performs the conflict round's merge by it. Every conflict round of
 the fix loop runs `prepare` before the agent starts (DRE-10608: `agent-fix.yml`'s
 step `Merge the base by the repo's declaration`, id `conflict_paths`, whose
@@ -276,3 +278,10 @@ They run on a branch GitHub can merge cleanly, so a drawing both sides changed
 on different lines can still be merged there with no drawing check and no
 rebuild, and the pre-push `guard` never sees it. DRE-10648 is the follow-up
 that makes those paths leave such a pull request to the conflict round.
+
+The reader they will ask is `scripts/server_merge_check.py` (DRE-10895):
+for one pull request and without a checkout, it reads this file from the
+base's tree and the two compare listings, and answers `clear`, `declined`
+(a declared path changed on both sides, or a compare at GitHub's 300-file
+cap that could hide one) or `unknown` (a read that failed). No path asks
+it yet; the wiring is DRE-10648's other cards.
