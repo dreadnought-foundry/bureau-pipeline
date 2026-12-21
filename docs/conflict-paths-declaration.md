@@ -29,8 +29,10 @@ instruction (DRE-10638) and the `Fix` prompt's step 2b (DRE-10640), to follow
 the plan, not to run `git merge` again, and to run `conflict_paths.py rebuild`
 before committing when files remain; a fix round on a conflicted pull request
 in a declared repo pushes its fixes without merging, and leaves the merge to
-the next, conflict, round. DRE-10641 handles the `committed` merge commit
-that sits beyond the round's starting head, and DRE-10609 writes DeltaSolv's
+the next, conflict, round. Every fix run's pre-push hook, and `Push rescue`
+before it delivers anything, runs `guard` (below) on the commits beyond the
+round's starting head, the declared merge's own `committed` commit included
+(DRE-10641, `docs/held-pr-recovery.md`), and DRE-10609 writes DeltaSolv's
 declaration.
 
 ## The file is read from the base branch
