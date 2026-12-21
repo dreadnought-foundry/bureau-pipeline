@@ -7031,23 +7031,46 @@ def stacked_base_hold(pr: dict) -> str | None:
 #: carries work the critic rejected on a pull request closed without merging.
 REJECTED_CARRY_NOTE_MARKER = "Merge gate: held @"
 
-#: What the gate's open-form stack note opens with (DRE-10779): the same
-#: stack hold while every blocker is open, posted under its own marker. A
-#: reopen posts it after a closed-form note, which stays on the thread.
-_OPEN_STACK_NOTE_MARKER = "Merge gate: held for #"
-
 #: The closed-form marker whole, with the ` — <reason>` the note appends
 #: (scripts/evaluate_and_merge.sh). `<#list>` is written as `stacked_on=`
 #: writes it: `#348`, or `#348, #350`.
 _REJECTED_CARRY_NOTE_RE = re.compile(
     re.escape(REJECTED_CARRY_NOTE_MARKER)
-    + r"(?P<sha>[0-9a-f]{40}) for #\d+(?:, #\d+)* until the rejected commits "
-    r"are fixed or dropped(?: — .*)?")
+    + r"(?P<sha>[0-9a-f]{40}) for (?P<named>#\d+(?:, #\d+)*) until the "
+    r"rejected commits are fixed or dropped(?: — .*)?")
+
+
+def carried_pr_state(number: int) -> str:
+    """GitHub's state for a pull request a closed-form stack note names —
+    `OPEN`, `CLOSED` (closed without merging) or `MERGED` (DRE-10802). Raises
+    ReconcileReadError when the read fails."""
+    return json.loads(gh_read(
+        "pr", "view", str(number), "--repo", REPO, "--json", "state",
+    )).get("state") or ""
+
+
+def _named_pr_still_closed(numbers: list[int]) -> bool:
+    """Is any pull request the note names still closed without merging, read
+    live (DRE-10802)? One that reads CLOSED settles it. A read that fails is
+    said in one line and counts as no answer: unread is not closed
+    (standards/console-honesty.md rule 1)."""
+    for number in numbers:
+        try:
+            state = carried_pr_state(number)
+        except (ReconcileReadError, ValueError, AttributeError) as e:
+            print(f"review-nudge: the state of #{number}, named by the gate's "
+                  f"rejected-carry note, could not be read ({e}) — not read "
+                  "as the hold this pass")
+            continue
+        if state == "CLOSED":
+            return True
+    return False
 
 
 def rejected_carry_hold(pr: dict) -> str | None:
     """The first line of the gate's newest closed-form stack note, when it is
-    bound to the pull request's head — or None (DRE-10802).
+    bound to the pull request's head and a pull request it names is still
+    closed without merging — or None (DRE-10802).
 
     The gate holds a branch that carries work the critic rejected on a pull
     request closed without merging (DRE-10779), and only a new head clears
@@ -7059,24 +7082,32 @@ def rejected_carry_hold(pr: dict) -> str | None:
     first line, as `gate_hold_note_line` reads, so a person quoting the note
     is not it. The open form, `Merge gate: held for <#list> until approved`,
     is not this hold: it clears as the open pull request's review goes on.
-    The newest stack note of either form is the one read, so a closed-form
-    note a reopen has since answered with the open form is not this hold
-    either — the gate has downgraded it, and the nudge resumes."""
+
+    The note alone does not prove the hold still stands. A pull request it
+    names can be reopened, or reopened and merged, and the gate then holds
+    in the open form or not at all — but `gate_note.post_once` writes nothing
+    under a marker that already stands, so after a reopen the closed form
+    can stay the newest stack note on the thread. So a note bound to the
+    head is corroborated, the `stacked_base_hold` way: each pull request it
+    names is read live, and the hold stands only while one of them is
+    `CLOSED`. All open or merged, the gate has downgraded or lifted it, and
+    the nudge resumes. A read that fails is not taken as the hold either:
+    the nudge goes on, and the gate it re-triggers reads the stack itself.
+    Nothing is read for a note that is not bound to the head."""
     head = pr.get("headRefOid") or ""
     for comment in reversed(pr.get("comments") or []):
         body = comment.get("body") or ""
         if not is_qa_bot_comment(comment):
             continue
-        if merge_gate.opens_with_marker(body, _OPEN_STACK_NOTE_MARKER):
-            return None
         if not merge_gate.opens_with_marker(body, REJECTED_CARRY_NOTE_MARKER):
             continue
         line = merge_gate.first_line(body)
         found = _REJECTED_CARRY_NOTE_RE.fullmatch(
             line[line.index(REJECTED_CARRY_NOTE_MARKER):])
-        if found and head and found.group("sha") == head:
-            return line
-        return None
+        if not (found and head and found.group("sha") == head):
+            return None
+        named = [int(n) for n in re.findall(r"#(\d+)", found.group("named"))]
+        return line if _named_pr_still_closed(named) else None
     return None
 
 
@@ -7254,8 +7285,8 @@ def hand_review_nudge_to_person(
     the fix agent does on an Operator decision, or rebuilt without its
     commits, which is a person's push — and the new head is what lifts the
     hold. Its Finding counts the re-trigger receipts already on the card for
-    the head: none on the first pass, more when the head was nudged before
-    the gate's note named it. A hold whose question or blocker is already
+    the head, the review's and the gate's together: none on the first pass,
+    more when the head was nudged before the lane read the gate's note. A hold whose question or blocker is already
     posted is finished in the variant that half says, whatever note is on
     the thread now, so the card and the pull request never disagree.
     """
@@ -7334,9 +7365,16 @@ def hand_review_nudge_to_person(
         )
         if rerun_jobs:
             evidence["rerun_jobs"] = tuple(rerun_jobs)
+        # Both budgets' receipts on the head: a head nudged for its review
+        # before a verdict was bound spent re-triggers too (DRE-10802).
+        both = (_review_nudge_key(REVIEW_NUDGE_KEY, head),
+                _review_nudge_key(GATE_NUDGE_KEY, head))
         carried = dict(card=ident, pr_number=number, head=head, critic=critic,
                        verifier=verifier, carried_note=carried_note,
-                       spent=len(receipts))
+                       spent=sum(
+                           1 for node in linear_ops.window_nodes(
+                               card.get("comments"))
+                           if any(k in (node.get("body") or "") for k in both)))
         if told:
             print(f"review-nudge: {ident} already asked on the card for {head}")
         else:

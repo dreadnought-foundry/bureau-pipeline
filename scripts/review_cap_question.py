@@ -444,16 +444,18 @@ def rejected_carry_note_in(text) -> str | None:
 
 
 def _spent_on_head(spent) -> str:
-    """What the sweep spent on the head before the note named it. The loop
-    reads the note before it spends, so a head first seen held this way
-    spent nothing; a head held first in the open form, or nudged before the
-    gate's note named it, spent what its receipts say."""
+    """What the sweep spent on the head before it read the note. `spent`
+    counts the review's and the merge gate's re-trigger receipts on the head
+    together. The loop reads the note before it spends, so a head first seen
+    held this way spent nothing; a head held first in the open form, or
+    nudged for its review before a critic verdict was bound to it, spent
+    what its receipts say."""
     if not spent:
         return ("The sweep held it on the first pass, and no re-trigger was "
                 "spent on this head")
     plural = "" if spent == 1 else "s"
     return (f"The sweep spent {spent} re-trigger{plural} on this head before "
-            "the gate's note named it, and it spends no more")
+            "it read the gate's note, and it spends no more")
 
 
 def rejected_carry_escalation(*, card, pr_number, head, critic, verifier,
@@ -462,8 +464,8 @@ def rejected_carry_escalation(*, card, pr_number, head, critic, verifier,
     """The one reading both rejected-carry texts render. `carried_note` is the
     first line of the gate's stack note bound to `head`
     (`reconcile.rejected_carry_hold`). `spent` is the re-trigger receipts
-    already on the card for this head, so the Finding says what the record
-    says."""
+    already on the card for this head, the review's and the gate's together,
+    so the Finding says what the record says."""
     question, pick, reason = _REBUILD
     finding = " ".join((
         f"The merge gate holds head {head[:7]} of pull request #{pr_number} "
