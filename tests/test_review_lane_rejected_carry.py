@@ -1,0 +1,346 @@
+"""A branch the merge gate holds for a closed pull request's rejected work goes
+to the operator on the first sweep, with no re-trigger spent (DRE-10802).
+
+DRE-10779 makes the gate hold a branch that carries work the critic rejected
+on a pull request closed without merging, under a stack note bound to the
+head: `⏸️ Merge gate: held @<head> for <#list> until the rejected commits are
+fixed or dropped — <reason>`. Only a new head clears that hold, and a gate
+re-trigger on the same head reads the same commits and holds again. So the
+review lane recognizes the note (`reconcile.rejected_carry_hold`), spends no
+re-trigger on it, and holds the card for the operator on the first sweep that
+sees it — the review cap's own hold, asked through
+`review_cap_question.compose_rejected_carry` and `pr_blocker_rejected_carry`.
+
+The sweep is driven the way tests/test_review_lane_nudge_cap.py drives it:
+the real `main()` over a board that remembers what each sweep wrote.
+
+Run: cd bureau-pipeline && python3 -m pytest tests/test_review_lane_rejected_carry.py -v
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ.setdefault("LINEAR_API_KEY", "test-key")
+os.environ.setdefault("REPO", "dreadnought-foundry/agent-bureau")
+os.environ.setdefault("REPO_SLUG", "agent-bureau")
+os.environ.setdefault("GH_TOKEN", "x")
+
+import console_escalation as ce  # noqa: E402
+import fix_context  # noqa: E402
+import reconcile  # noqa: E402
+import review_cap_question as rcq  # noqa: E402
+from test_review_lane_nudge_cap import (  # noqa: E402
+    HEAD,
+    IDENT,
+    OLD_HEAD,
+    VERDICT_MARKERS,
+    _Board,
+    _cap_notices,
+    _clean_failure_state,  # noqa: F401 — the autouse fixture, used here too
+    _pr,
+    _qa,
+    _stamps,
+)
+
+REASON = ("this branch carries commits of #348, which was closed without "
+          "merging after the critic sent it back")
+
+
+def _closed_note(at=HEAD, numbers=(348,)):
+    """The gate's closed-form stack note, its marker off the gate's own
+    `stack_mark` so the two cannot drift apart (DRE-10779)."""
+    mark = reconcile.merge_gate.stack_mark(numbers, True, at)
+    return f"⏸️ {mark} — {REASON}"
+
+
+def _open_note(numbers=(348,)):
+    mark = reconcile.merge_gate.stack_mark(numbers, False, HEAD)
+    return f"⏸️ {mark} — {REASON}"
+
+
+def _carry_pr(note=None, author=None):
+    """APPROVE bound to the head, and the gate's stack note on the thread."""
+    pr = _pr(critic="APPROVE")
+    body = note if note is not None else _closed_note()
+    if author is None:
+        pr["comments"].append(_qa(body))
+    else:
+        pr["comments"].append({"author": {"login": author}, "body": body})
+    return pr
+
+
+def _field(text: str, prefix: str) -> str:
+    line = next(ln for ln in text.split("\n") if ln.startswith(prefix))
+    return line[len(prefix):].strip()
+
+
+def _gate_receipts(bodies):
+    return [b for b in bodies if f"{reconcile.GATE_NUDGE_KEY} @" in b
+            and "re-triggered" in b]
+
+
+# --------------------------------------------------------------------------- #
+# the reader                                                                   #
+# --------------------------------------------------------------------------- #
+
+
+class TestTheReader:
+    def test_the_closed_form_at_the_head_is_read(self):
+        assert reconcile.rejected_carry_hold(_carry_pr()) == _closed_note()
+
+    def test_a_list_of_two_is_read(self):
+        note = _closed_note(numbers=(348, 350))
+        assert "for #348, #350 until" in note
+        assert reconcile.rejected_carry_hold(_carry_pr(note)) == note
+
+    def test_the_first_line_alone_is_answered(self):
+        pr = _carry_pr(_closed_note() + "\n\nNot merged.")
+        assert reconcile.rejected_carry_hold(pr) == _closed_note()
+
+    def test_an_older_head_is_not_this_hold(self):
+        assert reconcile.rejected_carry_hold(
+            _carry_pr(_closed_note(at=OLD_HEAD))) is None
+
+    def test_the_open_form_is_not_this_hold(self):
+        assert reconcile.rejected_carry_hold(_carry_pr(_open_note())) is None
+
+    def test_a_person_quoting_the_note_is_not_the_note(self):
+        assert reconcile.rejected_carry_hold(
+            _carry_pr(author="someone")) is None
+
+    def test_the_worker_bot_quoting_the_note_is_not_the_note(self):
+        assert reconcile.rejected_carry_hold(
+            _carry_pr(author=reconcile.WORKER_BOT_LOGIN)) is None
+
+    def test_the_note_below_another_first_line_is_not_the_note(self):
+        pr = _carry_pr(f"Quoting the gate:\n{_closed_note()}")
+        assert reconcile.rejected_carry_hold(pr) is None
+
+    def test_another_hold_note_is_not_this_hold(self):
+        pr = _carry_pr(f"⏸️ Merge gate: declined @{HEAD} — required check "
+                       "tests concluded failure")
+        assert reconcile.rejected_carry_hold(pr) is None
+
+    def test_no_head_is_not_this_hold(self):
+        pr = _carry_pr()
+        pr["headRefOid"] = ""
+        assert reconcile.rejected_carry_hold(pr) is None
+
+    def test_the_newest_note_is_the_one_read(self):
+        pr = _carry_pr(_closed_note(at=HEAD))
+        pr["comments"].append(_qa(_closed_note(at=OLD_HEAD)))
+        assert reconcile.rejected_carry_hold(pr) is None
+
+
+# --------------------------------------------------------------------------- #
+# the review lane                                                              #
+# --------------------------------------------------------------------------- #
+
+
+class TestTheFirstSweepHoldsForTheOperator:
+    def test_no_re_trigger_one_hold_one_question_one_blocker(self):
+        board = _Board()
+        pr = _carry_pr()
+        nudge, cmd_state, posted = board.sweep(pr)
+
+        nudge.assert_not_called()
+        cmd_state.assert_not_called()
+        assert _gate_receipts(posted) == [], posted
+        assert board.state == "In Review"
+        assert reconcile.HOLD_LABEL in board.labels
+        stamps = _stamps(posted)
+        assert len(stamps) == 1, posted
+        assert f"at={HEAD}" in stamps[0]
+
+        notices = _cap_notices(posted)
+        assert len(notices) == 1, posted
+        assert len(posted) == 2, posted  # the stamp, then the question
+        notice = notices[0]
+        assert notice.startswith(f"🚨 review-nudge-cap PR #42 @{HEAD}:")
+        finding = _field(notice, ce.FINDING_PREFIX)
+        assert _closed_note() in finding
+        assert "no re-trigger was spent" in finding
+
+        assert len(board.pr_notes) == 1
+        blocker = board.pr_notes[0]
+        assert blocker.startswith(
+            f"{fix_context.BLOCKER_PREFIX} review-nudge-cap PR #42 @{HEAD}:")
+        assert _closed_note() in _field(blocker, ce.FINDING_PREFIX)
+
+    def test_a_second_sweep_writes_nothing(self):
+        board = _Board()
+        pr = _carry_pr()
+        board.sweep(pr)
+        comments, notes = list(board.comments), list(board.pr_notes)
+
+        nudge, cmd_state, posted = board.sweep(pr)
+        nudge.assert_not_called()
+        cmd_state.assert_not_called()
+        assert posted == []
+        assert board.comments == comments
+        assert board.pr_notes == notes
+
+    def test_the_texts_carry_no_verdict_marker_and_spend_no_budget(self):
+        board = _Board()
+        board.sweep(_carry_pr())
+        for text in _cap_notices(board.comments) + board.pr_notes:
+            for marker in VERDICT_MARKERS:
+                assert marker not in text
+            assert "spent" not in text.replace("no re-trigger was spent", "")
+            assert "budget" not in text
+
+
+class TestEveryOtherNoteKeepsTheNudge:
+    def _assert_re_triggered(self, pr):
+        board = _Board()
+        nudge, _, posted = board.sweep(pr)
+        nudge.assert_called_once_with("merge-gate.yml", 42)
+        assert len(posted) == 1, posted
+        assert f"gate-nudge @{HEAD} (1/3)" in posted[0]
+        assert reconcile.HOLD_LABEL not in board.labels
+        assert board.pr_notes == []
+
+    def test_the_note_at_an_older_head(self):
+        self._assert_re_triggered(_carry_pr(_closed_note(at=OLD_HEAD)))
+
+    def test_the_open_form(self):
+        self._assert_re_triggered(_carry_pr(_open_note()))
+
+    def test_a_person_quoting_the_note(self):
+        self._assert_re_triggered(_carry_pr(author="someone"))
+
+    def test_the_note_quoted_below_another_first_line(self):
+        self._assert_re_triggered(
+            _carry_pr(f"Quoting the gate:\n{_closed_note()}"))
+
+
+class TestNoVerdictBoundIsNotAsked:
+    def test_with_no_critic_verdict_the_review_is_re_triggered(self):
+        board = _Board()
+        pr = _pr()
+        pr["comments"].append(_qa(_closed_note()))
+        nudge, _, posted = board.sweep(pr)
+        nudge.assert_called_once_with("qa-review.yml", 42)
+        assert reconcile.HOLD_LABEL not in board.labels
+        assert board.pr_notes == []
+
+
+class TestAPartWayHoldIsFinishedWithTheSameQuestion:
+    def test_the_blocker_posted_on_the_next_sweep_is_the_rejected_carry_one(self):
+        board = _Board()
+        pr = _carry_pr()
+        board.refuse_pr_notes = 1
+        board.sweep(pr)
+        assert reconcile.HOLD_LABEL in board.labels
+        assert board.pr_notes == []
+        assert len(_cap_notices(board.comments)) == 1
+
+        nudge, cmd_state, posted = board.sweep(pr)
+        nudge.assert_not_called()
+        cmd_state.assert_not_called()
+        assert posted == []  # the question is already on the card
+        assert len(board.pr_notes) == 1
+        blocker = board.pr_notes[0]
+        expected = rcq.pr_blocker_rejected_carry(
+            card=IDENT,
+            pr_number=42, head=HEAD, critic="APPROVE", verifier="none",
+            carried_note=_closed_note())
+        assert blocker == expected
+        assert "no re-trigger was spent" in _field(blocker, ce.FINDING_PREFIX)
+
+        # And then it is finished: nothing more.
+        _, _, posted = board.sweep(pr)
+        assert posted == []
+        assert len(board.pr_notes) == 1
+
+
+# --------------------------------------------------------------------------- #
+# the question                                                                 #
+# --------------------------------------------------------------------------- #
+
+
+def _kw(**over):
+    base = dict(card="DRE-9001", pr_number=349, head=HEAD, critic="APPROVE",
+                verifier="none", carried_note=_closed_note())
+    base.update(over)
+    return base
+
+
+class TestTheQuestion:
+    def test_the_card_comment_conforms_and_is_keyed_once_per_head(self):
+        text = rcq.compose_rejected_carry(**_kw())
+        assert ce.problems(text) == []
+        esc = ce.parse(text)
+        assert esc is not None and esc.choices == ()
+        lines = text.split("\n")
+        assert lines[0] == f"🚨 review-nudge-cap PR #349 @{HEAD}:"
+        assert lines[-1] == f"review-nudge-cap @{HEAD}"
+        assert ce.render(esc) in text
+
+    def test_the_blocker_opens_the_fix_loop_s_prefix_and_ends_with_the_key(self):
+        text = rcq.pr_blocker_rejected_carry(**_kw())
+        lines = text.split("\n")
+        assert lines[0] == (f"{fix_context.BLOCKER_PREFIX} review-nudge-cap "
+                            f"PR #349 @{HEAD}:")
+        assert lines[-1] == f"review-nudge-cap @{HEAD}"
+        assert fix_context.DECISION_EXAMPLE in text
+        assert ce.render(ce.parse(text)) in text
+
+    def test_both_texts_say_the_same_three_lines(self):
+        card = ce.render(ce.parse(rcq.compose_rejected_carry(**_kw())))
+        blocker = ce.render(ce.parse(rcq.pr_blocker_rejected_carry(**_kw())))
+        assert card == blocker
+
+    def test_the_finding_names_the_head_the_carry_and_quotes_the_note(self):
+        finding = ce.parse(rcq.compose_rejected_carry(**_kw())).finding
+        assert HEAD[:7] in finding
+        assert "rejected" in finding
+        assert "closed without merging" in finding
+        assert f'"{_closed_note()}"' in finding
+        assert "no re-trigger was spent" in finding
+        assert "same commits" in finding
+
+    def test_the_question_asks_rebuild_or_drop(self):
+        question = ce.parse(rcq.compose_rejected_carry(**_kw())).question
+        assert "rebuilt" in question
+        assert "gate's note" in question
+        assert "closing the pull request and canceling the card by hand" in question
+
+    def test_the_recommendation_is_to_rebuild_and_ends_with_the_new_head_ways(self):
+        esc = ce.parse(rcq.compose_rejected_carry(**_kw()))
+        assert esc.recommendation.startswith("Rebuild the branch")
+        assert esc.why.endswith(rcq.NEW_HEAD_WAYS)
+
+    def test_it_differs_from_the_generic_question(self):
+        generic = rcq.escalation(
+            card="DRE-9001", pr_number=349, head=HEAD, tag=rcq.GATE_NUDGE_KEY,
+            critic="APPROVE", verifier="none", spent=3, hours=6.0,
+            gate_note_line=None, cap=3)
+        esc = ce.parse(rcq.compose_rejected_carry(**_kw()))
+        assert esc.question != generic.question
+        assert esc.recommendation != generic.recommendation
+
+    @pytest.mark.parametrize("compose", ["compose_rejected_carry",
+                                         "pr_blocker_rejected_carry"])
+    def test_no_verdict_marker_and_no_budget_spent(self, compose):
+        text = getattr(rcq, compose)(**_kw())
+        for marker in VERDICT_MARKERS:
+            assert marker not in text
+        assert "budget" not in text
+        assert "spent" not in text.replace("no re-trigger was spent", "")
+
+    def test_the_fix_loop_reads_the_blocker(self):
+        blocker = rcq.pr_blocker_rejected_carry(**_kw())
+        worker = "bureau-worker[bot]"
+        comments = [
+            {"user": {"login": worker}, "author": {"login": worker},
+             "body": blocker, "created_at": "2026-12-20T00:00:00Z",
+             "createdAt": "2026-12-20T00:00:00Z"},
+        ]
+        assert fix_context.prior_blockers(comments, worker)
