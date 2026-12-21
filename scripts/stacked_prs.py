@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Which other open pull requests a branch carries — the merge gate's stack
-record (DRE-4103).
+"""Which other pull requests' work a branch carries — the merge gate's stack
+record (DRE-4103, widened by DRE-10779).
 
 THE INCIDENT (2026-09-16 17:08 PT, agent-bureau). Three branches were
 stacked, each built on the one below: #2582 (REQUEST_CHANGES) → #2583
@@ -44,52 +44,143 @@ reads gave the exact answer. Any read that fails stops the check and is
 written in, and the gate holds on it. One difference from the commit list,
 on the safe side: a head that is already in the base also reads as
 carried, so at worst such a pull request is asked for its own APPROVE.
+That open-head reading is unchanged by DRE-10779 except for the one
+narrowing of its listing named in THE RESIDUALS below.
 
-THE RESIDUAL, named rather than left to be found: a parent that moved on
-after the child branched (a fix pushed onto it) has a head the child does
-not carry, so the child's copy of the parent's OLDER commits is not seen
-here. That merge lands those older commits without marking the parent
-merged — the parent stays open and still passes its own gate. Seeing it
-would cost one commit listing per open pull request on every gate wake.
+REJECTED WORK ON A PULL REQUEST THAT HAS NOT MERGED (DRE-10779). On
+2026-12-14 DeltaSolv #349 landed #348's rejected commit `2c3c6117` on
+`main`: #348 had been closed one second before the gate looked, and its
+head had moved on to the fix, so it was neither open nor a carried head.
+The gate's reading now also asks, of every other pull request that has
+not merged and shares history with this branch, open or closed, what the
+critic sent back (R, its newest REQUEST_CHANGES), what it approved after
+that (A) and where the pull request ended (H, its head), and
+`merge_gate.rejected_reading` holds by the card's table. Every test is
+one of four single commits — C's oldest, R, A and H — so no candidate is
+too long to decide:
+
+  * Candidates come from ONE GraphQL listing (`LISTING_QUERY`), newest
+    update first, each with its oldest 100 commits (oldest first, so
+    `nodes[0]` is C's oldest commit). A closed pull request counts only
+    when updated at or after the cutoff — the oldest committer date of
+    this branch's commits — and the listing stops at a page that passes
+    the cutoff and holds nothing open. On a complete record the cutoff is
+    the oldest date in its `commits[]`; on a truncated one it is never
+    that list, because GitHub's unpaged compare lists the range's NEWEST
+    250: `compare/<base>...<head>?per_page=1&page=1` answers the range's
+    oldest commit, and its date is the cutoff. Confirmed on this repo on
+    2026-12-21: `compare/1b214e7…...c0da385` lists 250 of 634 commits from
+    2026-12-10T22:58:26Z, and the paged read answers `56cb7253`, dated
+    2026-12-08T18:59:35Z. The GraphQL `commits` connection lists oldest
+    first (#854: `9ee630c8` then `31d64ad2`, as REST does), and a closed
+    pull request's commits stay readable after its branch is deleted
+    (#854, `agent/DRE-6476-lost-push`, gone from the remote).
+  * Whose thread is read: a candidate whose listed commits meet this
+    branch's (complete record), or whose oldest commit is an ancestor of
+    the head (truncated record, DRE-10751's read). On a complete record a
+    candidate with more commits than its listed 100 (`totalCount`) that
+    meets none of them is asked the same ancestor read, once: its shared
+    commits may all lie past the window, and the window alone would
+    decide it shares nothing. A merged pull request,
+    this one, and a closed one filed from this pull request's own head
+    branch (the same work filed again) are never candidates.
+  * "Carries X" for the hold is a commit this merge would bring into the
+    base. On a complete record that is membership in the three-dot
+    compare's commits. On a truncated one it is the ancestor read AND
+    `compare/<base>...<X>` answering `ahead` or `diverged` — `behind` or
+    `identical` (confirmed on this repo for a merged commit and for `main`
+    itself) is already in the base. So, unlike the open-head reading, the
+    rejected-carry reading leaves out a commit already in the base: a
+    rejected commit `main` already holds would otherwise hold every later
+    long branch, and nothing could lift that hold.
+
+THE RESIDUALS, named rather than left to be found: a parent that moved on
+after the child branched (a fix pushed onto it) and was never sent back
+has a head the child does not carry, so the child's copy of the parent's
+OLDER commits is not seen here; a pull request whose commits are not one
+chain; a pull request force-pushed after its rejection, so that its current
+oldest commit is no longer one R reaches (the branch can then carry R
+without sharing history with C's current commits); and a pull request
+whose oldest commit is already in the base while a later commit before R
+is not, which the branch can carry without carrying R.
+
+One more, on the open-head reading: `open_prs` is no longer every open
+pull request. The REST listing it replaced enumerated them all; the
+GraphQL listing stops at a page that holds nothing open and passes the
+cutoff, so an open pull request last updated before this branch's oldest
+commit is absent from the record. It cannot be a parent the branch
+carries: a head that is one of this branch's commits was committed at or
+after the cutoff, and its pull request was updated when that head was
+pushed, later still (clock skew aside). What it can drop is the
+over-strict case above — a head already in the base reading as carried on
+the longer check — where losing the hold is the right answer.
 
 The gatherer is the one seam here that touches the network. It never
 raises and never fails the gate's step: an unreadable read is written INTO
 the record, and the gate HOLDS on it — never "there are no open pull
-requests" on the strength of a listing that failed.
+requests" on the strength of a listing that failed. A failed listing page,
+cutoff, ancestor or base read, or a candidate's unreadable thread, holds as
+UNKNOWN; so does a record that cannot say what this branch carries (a
+blipped compare) once the listing names any other pull request that has
+not merged. Every read is counted, and `gather` prints the counts on one
+`stack-read:` line (`TAG`).
 
-Record shape (what `gather` writes and `read_stack` reads):
+Record shape (what the merge gate's `gather` writes and `read_stack`
+reads):
 
     {"readable": true,
      "open_prs": [{"number": 2582, "head_sha": "<40-hex>"}, …],
      "comments": {"2582": <gh api --paginate --slurp pages> | null, …},
      "ancestry": {"head_sha": "<40-hex>", "reads": 37,
-                  "checked": {"2582": true, …}, "failed": null | "<why>"}}
+                  "checked": {"2582": true, …}, "failed": null | "<why>"},
+     "rejected": {"head_sha": "<40-hex>" | null, "cutoff": "<ISO>" | null,
+                  "failed": null | "<why>",
+                  "candidates": [{"number": 348, "state": "closed",
+                                  "head_ref": "<branch>",
+                                  "head_sha": "<40-hex>",
+                                  "oldest": "<40-hex>"}, …],
+                  "carries": {"<40-hex>": true, …}},
+     "reads": {"open": 3, "closed_unmerged": 1, "github_reads": 2,
+               "carrying_rejected": [348]}}
 
+`open_prs` holds open pull requests only — the listing's, with this one
+among them — so `stacked_on` never treats a closed one's head as a parent.
 `ancestry` is present only when the compare record was truncated and the
 longer check ran: `checked` maps each other open pull request to whether
 this branch carries its head, `reads` is what the check cost, and `failed`
-names the read that failed (the check stops there).
+names the read that failed (the check stops there). `rejected.candidates`
+are the pull requests whose thread was read for the widened reading;
+`carries` answers point 4's reads, on a truncated record only.
 
-`comments` holds a thread only for a pull request this branch carries —
-an unstacked branch, the ordinary case, costs exactly one listing call.
-`null` is a thread the gatherer could not read. `{"readable": false,
-"detail": …}` is a listing it could not read.
+`comments` holds a thread only for a pull request this branch carries or
+shares history with — an unstacked branch, the ordinary case, costs one
+listing read per page and no thread (plus one ancestor read for each
+candidate longer than its listed window). `null` is a thread the gatherer could
+not read. `{"readable": false, "detail": …}` is a listing it could not
+read. A record with no `rejected` entry is the pre-DRE-10779 shape, and the
+gate reads only open heads from it.
 
-THE SECOND CALLER (DRE-10760). `conflict-check` asks the same question
-before the fix agent's conflict round merges a pull request's base into it:
-a branch that carries another open pull request's head is not merged, so
-that work is never left half-merged. It reuses the listing, `branch_commits`
-and `stacked_on` as they are, reads no comment thread, and answers `clear`,
-`stacked` or `unknown` for scripts/resolve_fix_pr.sh to source.
+THE SECOND CALLER (DRE-10760). `conflict-check` asks only the open-head
+question before the fix agent's conflict round merges a pull request's
+base into it: a branch that carries another open pull request's head is
+not merged, so that work is never left half-merged. A closed pull request
+is not a parent a round can wait for, so it reads exactly what it read
+before DRE-10779: the REST listing of open pull requests
+(`gather_stack(…, read_threads=False)`), `branch_commits` and `stacked_on`
+— no GraphQL listing, no cutoff, no closed candidate and no thread — and
+answers `clear`, `stacked` or `unknown` for scripts/resolve_fix_pr.sh to
+source.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime
 
 # The gh seam is stranded_fix's — one wrapper that turns every failure into
 # `(None, detail)` rather than an exception, the contract this gatherer
@@ -97,6 +188,21 @@ from dataclasses import dataclass, field
 from stranded_fix import _gh  # noqa: F401  (patched in tests)
 
 _SHA_LEN = 40
+
+#: The tag of the one line every `gather` prints (DRE-10779):
+#: `stack-read: open=<n> closed without merging=<n> reads=<n>
+#: carrying rejected=<#list|none>` — the same four values as the record's
+#: `reads` object. config/proof-reach.json holds this printer to its entry.
+TAG = "stack-read:"
+
+
+def stack_read_line(reads: dict) -> str:
+    """The `stack-read:` line for a record's `reads` object."""
+    carrying = ", ".join(f"#{n}" for n in reads.get("carrying_rejected") or [])
+    return (f"{TAG} open={reads.get('open', 0)} "
+            f"closed without merging={reads.get('closed_unmerged', 0)} "
+            f"reads={reads.get('github_reads', 0)} "
+            f"carrying rejected={carrying or 'none'}")
 
 
 @dataclass(frozen=True)
@@ -115,6 +221,34 @@ class Stack:
     comments: dict = field(default_factory=dict)
     detail: str = ""
     ancestry: "Ancestry | None" = None
+    rejected: "Rejected | None" = None
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """Another pull request that has not merged and shares history with
+    this branch (DRE-10779): `state` is `open` or `closed`, `head_sha` its
+    final head (H), `oldest` its oldest commit."""
+
+    number: int
+    state: str
+    head_ref: str
+    head_sha: str
+    oldest: "str | None"
+
+
+@dataclass(frozen=True)
+class Rejected:
+    """The widened reading's record (DRE-10779). `candidates` are the pull
+    requests whose thread was read for it; `carries` answers, on a
+    truncated record only, whether this merge would bring a commit into the
+    base (point 4); `failed` says why the reading cannot be proved, and the
+    gate holds on it. `head_sha` is the head the reads were made for."""
+
+    head_sha: "str | None"
+    failed: "str | None"
+    candidates: tuple
+    carries: dict
 
 
 @dataclass(frozen=True)
@@ -177,8 +311,48 @@ def read_stack(payload) -> Stack:
         ancestry = _read_ancestry(payload["ancestry"])
         if ancestry is None:
             return _unreadable("the stack record's ancestry check is shapeless")
+    rejected = None
+    if "rejected" in payload:
+        rejected = _read_rejected(payload["rejected"])
+        if rejected is None:
+            return _unreadable("the stack record's rejected-carry reading "
+                               "is shapeless")
     return Stack(open_prs=tuple(open_prs), comments=comments,
-                 ancestry=ancestry)
+                 ancestry=ancestry, rejected=rejected)
+
+
+def _is_sha(value) -> bool:
+    return isinstance(value, str) and len(value) == _SHA_LEN
+
+
+def _read_rejected(raw):
+    """The `rejected` entry (DRE-10779), or None when it is not provably
+    one."""
+    if not isinstance(raw, dict):
+        return None
+    head, failed = raw.get("head_sha"), raw.get("failed")
+    listed, carries = raw.get("candidates"), raw.get("carries")
+    if (not (head is None or _is_sha(head))
+            or not (failed is None or isinstance(failed, str))
+            or not isinstance(listed, list) or not isinstance(carries, dict)):
+        return None
+    candidates = []
+    for item in listed:
+        if not isinstance(item, dict):
+            return None
+        number, state = item.get("number"), item.get("state")
+        oldest = item.get("oldest")
+        if (not _is_count(number) or state not in ("open", "closed")
+                or not isinstance(item.get("head_ref"), str)
+                or not _is_sha(item.get("head_sha"))
+                or not (oldest is None or _is_sha(oldest))):
+            return None
+        candidates.append(Candidate(number, state, item["head_ref"],
+                                    item["head_sha"], oldest))
+    if not all(_is_sha(k) and isinstance(v, bool) for k, v in carries.items()):
+        return None
+    return Rejected(head_sha=head, failed=failed or None,
+                    candidates=tuple(candidates), carries=dict(carries))
 
 
 def _is_count(value) -> bool:
@@ -261,19 +435,22 @@ def carried_by_ancestry(open_prs, pr_number, checked) -> list:
     )
 
 
-def check_ancestry(repo: str, pr_number, open_prs, head_sha: str) -> dict:
+def check_ancestry(repo: str, pr_number, open_prs, head_sha: str,
+                   gh=None) -> dict:
     """The longer check (DRE-10751): for each OTHER open pull request, is
     its head an ancestor of `head_sha`? One read each,
     `compare/{its head}...{head_sha}`, whose `behind_by` is 0 exactly when
     it is. Stops at the first read that fails or answers anything but a
-    count, and says which. Never raises."""
+    count, and says which. Never raises. `gh` is the counted reader the
+    gatherer passes (DRE-10779); `_gh` otherwise."""
+    gh = gh or _gh
     own = own_number(pr_number)
     record = {"head_sha": head_sha, "reads": 0, "checked": {}, "failed": None}
     for number, head in open_prs:
         if number == own:
             continue
         record["reads"] += 1
-        out, detail = _gh([
+        out, detail = gh([
             "api", f"repos/{repo}/compare/{head}...{head_sha}",
             "--jq", ".behind_by",
         ])
@@ -299,19 +476,30 @@ def check_ancestry(repo: str, pr_number, open_prs, head_sha: str) -> dict:
 
 
 def gather_stack(repo: str, pr_number, compare, head_sha=None,
-                 read_threads=True) -> dict:
+                 read_threads=True, qa_login=None) -> dict:
     """The record merge-gate.yml hands `--stack-file`.
 
-    One paginated listing of the repo's open pull requests, plus one thread
-    read per pull request this branch carries. When the compare record is
-    truncated and the head is known, the longer check adds one ancestor
-    read per other open pull request (DRE-10751). Never raises.
+    The merge gate's call (`read_threads=True`, the default) is the
+    widened reading (DRE-10779, `_gather_rejected`): one GraphQL listing of
+    the repo's pull requests, paged by the cutoff, plus one thread read per
+    pull request this branch carries or shares history with. When the
+    compare record is truncated and the head is known, the longer check
+    adds one ancestor read per other open pull request (DRE-10751), and the
+    rejected-carry reads of point 4. Never raises.
 
-    `read_threads=False` stops after the listing: the conflict-round check
-    (DRE-10760) asks only which pull requests are stacked, never what their
-    reviewers said, so it reads no thread. The merge gate's call keeps the
-    default.
+    `read_threads=False` is the conflict-round check (DRE-10760): today's
+    REST listing of the open pull requests and nothing else — no closed
+    candidate, no cutoff, no compare record and no thread. A closed pull
+    request is not a parent a conflict round can wait for.
     """
+    if read_threads:
+        return _gather_rejected(repo, pr_number, compare, head_sha, qa_login)
+    return _open_listing(repo)
+
+
+def _open_listing(repo: str) -> dict:
+    """Today's REST listing of the open pull requests, every page — the
+    conflict round's whole read (DRE-10760), unchanged by DRE-10779."""
     out, detail = _gh([
         "api", "--paginate", f"repos/{repo}/pulls?state=open&per_page=100",
         "--jq", ".[] | {number, head_sha: .head.sha}",
@@ -332,45 +520,377 @@ def gather_stack(repo: str, pr_number, compare, head_sha=None,
             return {"readable": False,
                     "detail": "the open pull request listing was unparseable"}
         open_prs.append(item)
-    record = {"readable": True, "open_prs": open_prs, "comments": {}}
+    # The conflict-round check wants the listing alone; read_stack holds on
+    # a shapeless one.
+    return {"readable": True, "open_prs": open_prs, "comments": {}}
+
+
+# --------------------------------------------------------------------------- #
+# the widened reading: rejected work on a pull request that has not merged   #
+# (DRE-10779)                                                                 #
+# --------------------------------------------------------------------------- #
+
+#: The candidate listing — every pull request, newest update first, with its
+#: oldest commits (the connection lists oldest first, so `nodes[0]` is the
+#: oldest whatever `totalCount` is). The gated pull request's own head
+#: branch rides on the same read: a closed pull request filed from it is the
+#: same work filed again.
+LISTING_QUERY = (
+    "query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { "
+    "repository(owner: $owner, name: $name) { "
+    "pullRequest(number: $pr) { headRefName } "
+    "pullRequests(first: 100, after: $cursor, "
+    "orderBy: {field: UPDATED_AT, direction: DESC}) { "
+    "pageInfo { hasNextPage endCursor } "
+    "nodes { number state merged headRefName headRefOid updatedAt "
+    "commits(first: 100) { totalCount nodes { commit { oid } } } } } } }"
+)
+
+#: A base read's answers (point 4): the commit is one this merge brings into
+#: the base, or it is already there.
+_AHEAD_OF_BASE = frozenset({"ahead", "diverged"})
+_IN_BASE = frozenset({"behind", "identical"})
+
+
+def _when(text):
+    """An ISO-8601 time as GitHub writes it, or None."""
+    if not isinstance(text, str):
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _complete_cutoff(compare):
+    """The oldest committer date among a complete record's commits, or None
+    when one carries no readable date — then every page is read and every
+    closed pull request is a candidate, which costs reads and never misses
+    one."""
+    dates = [_when(((c.get("commit") or {}).get("committer") or {}).get("date"))
+             for c in compare.get("commits") or []]
+    if not dates or None in dates:
+        return None
+    return min(dates)
+
+
+def _listing_page(out):
+    """`(own head ref, nodes, has next, cursor)` from one GraphQL page, or
+    None when the answer is not provably a listing."""
+    try:
+        doc = json.loads(out)
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or doc.get("errors"):
+        return None
+    repo = (doc.get("data") or {}).get("repository") if isinstance(
+        doc.get("data"), dict) else None
+    if not isinstance(repo, dict):
+        return None
+    conn = repo.get("pullRequests")
+    if not isinstance(conn, dict):
+        return None
+    nodes, info = conn.get("nodes"), conn.get("pageInfo")
+    if not isinstance(nodes, list) or not isinstance(info, dict):
+        return None
+    for n in nodes:
+        commits = n.get("commits") if isinstance(n, dict) else None
+        if (not isinstance(n, dict) or not _is_count(n.get("number"))
+                or not isinstance(n.get("state"), str)
+                or not isinstance(n.get("merged"), bool)
+                or not isinstance(n.get("headRefName"), str)
+                or not isinstance(n.get("headRefOid"), str)
+                or len(n["headRefOid"]) != _SHA_LEN
+                or not isinstance(commits, dict)
+                or not isinstance(commits.get("nodes"), list)):
+            return None
+    own = repo.get("pullRequest")
+    own_ref = own.get("headRefName") if isinstance(own, dict) else None
+    return own_ref, nodes, info.get("hasNextPage") is True, info.get("endCursor")
+
+
+def _oids(node) -> list:
+    return [((c or {}).get("commit") or {}).get("oid")
+            for c in node["commits"]["nodes"]]
+
+
+def _longer_than_listed(node) -> bool:
+    """Does the candidate have commits past the listing's 100-commit window?
+    An unreadable `totalCount` says yes: the window may not show them."""
+    total = node["commits"].get("totalCount")
+    return not _is_count(total) or total > len(node["commits"]["nodes"])
+
+
+def _candidate(node) -> dict:
+    oids = _oids(node)
+    return {"number": node["number"],
+            "state": "open" if node["state"] == "OPEN" else "closed",
+            "head_ref": node["headRefName"], "head_sha": node["headRefOid"],
+            "oldest": oids[0] if oids else None}
+
+
+class _Reads:
+    """`_gh`, counted — the `reads` object's `github_reads`."""
+
+    def __init__(self):
+        self.count = 0
+
+    def __call__(self, args):
+        self.count += 1
+        return _gh(args)
+
+
+def _read_thread(gh, repo, number):
+    thread, detail = gh([
+        "api", "--paginate", "--slurp",
+        f"repos/{repo}/issues/{number}/comments?per_page=100",
+    ])
+    pages = None
+    if thread is not None:
+        try:
+            pages = json.loads(thread)
+        except ValueError:
+            pages = None
+    if pages is None:
+        print(f"stacked_prs: #{number}'s thread unreadable: {detail}",
+              file=sys.stderr)
+    return pages
+
+
+def _one_value(gh, path, jq):
+    """One `--jq` value off one read, or `(None, why)`."""
+    out, detail = gh(["api", path, "--jq", jq])
+    value = (out or "").strip()
+    if out is None or not value or value == "null":
+        return None, detail or (f"answered {value!r}" if out is not None
+                                else "the read failed with no detail")
+    return value, None
+
+
+def _gather_rejected(repo, pr_number, compare, head_sha, qa_login) -> dict:
+    """The merge gate's record (DRE-10779). Never raises."""
+    gh = _Reads()
+    counts = {"open": 0, "closed_unmerged": 0, "github_reads": 0,
+              "carrying_rejected": []}
+    own = own_number(pr_number)
+    qa_login = qa_login if qa_login is not None else os.environ.get("QA_LOGIN", "")
+    head_ok = isinstance(head_sha, str) and len(head_sha) == _SHA_LEN
+    commits = branch_commits(compare)
+    is_truncated = commits is None and truncated(compare)
+    base_sha = ((compare or {}).get("base_commit") or {}).get("sha") if isinstance(
+        compare, dict) else None
+    rejected = {"head_sha": head_sha if head_ok else None, "cutoff": None,
+                "failed": None, "candidates": [], "carries": {}}
+
+    def done(record):
+        counts["github_reads"] = gh.count
+        record["reads"] = counts
+        return record
+
+    # The cutoff: a pull request this branch carries a commit of was last
+    # updated no earlier than this branch's oldest commit (point 1). `mode`
+    # says how the listing is read: `cutoff`, or `all` pages when a complete
+    # record's dates cannot be read, or `open` (no closed candidate) when
+    # the branch carries nothing or the cutoff read failed. `undecided` is
+    # a record that cannot say what this branch carries: any candidate it
+    # lists cannot be decided, so the first one stops the listing and holds.
+    cutoff, undecided = None, None
+    if own is None:
+        mode, undecided = "all", "the pull request's own number is not a number"
+    elif commits is not None:
+        if not commits:
+            mode = "open"         # it carries nothing, so no closed work
+        else:
+            cutoff = _complete_cutoff(compare)
+            mode = "cutoff" if cutoff else "all"
+    elif not is_truncated:
+        mode, undecided = "all", ("the record of this branch's commits is "
+                                  "missing or incomplete")
+    elif not head_ok or not _is_sha(base_sha):
+        mode, undecided = "all", ("the compare record is truncated and its "
+                                  "head or base is unknown")
+    else:
+        # GitHub's unpaged compare lists the range's NEWEST 250; paged, its
+        # first page holds the oldest commit.
+        value, why = _one_value(
+            gh, f"repos/{repo}/compare/{base_sha}...{head_sha}?per_page=1&page=1",
+            ".commits[0].commit.committer.date")
+        cutoff = _when(value)
+        mode = "cutoff"
+        if cutoff is None:
+            rejected["failed"] = f"the cutoff read failed: {why or value}"
+            mode = "open"
+    if cutoff is not None:
+        rejected["cutoff"] = cutoff.isoformat().replace("+00:00", "Z")
+
+    # The listing, paged until a page passes the cutoff with nothing open.
+    owner, _, name = repo.partition("/")
+    open_prs, candidates, own_ref, cursor = [], [], None, None
+    while True:
+        args = ["api", "graphql", "-f", f"query={LISTING_QUERY}",
+                "-f", f"owner={owner}", "-f", f"name={name}",
+                "-F", f"pr={own if own is not None else 0}"]
+        if cursor:
+            args += ["-f", f"cursor={cursor}"]
+        out, detail = gh(args)
+        page = None if out is None else _listing_page(out)
+        if page is None:
+            why = (f"listing the pull requests failed: {detail}" if out is None
+                   else "the pull request listing was unparseable")
+            return done({"readable": False, "detail": why})
+        ref, nodes, more, cursor = page
+        own_ref = own_ref or ref or ""
+        any_open = False
+        for node in nodes:
+            is_open = node["state"] == "OPEN"
+            any_open = any_open or is_open
+            if is_open:
+                counts["open"] += 1
+                open_prs.append({"number": node["number"],
+                                 "head_sha": node["headRefOid"]})
+            elif not node["merged"]:
+                counts["closed_unmerged"] += 1
+            if node["number"] == own or node["merged"]:
+                continue
+            if not is_open:
+                # A closed pull request filed from this one's own head
+                # branch is this work filed again; its review covers it.
+                if (mode == "open" or node["state"] != "CLOSED"
+                        or node["headRefName"] == own_ref):
+                    continue
+                updated = _when(node.get("updatedAt"))
+                if mode == "cutoff" and updated is not None and updated < cutoff:
+                    continue
+            candidates.append(node)
+        if undecided and candidates:
+            rejected["failed"] = (f"{undecided}, so #{candidates[0]['number']} "
+                                  "cannot be decided")
+            mode, candidates = "open", []
+        if not more or not cursor:
+            break
+        if any_open or mode == "all":
+            continue
+        if mode == "open":
+            break
+        last = _when(nodes[-1].get("updatedAt")) if nodes else None
+        if last is not None and last < cutoff:
+            break
+
+    record = {"readable": True, "open_prs": open_prs, "comments": {},
+              "rejected": rejected}
     parsed = read_stack(record)
     if not parsed.readable:
-        return record  # the gate holds on it, and says why
-    if not read_threads:
-        return record  # the conflict-round check wants the listing alone
-    commits = branch_commits(compare)
+        return done(record)  # the gate holds on it, and says why
+
+    # Today's reading (DRE-4103, DRE-10751): open heads this branch carries.
+    carried_heads, ancestors = [], {}
+    others_open = any(n != own for n, _ in parsed.open_prs)
     if commits is not None:
-        carried = stacked_on(parsed.open_prs, pr_number, commits)
-    elif (truncated(compare) and isinstance(head_sha, str)
-            and len(head_sha) == _SHA_LEN
-            and any(n != own_number(pr_number) for n, _ in parsed.open_prs)):
-        ancestry = check_ancestry(repo, pr_number, parsed.open_prs, head_sha)
+        carried_heads = stacked_on(parsed.open_prs, pr_number, commits)
+    elif is_truncated and head_ok and others_open:
+        ancestry = check_ancestry(repo, pr_number, parsed.open_prs, head_sha,
+                                  gh=gh)
         record["ancestry"] = ancestry
         if ancestry["failed"]:
-            return record  # the gate holds on the failed read
-        carried = carried_by_ancestry(
-            parsed.open_prs, pr_number,
-            {int(n): c for n, c in ancestry["checked"].items()})
-    else:
-        # A blipped record, or a truncated one with no head to ask about:
-        # nothing to fetch threads for, and the gate holds on it itself.
-        return record
-    for number, _head in carried:
-        thread, detail = _gh([
-            "api", "--paginate", "--slurp",
-            f"repos/{repo}/issues/{number}/comments?per_page=100",
-        ])
-        pages = None
-        if thread is not None:
+            if not rejected["failed"]:
+                rejected["failed"] = "the longer check failed"
+            return done(record)  # the gate holds on the failed read
+        checked = {int(n): c for n, c in ancestry["checked"].items()}
+        carried_heads = carried_by_ancestry(parsed.open_prs, pr_number, checked)
+        heads = dict(parsed.open_prs)
+        for number, carried in checked.items():
+            ancestors[heads[number]] = carried
+
+    def is_ancestor(sha):
+        """Is `sha` on this branch (DRE-10751's read)? None when unread."""
+        if sha not in ancestors:
+            value, why = _one_value(gh, f"repos/{repo}/compare/{sha}...{head_sha}",
+                                    ".behind_by")
             try:
-                pages = json.loads(thread)
+                behind = json.loads(value) if value is not None else None
             except ValueError:
-                pages = None
-        if pages is None:
-            print(f"stacked_prs: #{number}'s thread unreadable: {detail}",
-                  file=sys.stderr)
-        record["comments"][str(number)] = pages
-    return record
+                behind = None
+            if not _is_count(behind):
+                rejected["failed"] = f"the ancestor read on {sha[:8]} failed: {why or value}"
+                return None
+            ancestors[sha] = behind == 0
+        return ancestors[sha]
+
+    # Who shares history with this branch decides whose thread is read.
+    sharing = []
+    if not rejected["failed"]:
+        for node in candidates:
+            oids = _oids(node)
+            shares = commits is not None and any(oid in commits for oid in oids)
+            if not shares and (commits is None or _longer_than_listed(node)):
+                # Past the window, or with no commit list to meet: the
+                # oldest commit is on this branch exactly when the branch
+                # shares the candidate's history (one chain).
+                oldest = (oids or [None])[0]
+                if not oldest or not head_ok:
+                    if commits is not None:
+                        rejected["failed"] = (
+                            f"#{node['number']} has more commits than the "
+                            "listing shows, and its oldest commit or this "
+                            "head is unknown")
+                        break
+                    shares = False
+                else:
+                    shares = is_ancestor(oldest)
+                if rejected["failed"]:
+                    break
+            if shares:
+                sharing.append(node)
+    rejected["candidates"] = [_candidate(n) for n in sharing]
+
+    for number in sorted({n for n, _ in carried_heads}
+                         | {n["number"] for n in sharing}):
+        record["comments"][str(number)] = _read_thread(gh, repo, number)
+
+    if rejected["failed"] or not sharing:
+        return done(record)
+    # With no login (a reading by hand), any author's verdict line steers
+    # the reads and the counts. The gate re-reads every thread with the
+    # critic's login, and a commit it needs that was not read holds.
+    qa_login = qa_login or None
+
+    import merge_gate  # the verdict reads live there; it imports this module
+
+    if is_truncated:
+        # Point 4: carried means on this branch AND not already in the base.
+        for cand in rejected["candidates"]:
+            pages = record["comments"].get(str(cand["number"]))
+            try:
+                marks = merge_gate.rejected_marks(pages, qa_login)
+            except ValueError:
+                continue  # the gate reads the thread as UNKNOWN
+            for sha in merge_gate.rejected_shas(Candidate(**cand), *marks):
+                if sha in rejected["carries"]:
+                    continue
+                on_branch = is_ancestor(sha)
+                if on_branch is None:
+                    return done(record)
+                if not on_branch:
+                    rejected["carries"][sha] = False
+                    continue
+                value, why = _one_value(
+                    gh, f"repos/{repo}/compare/{base_sha}...{sha}", ".status")
+                if value in _AHEAD_OF_BASE or value in _IN_BASE:
+                    rejected["carries"][sha] = value in _AHEAD_OF_BASE
+                else:
+                    rejected["failed"] = (f"the base read on {sha[:8]} failed: "
+                                          f"{why or value}")
+                    return done(record)
+
+    stack = read_stack(record)
+    if stack.readable and stack.rejected is not None:
+        carries = merge_gate.carries_reader(commits, stack.rejected)
+        for cand in stack.rejected.candidates:
+            reading = merge_gate.rejected_reading(
+                cand, stack.comments.get(cand.number), qa_login, carries)
+            if reading and not reading.startswith("UNKNOWN"):
+                counts["carrying_rejected"].append(cand.number)
+    return done(record)
 
 
 #: What a `STACK_DETAIL` may carry. The detail is sourced by
@@ -470,9 +990,15 @@ def _cmd_gather(args) -> int:
     except (OSError, ValueError):
         compare = None
     record = gather_stack(args.repo, args.pr, compare,
-                          head_sha=args.head_sha or None)
+                          head_sha=args.head_sha or None,
+                          qa_login=args.qa_login)
     with open(args.out, "w", encoding="utf-8") as fh:
         json.dump(record, fh)
+    print(stack_read_line(record.get("reads") or {}))
+    failed = (record.get("rejected") or {}).get("failed")
+    if failed:
+        print(f"stacked_prs: the rejected-carry reading cannot be proved — "
+              f"{failed}")
     ancestry = record.get("ancestry")
     if ancestry:
         print(f"stacked_prs: the compare record is truncated — the longer "
@@ -503,6 +1029,10 @@ def main(argv=None) -> int:
                              "when that record is truncated, each other "
                              "open pull request's head is checked as its "
                              "ancestor (DRE-10751)")
+    gather.add_argument("--qa-login", default=None,
+                        help="the critic's login, whose verdicts name the "
+                             "rejected commits (DRE-10779); defaults to "
+                             "$QA_LOGIN, which the merge gate's step sets")
     gather.add_argument("--out", required=True)
     gather.set_defaults(fn=_cmd_gather)
     check = sub.add_parser(

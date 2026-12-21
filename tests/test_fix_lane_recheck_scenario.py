@@ -117,6 +117,11 @@ if args[:2] == ["workflow", "run"]:
 
 if args[0] == "api":
     method = opt("--method") or opt("-X") or "GET"
+    if args[1:2] == ["graphql"]:
+        # DRE-10779: condition S's candidate listing — nothing else is filed.
+        emit({"data": {"repository": {"pullRequest": {"headRefName": ""},
+              "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                               "nodes": []}}}})
     path = [a for a in args[1:] if "/" in a and not a.startswith("-")][0]
     if method == "POST":
         rows = comments()

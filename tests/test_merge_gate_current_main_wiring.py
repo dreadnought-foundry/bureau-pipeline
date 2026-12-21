@@ -27,6 +27,10 @@ against the script before this change:
     python3 tests/test_merge_gate_current_main_wiring.py --record \\
         --script <path to the old evaluate_and_merge.sh>
 
+DRE-10779 changed one of those calls in every sequence, in place: the
+gatherer's open-pull-request listing became condition S's GraphQL candidate
+listing, the call the old script makes with today's stacked_prs.py.
+
 Run: python3 -m pytest tests/test_merge_gate_current_main_wiring.py -v
 """
 
@@ -178,7 +182,9 @@ if args[:2] == ["pr", "merge"]:
         land(w, os.environ["PR"])
         save(w)
 
-if args[:1] == ["api"]:
+if args[:1] == ["api"] and args[1:2] != ["graphql"]:
+    # `api graphql` (DRE-10779's candidate listing) falls through to the
+    # suite's own answer: nothing else is filed.
     method = (opt("--method") or opt("-X") or "GET").upper()
     path = [a for a in args[1:] if "/" in a and not a.startswith("-")][0]
     w = world()

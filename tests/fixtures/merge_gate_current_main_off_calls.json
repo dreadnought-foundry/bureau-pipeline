@@ -51,10 +51,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -144,10 +149,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -253,10 +263,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -344,10 +359,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -437,10 +457,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -530,10 +555,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -639,10 +669,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -730,10 +765,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -823,10 +863,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -926,10 +971,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -1035,10 +1085,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -1126,10 +1181,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -1229,10 +1289,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -1351,10 +1416,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -1460,10 +1530,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -1551,10 +1626,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -1673,10 +1753,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -1766,10 +1851,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -1875,10 +1965,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -1966,10 +2061,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -2078,10 +2178,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -2171,10 +2276,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -2280,10 +2390,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -2371,10 +2486,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -2483,10 +2603,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -2586,10 +2711,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -2695,10 +2825,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -2786,10 +2921,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -2908,10 +3048,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -3030,10 +3175,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -3139,10 +3289,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",
@@ -3230,10 +3385,15 @@
   ],
   [
    "api",
-   "--paginate",
-   "repos/dreadnought-foundry/example/pulls?state=open&per_page=100",
-   "--jq",
-   ".[] | {number, head_sha: .head.sha}"
+   "graphql",
+   "-f",
+   "query=query($owner: String!, $name: String!, $pr: Int!, $cursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $pr) { headRefName } pullRequests(first: 100, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}) { pageInfo { hasNextPage endCursor } nodes { number state merged headRefName headRefOid updatedAt commits(first: 100) { totalCount nodes { commit { oid } } } } } } }",
+   "-f",
+   "owner=dreadnought-foundry",
+   "-f",
+   "name=example",
+   "-F",
+   "pr=246"
   ],
   [
    "api",

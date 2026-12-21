@@ -576,14 +576,15 @@ jobs:
           STOPPED_BY: ${{ steps.pr.outputs.stopped_by }}
         run: |
           # DRE-6533: three fix-mode stops. Conflict mode has two: `refused`
-          # (DRE-10750, two rounds whose commit the pre-push guard refused as
-          # a non-merge) and `budget`, so reading the named stops first is safe.
+          # (DRE-10750, two rounds the pre-push hook refused: a non-merge, or
+          # since DRE-10810 a result that fails the repo's declared check) and
+          # `budget`, so reading the named stops first is safe.
           if [ "$STOPPED_BY" = "ceiling" ]; then
             MSG="🛑 The review kept finding new, real problems on this change and the fix loop ran out of runway after several rounds. Nothing here says the work is going backwards — it just never finished. This card needs a human decision. See PR for the full review trail."
           elif [ "$STOPPED_BY" = "silence" ]; then
             MSG="🛑 The last few reviews did not say whether they found new ground or repeated themselves, so none of them could be read as progress and the fix loop stopped rather than run on blind. The reviewer may have found something new each time — the record cannot show it. This card needs a human decision. See PR for the full review trail."
           elif [ "$STOPPED_BY" = "refused" ]; then
-            MSG="🛑 Two conflict-resolution rounds on this PR were refused as non-merges: each tried to push an ordinary commit instead of merging the base branch in, and the pipeline's guard stopped it before GitHub saw it, so nothing was pushed. Needs a human decision. See PR for the refused commits."
+            MSG="🛑 Two conflict-resolution rounds on this PR were refused before anything was pushed. Each round's ⛔ line on the PR names the commit and why: either not a real merge with the base branch, or a result that fails the repo's declared check. Needs a human decision. See PR for the refused commits."
           elif [ "${{ steps.pr.outputs.mode }}" = "conflict" ]; then
             MSG="🛑 Five conflict-resolution rounds couldn't keep this PR mergeable — main keeps moving under it. Needs a human decision."
           else
@@ -680,6 +681,16 @@ jobs:
       # `.github/bureau/conflict-paths.json`, so there the hook behaves as
       # before. Stdin is captured once and handed to every guard; the push
       # fails when any one of them refuses.
+      #
+      # DRE-10810 — DeltaSolv PR #315's round pushed a merged tree that does
+      # not compile. Right after the merge guard, the conflict-mode hook runs
+      # `conflict_round_check.py check`, the repo's declared quick check
+      # (`.github/bureau/conflict-round-check.json`, read from the base
+      # commit's tree; docs/conflict-round-check.md). A failure refuses the
+      # push and writes the refusal record, first failing line included, so
+      # the agent fixes the resolution in the same round. A repo that
+      # declares no check pays one local `git show`. `Push rescue` asks it
+      # too, after its own merge guard.
       - name: Refuse a push onto a merged pull request
         id: pushguard
         if: steps.pr.outputs.go == 'true'
@@ -702,6 +713,7 @@ jobs:
           STRANDED="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/stranded_fix.py' guard --repo '$HOOK_REPO' --pr '$HOOK_PR'"
           DECLARED="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_paths.py' guard --base 'origin/$HOOK_BASE_REF'"
           MERGE_GUARD=""
+          ROUND_CHECK=""
           if [ "$HOOK_MODE" = "conflict" ]; then
             # The base's head as this round starts. A base the checkout does
             # not hold stops the step here, before any agent can push.
@@ -710,6 +722,10 @@ jobs:
             REFUSAL_FILE="${RUNNER_TEMP:-/tmp}/conflict-push-refused.json"
             echo "base_commit=$BASE_COMMIT" >> "$GITHUB_OUTPUT"
             MERGE_GUARD="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_push_guard.py' check --start '$HOOK_START' --base-commit '$BASE_COMMIT' --base-ref '$HOOK_BASE_REF' --refusal-file '$REFUSAL_FILE'"
+            # The merge guard runs first, so a push that is not a real merge
+            # is refused without spending a run of the declared check
+            # (DRE-10810), and the check runs before the merged-PR read.
+            ROUND_CHECK="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_round_check.py' check --start '$HOOK_START' --base-commit '$BASE_COMMIT' --base-ref '$HOOK_BASE_REF' --refusal-file '$REFUSAL_FILE'"
           fi
           # The token is baked into the hook because a hook does not inherit
           # the step environment of whatever later step invokes git. stdin is
@@ -721,6 +737,9 @@ jobs:
             echo 'cat > "$PUSHED"'
             if [ -n "$MERGE_GUARD" ]; then
               echo "$MERGE_GUARD < \"\$PUSHED\" || { rm -f \"\$PUSHED\"; exit 1; }"
+            fi
+            if [ -n "$ROUND_CHECK" ]; then
+              echo "$ROUND_CHECK < \"\$PUSHED\" || { rm -f \"\$PUSHED\"; exit 1; }"
             fi
             echo "$DECLARED < \"\$PUSHED\" || { rm -f \"\$PUSHED\"; exit 1; }"
             echo "$STRANDED < \"\$PUSHED\""
@@ -2432,7 +2451,8 @@ jobs:
           # DRE-10750: a conflict round delivers only a real merge with its
           # base. The pre-push hook's own question, asked before this step
           # delivers anything — a refused commit is never pushed from here,
-          # and no patch of it goes on to `deliver_rescue.py`.
+          # and no patch of it goes on to `deliver_rescue.py`. DRE-10810: nor
+          # is a merged result that fails the repo's declared check.
           MODE: ${{ steps.pr.outputs.mode }}
           BASE_REF: ${{ steps.pr.outputs.base_ref }}
           BASE_COMMIT: ${{ steps.pushguard.outputs.base_commit }}
@@ -2462,6 +2482,20 @@ jobs:
               exit 0
             fi
             cat "$GUARD_ERR" >&2
+          fi
+          # DRE-10810: the merge guard just allowed a real merge and deleted
+          # the refusal file. The declared check re-reads the hook's verdict
+          # for that tree, writing the full refusal record again from a
+          # remembered `fail` without running the command a second time, and
+          # checks the commit out itself when no verdict is remembered.
+          if [ "$MODE" = "conflict" ] && git rev-parse --verify --quiet "refs/heads/$BRANCH" > /dev/null \
+             && ! python3 .bureau-pipeline/scripts/conflict_round_check.py check \
+               --start "$PRE_SHA" --base-commit "$BASE_COMMIT" --base-ref "$BASE_REF" \
+               --refusal-file "$RUNNER_TEMP/conflict-push-refused.json" \
+               --commit "refs/heads/$BRANCH"; then
+            echo "push rescue: the conflict round's merged result fails this repo's declared check — pushing nothing and writing no patch (DRE-10810)"
+            echo "refused=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           # --patch: where the branch's commits (and, beside them, the
           # rescue-<card>.target.json naming the branch they belong on) go

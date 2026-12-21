@@ -1143,11 +1143,15 @@ if [ "$DECISION" = "human" ]; then
     --body-file /tmp/human-note.md
   exit 0
 fi
-# A stack hold names the pull requests it waits on (DRE-4103).
+# A stack hold names the pull requests it waits on (DRE-4103). Its marker is
+# the gate's `stack_mark=` line: today's text while every blocker is open, and
+# one bound to the head once one is closed (DRE-10779), so DRE-10802's review
+# lane can tell it stands at the current head. Absent, today's text.
 STACKED=$(grep -m1 '^stacked_on=' /tmp/gate-decision | cut -d= -f2- || true)
 if [ -n "$STACKED" ]; then
   REASON=$(grep -m1 '^reason=' /tmp/gate-decision | cut -d= -f2-)
-  STACK_MARK="Merge gate: held for $STACKED until approved"
+  STACK_MARK=$(grep -m1 '^stack_mark=' /tmp/gate-decision | cut -d= -f2- || true)
+  [ -n "$STACK_MARK" ] || STACK_MARK="Merge gate: held for $STACKED until approved"
   printf '⏸️ %s — %s\n' "$STACK_MARK" "$REASON" > /tmp/stack-note.md
   python3 .bureau-pipeline/scripts/gate_note.py \
     --repo "$REPO_FULL" \

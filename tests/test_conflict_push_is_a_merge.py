@@ -676,7 +676,7 @@ class TheHoldSaysTwoRoundsWereRefused(unittest.TestCase):
         hold = run["posted"][0]
         first = hold.splitlines()[0]
         self.assertTrue(first.startswith("🛑 Conflict rounds refused"), first)
-        self.assertIn("refused as non-merges", first)
+        self.assertIn("refused before anything was pushed", first)
         self.assertIn("holding for a human decision", first)
         self.assertNotIn("budget exhausted", first)
         self.assertNotIn("Five", hold)
@@ -707,7 +707,7 @@ class TheHoldSaysTwoRoundsWereRefused(unittest.TestCase):
                                   text=True, env={**os.environ, "STOPPED_BY": "refused"})
             self.assertEqual(done.returncode, 0, done.stderr)
             note = json.loads(log.read_text().splitlines()[0])[-1]
-        self.assertIn("refused as non-merges", note)
+        self.assertIn("refused before anything was pushed", note)
         self.assertNotIn("Five", note)
 
 

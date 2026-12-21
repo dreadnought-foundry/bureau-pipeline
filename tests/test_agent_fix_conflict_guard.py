@@ -153,7 +153,7 @@ class _Scratch:
         self.start = self.sha("HEAD")
         scripts = self.work / ".bureau-pipeline" / "scripts"
         scripts.mkdir(parents=True)
-        for name in ("conflict_paths.py", "conflict_push_guard.py"):
+        for name in ("conflict_paths.py", "conflict_push_guard.py", "conflict_round_check.py"):
             shutil.copy(SCRIPTS / name, scripts / name)
         (scripts / "stranded_fix.py").write_text(STRANDED_STUB)
         (scripts / "push_rescue.py").write_text(PUSH_RESCUE_STUB)

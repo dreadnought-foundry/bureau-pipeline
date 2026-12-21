@@ -144,6 +144,14 @@ if args[:2] == ["run", "list"]:
 if args[:2] == ["workflow", "run"]:
     emit("")
 
+if args[:2] == ["api", "graphql"]:
+    # DRE-10779: condition S's candidate listing — only this pull request is
+    # filed, so the page holds nothing else.
+    emit({"data": {"repository": {
+        "pullRequest": {"headRefName": fx["view"]["headRefName"]},
+        "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                         "nodes": []}}}})
+
 if args[0] == "api":
     if opt("--jq") == ".default_branch":
         # DRE-8503: condition B reads the repository's default branch.
@@ -251,8 +259,9 @@ class Run:
         return [c for c in self.calls if c[:2] == ["pr", "merge"]]
 
     def api_paths(self):
-        return [next(a for a in c[1:] if "/" in a and not a.startswith("-"))
-                for c in self.calls if c[:1] == ["api"]]
+        # `api graphql` names no path; its endpoint stands in (DRE-10779).
+        return [next((a for a in c[1:] if "/" in a and not a.startswith("-")),
+                     c[1]) for c in self.calls if c[:1] == ["api"]]
 
     def before_merge(self):
         out = []
@@ -889,7 +898,7 @@ CRITIC_RUN_LIVE = {"id": 12, "name": "QA Review",
                    "path": ".github/workflows/qa-review.yml",
                    "event": "pull_request", "status": "in_progress",
                    "check_suite_id": 2}
-LATE_READS = ("/compare/", "/comments", "/commits?", "pulls?state=open",
+LATE_READS = ("/compare/", "/comments", "/commits?", "graphql",
               "/rules/branches/")
 
 

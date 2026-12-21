@@ -599,11 +599,12 @@ NOTE_LINE=$(sed '/^[[:space:]]*$/d' "$NOTE_FILE" | head -1)
 KEPT="This run kept no copy of the work — its log is $RUN_URL."
 [ -n "$RESCUE_PATCH" ] && KEPT="The work is saved in artifact $RESCUE_ARTIFACT on $RUN_URL."
 
-# A refused conflict round, read before every route (DRE-10750): the
-# pre-push guard refused a commit that is not a merge with the base, and that
-# commit is not part of the pull request's head — whether the head is still
-# where the round started or is a merge this round pushed before the refused
-# commit. `line --head` composes nothing when the refused commit is on the
+# A refused conflict round, read before every route (DRE-10750, DRE-10810):
+# the pre-push hook refused a commit, either as not a real merge with the base
+# (conflict_push_guard.py) or as a result that fails the repo's declared check
+# (conflict_round_check.py), and that commit is not part of the pull
+# request's head — whether the head is still where the round started or is a
+# merge this round pushed before the refused commit. `line --head` composes nothing when the refused commit is on the
 # head. One line, no round counted, nothing delivered, nothing parked.
 REFUSAL_FILE="$RUNNER_TEMP/conflict-push-refused.json"
 if [ "$MODE" = "conflict" ] && [ -s "$REFUSAL_FILE" ] && [ -n "$PRE_SHA" ] \
@@ -611,7 +612,7 @@ if [ "$MODE" = "conflict" ] && [ -s "$REFUSAL_FILE" ] && [ -n "$PRE_SHA" ] \
   REFUSED_LINE=$(python3 .bureau-pipeline/scripts/conflict_push_guard.py line \
     --refusal-file "$REFUSAL_FILE" --round "$ATTEMPT" --head "$HEAD_NOW" || true)
   if [ -n "$REFUSED_LINE" ]; then
-    echo "fix route: refused (the conflict round's commit is not a merge with its base)"
+    echo "fix route: refused (the conflict round's commit was refused at the push, as not a real merge with its base or as a result that fails the repo's declared check; the ⛔ line names which)"
     gh pr comment "$PR" --repo "$REPO" --body "$REFUSED_LINE
 
 $ANSWERS"
