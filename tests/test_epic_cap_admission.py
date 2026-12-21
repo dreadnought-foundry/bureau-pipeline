@@ -490,6 +490,13 @@ class Line:
     def comment(self, ident, body, *a, **kw):
         self.comments.append((ident, body))
 
+    def records(self, idents) -> dict:
+        """The pass's epic record: no epic here carries a blockedBy relation,
+        so the start's own-blocker gate (DRE-11776) releases each one."""
+        return {i: {"identifier": i, "description": "",
+                    "inverseRelations": {"nodes": []}, "history": {"nodes": []}}
+                for i in idents}
+
     def start(self, board: _Admission, switch_path: str) -> None:
         with patch.object(reconcile, "REPO_SLUG", epic_cap.START_OWNER_SLUG), \
                 patch.object(epic_cap, "waiting_line", side_effect=self.waiting), \
@@ -498,7 +505,8 @@ class Line:
                 patch.object(reconcile, "card_state",
                              side_effect=lambda i: self.lanes[i]), \
                 patch.object(linear_ops, "cmd_advance", side_effect=self.advance), \
-                patch.object(linear_ops, "cmd_comment", side_effect=self.comment):
+                patch.object(linear_ops, "cmd_comment", side_effect=self.comment), \
+                patch.object(reconcile, "epic_records", side_effect=self.records):
             patchers = board.patches(switch_path)
             for p in patchers:
                 p.start()

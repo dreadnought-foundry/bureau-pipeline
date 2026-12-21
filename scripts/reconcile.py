@@ -2152,6 +2152,12 @@ _blocker_card_gaps: dict[str, str] = {}
 # this pass (DRE-7831), blocker → how the return pass's receipt names it.
 _waiting_releases: dict[str, dict[str, str]] = {}
 
+# What the promotion gate (`release_at_build_done=True`) last HELD each epic on
+# this pass (DRE-11776), blocker → its lane: the blockers a start path names,
+# never the ones the same gate released at build-done. Reset with the epic
+# record.
+_promotion_holds: dict[str, dict[str, str]] = {}
+
 # This repo's epics the promotion phase read in Backlog, less the ones it
 # closed — the set `return_waiting_epics` is handed (DRE-6653) — and the epics
 # this pass already returned to Planning, so the hook and the pass never move
@@ -2403,6 +2409,7 @@ def reset_sweep_cards() -> None:
     _blocker_cards.clear()
     _blocker_card_gaps.clear()
     _waiting_releases.clear()
+    _promotion_holds.clear()
     _backlog_epics.clear()
     _returned_epics.clear()
     _cycles.clear()
@@ -9330,6 +9337,7 @@ def epic_blockers_unmet(epic_identifier: str, *, release_at_build_done: bool = T
             released[blocker] = f"is a proof of built-out epic {parent}"
         _waiting_releases[epic_identifier] = released
         return False
+    _promotion_holds.pop(epic_identifier, None)
     # Every blocker is asked, not just the first: each is one read per pass at
     # most, and the log then names every one that holds.
     unbuilt = {blocker: _not_built_out(blocker, states[blocker]) for blocker in held}
@@ -9354,6 +9362,8 @@ def epic_blockers_unmet(epic_identifier: str, *, release_at_build_done: bool = T
             f"relation on {blocker} ({states[blocker]}) — {why}"
         )
     if holds:
+        # What it held, and only that, is what a start path names (DRE-11776).
+        _promotion_holds[epic_identifier] = {blocker: states[blocker] for blocker in holds}
         return True
     for blocker in held:
         if blocker in proofs:
@@ -9553,7 +9563,9 @@ def _released_by(states: dict[str, str], released: dict[str, str] | None = None,
 _EPIC_HOLD_OPENER = "⏸️ epic-waits:"
 _EPIC_HOLD_ACT = "epic-waits-on-blocker"
 #: The blockers the hold names: `… on its formal blocker(s) <id> (<state>), …. It is planned …`.
-_EPIC_HOLD_BLOCKERS = re.compile(r"formal blocker\(s\) (.*?)\. It is planned")
+#: The sweep's own hold on an approved epic it did not start reads `… It is
+#: started …` (DRE-11776).
+_EPIC_HOLD_BLOCKERS = re.compile(r"formal blocker\(s\) (.*?)\. It is (?:planned|started)")
 _CARD_ID = re.compile(r"\b[A-Z][A-Z0-9]*-\d+\b")
 #: The marker a hold carries when the planner named the blockers it could not
 #: plan past (DRE-10019, DRE-10020): `(planner-named: <ID>[, <ID>…])`.
@@ -12148,6 +12160,89 @@ def _redispatch_epic_start(ident: str, waited: float) -> None:
           f"re-dispatched the activate run at {REPO}")
 
 
+class _EpicRelationsUnread(Exception):
+    """An approved epic's own `blockedBy` relations could not be read; the
+    message says why (`epic_record_gap`)."""
+
+
+def epic_start_blockers(ident: str) -> dict[str, str] | None:
+    """Whether approved epic `ident`'s OWN blockers are met before a start
+    path moves it to In Progress (DRE-11776): None when they are, else the
+    open formal blockers that hold it, `{blocker: lane}` — empty when what
+    holds it is no relation of its own (a prose defect, a relation page not
+    read to the end), which the gate's `epic-gate:` line names.
+
+    The answer is the epic gate's, `epic_blockers_unmet(ident,
+    release_at_build_done=True)`, the rule the children's promotion already
+    applies to the same epic: a blocker that is Done, Canceled or Duplicate is
+    met, and so is an In Progress blocker epic that is built out or the proof
+    of an epic that is. Asking it here keeps both start paths from starting
+    an epic whose children the gate would then hold — a plan run spent and
+    nothing built (DRE-11776's 16 moves).
+
+    The blockers named are the ones the gate HELD (`_promotion_holds`), never
+    every open relation: a built-out blocker epic, or the proof of a built-out
+    epic, beside one that holds was released by the same gate, and naming it
+    would send the reader to finished work.
+
+    The relations come off the pass's epic record (`_fetch_epic_relations`),
+    and a record that cannot be read raises `_EpicRelationsUnread`: unknown is
+    not met, and the caller records the read failure.
+    """
+    relations = _fetch_epic_relations(ident)
+    if relations is None:
+        raise _EpicRelationsUnread(epic_record_gap(ident))
+    _promotion_holds.pop(ident, None)
+    if not epic_blockers_unmet(ident, release_at_build_done=True):
+        return None
+    return dict(sorted((_promotion_holds.get(ident) or {}).items()))
+
+
+def _named_blockers(blockers: dict[str, str]) -> str:
+    """`DRE-1 (Queued), DRE-2 (Intake)` — each open blocker and its lane."""
+    return ", ".join(f"{blocker} ({lane})" for blocker, lane in sorted(blockers.items()))
+
+
+def _say_epic_start_held(ident: str, blockers: dict[str, str]) -> None:
+    """Say ONCE on the card why approved epic `ident` was not started: one
+    `⏸️ epic-waits:` receipt under `epic-waits-on-blocker` naming each open
+    blocker and its lane (DRE-11776).
+
+    Not posted again while a standing hold naming the same blockers is on the
+    card (`_standing_hold`): the hold stands while the epic has moved to no
+    lane but the queue since, so an epic that still waits in Green Light is
+    told once. A different set of blockers is a new fact and is said. A hold
+    with no formal blocker to name is not posted — the gate's own line, and
+    the prose defect's own notice, say what holds it. A thread that cannot be
+    read posts nothing and is a read failure; a refused post is a write
+    failure. Neither stops the pass."""
+    if not blockers:
+        return
+    record = epic_records([ident]).get(ident) or {}
+    try:
+        standing = _standing_hold(ident, record)
+    except Exception as e:  # noqa: BLE001 — unknown is not "never said"
+        _read_failures.append(f"epic start {ident}: its thread: {e}")
+        print(f"ERROR: {ident}'s thread could not be read to tell whether its "
+              f"epic-waits hold stands ({e}) — no receipt posted", file=sys.stderr)
+        return
+    if standing is not None and standing == set(blockers):
+        return
+    body = (
+        f"{_EPIC_HOLD_OPENER} {ident} waits in {epic_cap.GREEN_LIGHT} on its formal "
+        f"blocker(s) {_named_blockers(blockers)}. It is started once none of them "
+        "holds it: each is Done, Canceled or Duplicate, an In Progress epic that "
+        "is built out, or the proof of an epic that is Done or built out. Until "
+        f"then the sweep does not move it to {epic_cap.IN_PROGRESS}, so no plan "
+        "run is spent on it; nothing is asked of anyone."
+    )
+    try:
+        linear_ops.cmd_comment(ident, pipeline_act.receipt(_EPIC_HOLD_ACT, body))
+    except Exception as e:  # noqa: BLE001 — reporting never stops the pass
+        _write_failures.append(f"{ident} epic-waits receipt: {e}")
+        print(f"ERROR: {ident}'s epic-waits receipt did not post: {e}", file=sys.stderr)
+
+
 def start_queued_epics(close_pass: bool = False) -> None:
     """Start the next waiting epics while the cap has room.
 
@@ -12160,13 +12255,22 @@ def start_queued_epics(close_pass: bool = False) -> None:
     again an epic a race started past the cap.
 
     The line is read first, so a pass with nobody waiting never counts the
-    fleet. Then the first `free` epics of the line, in its order, never
-    re-derived: each is re-read and must still be waiting, is moved, and the
+    fleet. Then the line, in its order, never re-derived, until `free` epics
+    are started: each is re-read and must still be waiting, is moved, and the
     move is confirmed before the receipt is posted. Anything else stops the
     pass — another sweep got there first, and the next pass re-reads; the
     next in line is never taken instead. The label stays on: the activate
     route removes it, and `tend_epic_queue` reads it as the start not taken.
     An In Progress epic is never moved here, whatever the count.
+
+    One exception to "never taken instead" (DRE-11776): after the re-read,
+    the epic's OWN blockers are asked (`epic_start_blockers`, the epic
+    gate's rule). An epic one of them still holds is not moved — its
+    children would be held anyway, and the move would spend a plan run for
+    nothing — so it waits where it is, its line names the blockers, its card
+    is told once (`_say_epic_start_held`), and the next in line is asked in
+    its place. Relations that cannot be read start nothing: a read failure,
+    and the pass stops.
 
     While the automatic start's switch is live (DRE-10075) a free slot is
     not enough: the admission limit must have room too, read once a pass
@@ -12221,7 +12325,10 @@ def start_queued_epics(close_pass: bool = False) -> None:
         print(f"epic-start: the admission limit has no room — {gate[1]}; "
               "nothing started")
         return
-    for place, queued in enumerate(waiting[:free], start=1):
+    started = 0
+    for place, queued in enumerate(waiting, start=1):
+        if started >= free:
+            break
         ident = queued.get("identifier") or ""
         try:
             fresh = linear_ops.get_issue(ident, fresh=True)
@@ -12234,6 +12341,21 @@ def start_queued_epics(close_pass: bool = False) -> None:
             print(f"epic-start: {ident} is no longer waiting ({lane}) — another "
                   "sweep got there first; stopped this pass")
             return
+        # Its own blockers first (DRE-11776): an epic the gate would hold
+        # waits where it is, and the next in line is asked in its place.
+        try:
+            blockers = epic_start_blockers(ident)
+        except _EpicRelationsUnread as e:
+            _read_failures.append(f"epic start {ident}: its blockedBy relations: {e}")
+            print(f"ERROR: start_queued_epics: {ident}'s blockedBy relations could "
+                  f"not be read ({e}) — not started; stopped this pass", file=sys.stderr)
+            return
+        if blockers is not None:
+            print(f"epic-start: {ident} waits on its blocker "
+                  f"{_named_blockers(blockers) or '(see its epic-gate line)'} — not "
+                  "started; the next in line is asked")
+            _say_epic_start_held(ident, blockers)
+            continue
         try:
             linear_ops.cmd_advance(ident, epic_cap.IN_PROGRESS, epic_cap.GREEN_LIGHT)
             if card_state(ident) != epic_cap.IN_PROGRESS:
@@ -12241,6 +12363,7 @@ def start_queued_epics(close_pass: bool = False) -> None:
                       "this pass")
                 return
             in_motion += 1
+            started += 1
             linear_ops.cmd_comment(ident, pipeline_act.receipt(
                 epic_cap.STARTED_ACT, epic_cap.started_receipt(place, in_motion, cap)))
         except Exception as e:  # noqa: BLE001 — one epic's write stops the pass, not the sweep
@@ -12540,6 +12663,7 @@ def _start_auto_epics() -> None:
     decisions = _shadow_decisions(green, count, admission_cap, fleet=fleet)
     cap, before = fleet["cap"], len(fleet["in_motion"])
     answers = []
+    on_blocker = 0
     for ident, decision in decisions:
         if decision.answer == auto_start.START:
             started = answers.count(auto_start.START)
@@ -12553,6 +12677,25 @@ def _start_auto_epics() -> None:
                 # each start already, and this holds whatever a read got wrong.
                 decision = auto_start.at_cap(cap)
             else:
+                # Its own blockers first (DRE-11776): none of the five
+                # conditions reads one, and the epic gate would hold every
+                # child of an epic one still holds.
+                try:
+                    blockers = epic_start_blockers(ident)
+                except _EpicRelationsUnread as e:
+                    _read_failures.append(
+                        f"automatic epic start {ident}: its blockedBy relations: {e}")
+                    print(f"ERROR: start_auto_epics: {ident}'s blockedBy relations "
+                          f"could not be read ({e}) — not started; stopped this pass",
+                          file=sys.stderr)
+                    return
+                if blockers is not None:
+                    on_blocker += 1
+                    print(f"{auto_start.TAG} {ident} waits on its blocker "
+                          f"{_named_blockers(blockers) or '(see its epic-gate line)'} "
+                          "— left waiting, not started")
+                    _say_epic_start_held(ident, blockers)
+                    continue
                 try:
                     _auto_start_one(ident, decision, before + started + 1, cap)
                 except _AutoStartStopped:
@@ -12560,8 +12703,9 @@ def _start_auto_epics() -> None:
         answers.append(decision.answer)
         print(auto_start.live_line(ident, decision))
     started = answers.count(auto_start.START)
-    print(f"{auto_start.TAG} live — {len(answers)} decided, {started} started, "
-          f"{answers.count(auto_start.QUEUE)} queued, "
+    waits = f"{on_blocker} waiting on a blocker, " if on_blocker else ""
+    print(f"{auto_start.TAG} live — {len(answers) + on_blocker} decided, {started} "
+          f"started, {answers.count(auto_start.QUEUE)} queued, {waits}"
           f"{answers.count(auto_start.CEO)} left for the CEO; "
           f"{before + started} of {cap} in motion")
 
@@ -12588,6 +12732,15 @@ def start_auto_epics() -> None:
     admission gate again. An epic decided `queue` or `ceo` is not written to.
     A decision read that fails prints one line naming it and starts nothing:
     it is not a write failure and does not turn the sweep red.
+
+    Before an epic decided `start` is moved, its OWN blockers are asked
+    (`epic_start_blockers`, DRE-11776), which none of the five conditions
+    reads. An epic one of them still holds is not written to beyond one
+    `⏸️ epic-waits:` receipt (`_say_epic_start_held`): its line reads
+    `auto-start: DRE-N waits on its blocker <id> (<lane>) — left waiting, not
+    started`, and the summary counts it as `<b> waiting on a blocker`, never
+    as started. Relations that cannot be read are a read failure and stop the
+    pass, the way a failed fresh re-read does.
 
     A confirmed P0 or P1 bug (`auto_start.BUG_SKIP`, DRE-10068) is started
     past the fleet's cap: the cap is not checked again for it, its receipt is
