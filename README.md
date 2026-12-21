@@ -1042,8 +1042,10 @@ A stacked pull request held on its base spends neither budget either
 the base is another branch, waiting to be retargeted — and the pull request is
 still based on the branch the note names, the sweep re-triggers nothing,
 writes nothing and never parks it, however long the parent takes. Once the
-base moves (GitHub retargets the child when the parent merges with
-`--delete-branch`, and the head does not move), the note names a base the pull
+base moves (when the parent merges, the merge gate retargets the child onto
+the parent's own base before it deletes the parent's branch, and deletes the
+branch only once GitHub confirms the retarget, DRE-10780; the head does not
+move), the note names a base the pull
 request no longer has, and the next stale sweep re-triggers the gate at the
 head's unspent budget.
 

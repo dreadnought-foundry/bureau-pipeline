@@ -32,6 +32,7 @@ set -e
 #   MERGE_RETRY_SECONDS               15, before a merge's one retry (step 7).
 #   FIX_LANE_RECHECK_SECONDS          15, between Agent Fix lane re-reads (step 3).
 #   FIX_LANE_RECHECK_CEILING_SECONDS  60, the most those re-reads wait in all.
+#   BRANCH_CLEANUP_WAIT_SECONDS       5, between the branch cleanup's reads (step 8).
 # It runs in the calling repo's checkout with the pipeline at .bureau-pipeline,
 # writes its records under /tmp, and runs under `set -euo pipefail`, so a
 # required read that fails kills the step.
@@ -119,6 +120,15 @@ set -e
 #     real failure, explained and red, unless GitHub's text says the head
 #     branch is out of date: then the branch is updated from the base once per
 #     base tip, one note says so, and the step exits 0 without merging.
+#  8. Last of all, after every other after-merge write, runs
+#     scripts/branch_cleanup.py on the merged branch. No merge call carries
+#     --delete-branch: deleting a branch through the API makes GitHub close
+#     every open pull request based on it. The cleanup retargets each of them
+#     onto the merged pull request's own base, confirms each by reading it
+#     back, and deletes the branch only once every one is confirmed, or at
+#     once when there is none. A failed retarget keeps the branch and is said
+#     on the dependent pull request and its card. Nothing it does can fail
+#     the step: the merge has landed.
 #
 # The merge method is read off the head branch, once, into MERGE_METHOD, and
 # both merge calls (the first try and the one retry) use it. A proof
@@ -539,6 +549,17 @@ set -e
 #   prints one `current-main:` line. Off, the gh calls are today's
 #   (tests/test_merge_gate_current_main_wiring.py). The why is
 #   architecture/decisions/adr-merge-on-current-main.md.
+# DRE-10780 (2026-12-21). On 2026-12-14 DeltaSolv #331 merged at 4:42:56 PM
+#   PT with --delete-branch, and its branch was deleted two seconds later
+#   while it was still #348's base. Deleting a branch through the API does
+#   not retarget the pull requests based on it: GitHub closed #348 unmerged
+#   (`base_ref_deleted`), stranding its review, fix commits and card. The
+#   merge calls carry no --delete-branch now. The last step of merged() runs
+#   scripts/branch_cleanup.py, which retargets every open pull request based
+#   on the merged branch onto $BASE, confirms each, and deletes the branch
+#   only then. A failed retarget keeps the branch, with one
+#   `Merge gate: kept` line on the dependent and one `⛓️ retarget-failed:`
+#   comment on its card, never on the merged pull request.
 
 set -euo pipefail
 
@@ -1262,6 +1283,14 @@ merged() {
   if [ "$STAGE_CHANGE" = yes ]; then
     announce_stage_change || echo "the stage announcement could not be composed — the merge stands"
   fi
+  # The merged branch, LAST (DRE-10780): its dependents are retargeted onto
+  # $BASE and confirmed before the branch is deleted, so GitHub closes none
+  # of them. Its reads wait seconds apart, so it comes after the slot, the
+  # wake and every note, and holds back none of them.
+  python3 .bureau-pipeline/scripts/branch_cleanup.py \
+    --repo "$REPO_FULL" --pr "$PR" --branch "$BRANCH" --base "$BASE" \
+    --author "$QA_LOGIN" --wait-seconds "${BRANCH_CLEANUP_WAIT_SECONDS:-5}" \
+    || echo "the branch cleanup failed (exit $?) — the merge stands, and $BRANCH stays"
   exit 0
 }
 [ "$DECISION" = "merge" ] || exit 0
@@ -1470,7 +1499,7 @@ fi
 [ -n "$CARD" ] && python3 .bureau-pipeline/scripts/linear_ops.py advance "$CARD" "In Review" "In Progress" --not-epic || true
 # Pinned to the evaluated head; a moved head is benign (DRE-2117, DRE-1990).
 # GitHub's refusal text is kept for the out-of-date arm and still logged (DRE-6195).
-if ! gh pr merge "$PR" "$MERGE_METHOD" --delete-branch --match-head-commit "$SHA" 2>/tmp/merge-error.txt; then
+if ! gh pr merge "$PR" "$MERGE_METHOD" --match-head-commit "$SHA" 2>/tmp/merge-error.txt; then
   cat /tmp/merge-error.txt >&2
   NOW=$(gh pr view "$PR" --json headRefOid --jq .headRefOid 2>/dev/null || true)
   if [ -n "$NOW" ] && [ "$NOW" = "$SHA" ]; then
@@ -1479,7 +1508,7 @@ if ! gh pr merge "$PR" "$MERGE_METHOD" --delete-branch --match-head-commit "$SHA
     if grep -qF 'Something went wrong while executing your query' /tmp/merge-error.txt; then
       echo "GitHub answered the merge with its own server error, the head still at $SHA — trying once more"
       sleep "${MERGE_RETRY_SECONDS:-15}"
-      gh pr merge "$PR" "$MERGE_METHOD" --delete-branch --match-head-commit "$SHA" 2>/tmp/merge-error.txt && merged
+      gh pr merge "$PR" "$MERGE_METHOD" --match-head-commit "$SHA" 2>/tmp/merge-error.txt && merged
       cat /tmp/merge-error.txt >&2
     fi
     # GitHub's up-to-date rule, which this gate does not enforce: one update

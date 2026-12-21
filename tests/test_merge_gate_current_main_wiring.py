@@ -48,6 +48,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "evaluate_and_merge.sh"
 MERGE_SLOT = ROOT / "scripts" / "merge_slot.py"
+# Each merge in the record ends with the branch cleanup's two calls, the
+# listing and the delete, and its merge carries no --delete-branch: both
+# edited in by DRE-10780, whose cleanup runs whatever the switch says.
 GOLDEN = ROOT / "tests" / "fixtures" / "merge_gate_current_main_off_calls.json"
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
@@ -215,6 +218,13 @@ if args[:1] == ["api"] and args[1:2] != ["graphql"]:
         w["refs"].pop("refs/" + path.split("/git/refs/", 1)[1], None)
         save(w)
         emit("")
+    # The branch cleanup after a merge (DRE-10780): no pull request in this
+    # world is stacked, so the listing of those based on the merged branch is
+    # empty, and the branch's delete is accepted.
+    if method == "GET" and "/pulls?state=open&base=" in path:
+        emit([[]])
+    if method == "DELETE" and "/git/refs/heads/" in path:
+        emit("")
     if method == "POST" and path.endswith("/dispatches"):
         body = json.loads(sys.stdin.read())
         if fx.get("dispatch_fails"):
@@ -332,8 +342,11 @@ class Eval:
 
     @property
     def slot_calls(self):
+        # A branch's own ref (`/git/refs/heads/`) is the branch cleanup's
+        # delete after the merge (DRE-10780), never the slot.
         return self.index(lambda c: any(k in self.path(c) for k in (
-            "/git/matching-refs/bureau/merge-slot/", "/git/tags", "/git/refs")))
+            "/git/matching-refs/bureau/merge-slot/", "/git/tags", "/git/refs"))
+            and "/git/refs/heads/" not in self.path(c))
 
     @property
     def ref_writes(self):

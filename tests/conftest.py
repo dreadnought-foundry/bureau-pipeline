@@ -17,6 +17,14 @@ import sys
 
 import pytest
 
+# The merge gate's branch cleanup waits a few seconds between its reads in
+# production (DRE-10780, scripts/branch_cleanup.py). Every suite that drives
+# scripts/evaluate_and_merge.sh to a merge reaches it, and most of their stub
+# `gh`s answer its listing with something that is not one, so each such run
+# would wait out every read. The suites inherit `os.environ`, so one default
+# here makes those waits zero; a test that sets its own value keeps it.
+os.environ.setdefault("BRANCH_CLEANUP_WAIT_SECONDS", "0")
+
 
 def pytest_sessionstart(session) -> None:
     """Mark a build or fix session's own test run (DRE-9821).
