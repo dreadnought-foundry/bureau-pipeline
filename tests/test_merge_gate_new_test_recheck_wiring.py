@@ -51,6 +51,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import merge_gate  # noqa: E402
 import order_sensitive_refresh as osr  # noqa: E402
+import stacked_prs  # noqa: E402
 import step_shell  # noqa: E402
 import verdict_content  # noqa: E402
 
@@ -326,6 +327,11 @@ if args[0] == "api":
         # DRE-8503: condition B reads the repository's default branch.
         emit("main")
     method = opt("--method") or opt("-X") or "GET"
+    if args[1:2] == ["graphql"]:
+        # DRE-10779: condition S's candidate listing — nothing else is filed.
+        emit({"data": {"repository": {"pullRequest": {"headRefName": ""},
+              "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                               "nodes": []}}}})
     path = next(a for a in args if a.startswith("repos/"))
     if path.endswith("/update-branch"):
         emit({"message": "Updating pull request branch."})
@@ -611,8 +617,10 @@ def todays_calls(*, base_advance):
         ["api", f"repos/{REPO}", "--jq", ".default_branch"],
         ["run", "list", "--repo", REPO, "--workflow", "self-agent-fix.yml",
          "--limit", "20", "--json", "status,databaseId,displayTitle,createdAt"],
-        ["api", "--paginate", f"repos/{REPO}/pulls?state=open&per_page=100",
-         "--jq", ".[] | {number, head_sha: .head.sha}"],
+        # Condition S's candidate listing, GraphQL since DRE-10779.
+        ["api", "graphql", "-f", f"query={stacked_prs.LISTING_QUERY}",
+         "-f", f"owner={REPO.partition('/')[0]}",
+         "-f", f"name={REPO.partition('/')[2]}", "-F", f"pr={PR}"],
         ["api", "--paginate", "--slurp", f"repos/{REPO}/rules/branches/main"],
         # The stage look a merge makes since DRE-10733, so condition R can
         # hold an approved pull request: `release_stage.py read`'s own two

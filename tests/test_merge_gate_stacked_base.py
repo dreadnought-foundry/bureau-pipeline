@@ -249,6 +249,11 @@ if args[:2] in (["pr", "merge"], ["workflow", "run"]):
     raise SystemExit(0)
 if args[0] == "api":
     method = opt("--method") or "GET"
+    if args[1:2] == ["graphql"]:
+        # DRE-10779: condition S's candidate listing — nothing else is filed.
+        emit({"data": {"repository": {"pullRequest": {"headRefName": ""},
+              "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                               "nodes": []}}}})
     path = [a for a in args[1:] if not a.startswith("-")][0]
     if opt("--jq") == ".default_branch":
         emit(fx["default_branch"])

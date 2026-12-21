@@ -398,6 +398,22 @@ class AncestryTest(unittest.TestCase):
                 self.assertIsNone(stacked_prs.branch_commits(payload))
 
 
+def listing_answer(open_lines=()) -> str:
+    """The gate's candidate listing (DRE-10779) — one GraphQL page holding
+    the open pull requests a fake lists, each one commit deep (its head),
+    and nothing closed."""
+    nodes = [{"number": p["number"], "state": "OPEN", "merged": False,
+              "headRefName": f"agent/pr-{p['number']}",
+              "headRefOid": p["head_sha"], "updatedAt": "2026-12-20T00:00:00Z",
+              "commits": {"totalCount": 1,
+                          "nodes": [{"commit": {"oid": p["head_sha"]}}]}}
+             for p in open_lines]
+    return json.dumps({"data": {"repository": {
+        "pullRequest": {"headRefName": "agent/the-gated-pull-request"},
+        "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                         "nodes": nodes}}}})
+
+
 def gh_answers(open_lines=None, threads=None, fail=()):
     """A stand-in for `stacked_prs._gh`: `(stdout, None)` or `(None, detail)`,
     recording every call."""
@@ -408,8 +424,8 @@ def gh_answers(open_lines=None, threads=None, fail=()):
         path = next(a for a in args[1:] if not a.startswith("-"))
         if any(f in path for f in fail):
             return None, "HTTP 502"
-        if "pulls?state=open" in path:
-            return "\n".join(json.dumps(x) for x in (open_lines or [])), None
+        if path == "graphql":
+            return listing_answer(open_lines or []), None
         m = re.search(r"issues/(\d+)/comments", path)
         if m:
             return json.dumps([(threads or {}).get(int(m.group(1)), [])]), None
@@ -444,13 +460,18 @@ class GathererTest(unittest.TestCase):
         self.assertEqual(gate(record).action, "merge")
 
     def test_the_listing_walks_every_page(self):
+        """Since DRE-10779 the listing is GraphQL, newest update first, and
+        the gatherer follows its pages (tests/test_merge_gate_rejected_carry.py
+        pages it)."""
         fake, calls = gh_answers(OPEN_ALL[2:])
         self.gather(fake)
-        self.assertIn("--paginate", calls[0])
-        self.assertIn(f"repos/{REPO}/pulls?state=open&per_page=100", calls[0])
+        self.assertEqual(calls[0][:2], ["api", "graphql"])
+        self.assertIn("orderBy: {field: UPDATED_AT, direction: DESC}",
+                      " ".join(calls[0]))
+        self.assertIn("pageInfo { hasNextPage endCursor }", " ".join(calls[0]))
 
     def test_a_failed_listing_is_recorded_unreadable(self):
-        fake, _ = gh_answers(fail=("pulls?state=open",))
+        fake, _ = gh_answers(fail=("graphql",))
         record = self.gather(fake)
         self.assertFalse(record["readable"])
         self.assertEqual(gate(record).action, "hold")
@@ -480,7 +501,7 @@ class GathererTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "stack.json"
             (Path(td) / "compare.json").write_text("not json")
-            fake, _ = gh_answers(fail=("pulls",))
+            fake, _ = gh_answers(fail=("graphql",))
             with mock.patch.object(stacked_prs, "_gh", fake):
                 rc = stacked_prs.main([
                     "gather", "--repo", REPO, "--pr", "2585",
@@ -577,6 +598,20 @@ if args[:2] == ["run", "list"]:
     emit([])
 if args[:2] == ["pr", "merge"]:
     emit("merged")
+if args[:2] == ["api", "graphql"]:
+    # DRE-10779: the candidate listing — the open pull requests, each one
+    # commit deep, and nothing closed.
+    emit({"data": {"repository": {
+        "pullRequest": {"headRefName": fx["pr"]["headRefName"]},
+        "pullRequests": {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [{"number": p["number"], "state": "OPEN", "merged": False,
+                       "headRefName": "agent/pr-%d" % p["number"],
+                       "headRefOid": p["head_sha"],
+                       "updatedAt": "2026-12-20T00:00:00Z",
+                       "commits": {"totalCount": 1, "nodes": [
+                           {"commit": {"oid": p["head_sha"]}}]}}
+                      for p in fx["open_prs"]]}}}})
 if args[0] == "api":
     if opt("--jq") == ".default_branch":
         # DRE-8503: condition B reads the repository's default branch.
@@ -748,6 +783,7 @@ LONG_COMPARE = {
     "status": "ahead",
     "behind_by": 0,
     "total_commits": 305,
+    "base_commit": {"sha": sha("ba5e304")},
     "commits": [{"sha": sha(f"d{i:03d}")} for i in range(250)],
     "files": COMPARE["files"],
 }
@@ -940,8 +976,11 @@ def gh_ancestry(open_lines=LONG_OPEN, carried_heads=(), threads=None,
         path = next(a for a in args[1:] if not a.startswith("-"))
         if any(f in path for f in fail):
             return None, "HTTP 502"
-        if "pulls?state=open" in path:
-            return "\n".join(json.dumps(x) for x in open_lines), None
+        if path == "graphql":
+            return listing_answer(open_lines), None
+        if path.endswith("?per_page=1&page=1"):
+            # DRE-10779: the range's oldest commit, paged — the cutoff.
+            return "2026-12-08T18:59:35Z\n", None
         m = re.search(r"compare/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$", path)
         if m:
             if answer is not None:
@@ -965,7 +1004,9 @@ class TheGathererAsksAncestryOnALongBranchTest(unittest.TestCase):
                                             head_sha=head_sha)
 
     def ancestor_reads(self, calls):
-        return [c for c in calls if any("/compare/" in a for a in c)]
+        """`compare/<its head>...<head>` — not DRE-10779's cutoff read."""
+        return [c for c in calls if any("/compare/" in a and "page=" not in a
+                                        for a in c)]
 
     def test_one_ancestor_read_per_other_open_pull_request(self):
         fake, calls = gh_ancestry()
