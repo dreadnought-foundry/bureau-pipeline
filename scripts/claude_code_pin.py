@@ -677,7 +677,7 @@ def trial_models(candidate: str | None = None) -> list[str]:
     for group in groups.values():
         rungs = group.get("models") if isinstance(group, Mapping) else None
         if isinstance(rungs, list) and rungs:
-            models.append(str(rungs[0]))
+            models.extend(str(rung) for rung in rungs)  # throwaway trial branch: every rung
     return list(dict.fromkeys(models))
 
 
