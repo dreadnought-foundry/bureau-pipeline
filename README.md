@@ -1424,13 +1424,11 @@ rides `pipeline_ref` like every other internal path and the next section's
 
 ### Which ref a repo may use — this is not a style choice
 
-**`@main` is for the canary repos only.** `standards/engineering.md` is explicit:
-*"the fleet consumes tagged releases (`vN`, paired `pipeline_ref`), never this
-repo's live `main`; only agent-bureau and bureau-pipeline ride `@main` as the
-canary channel."* That quote names `vN` because it predates DRE-2553; the
-channel the fleet actually pins is now `@stable` (see "Release channel"
-below). The half that matters here is unchanged either way — **`@main` is
-still canary-only.** A composite action is no exception — it is consumed by the
+**`@main` is for the canary only.** `standards/engineering.md` is explicit:
+*"the fleet consumes `@stable` (paired `pipeline_ref: stable`, required since
+DRE-2689), never this repo's live `main` — bureau-pipeline itself rides
+`@main` as the canary channel, and every other repo rides the `expected_ref`
+agent-bureau's `config/pipeline-channel.json` gives it."* A composite action is no exception — it is consumed by the
 product repo's CI on its very next run, so an unpinned reference means a bad
 merge here reprograms that repo's CI with no canary soak and no promotion step.
 

@@ -46,9 +46,9 @@
 # homes.
 #
 # HOW CALLERS PIN THIS. Same rule as setup-node-cached: the caller's `uses:`
-# line takes a LITERAL ref, so `@main` for the two canary repos (agent-bureau,
-# bureau-pipeline) and `@vN` for every other repo, per
-# standards/engineering.md. Moving that ref is part of the promotion step. See
+# line takes a LITERAL ref, so the ref the caller's other stubs ride — its
+# `expected_ref` in agent-bureau's config/pipeline-channel.json, `@main` for
+# bureau-pipeline itself — per standards/engineering.md. Moving that ref is part of the promotion step. See
 # the README's "Which ref a repo may use".
 #
 # WHAT THIS ACTION MUST NEVER DO: check out dreadnought-foundry/bureau-pipeline.

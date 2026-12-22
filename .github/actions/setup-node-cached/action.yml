@@ -20,11 +20,11 @@
 # outright on a hit.
 #
 # HOW CALLERS PIN THIS. The caller's `uses:` line takes a LITERAL ref, so it
-# is pinnable exactly like the reusable-workflow stubs: `@main` for the two
-# canary repos (agent-bureau, bureau-pipeline) and `@vN` for every other repo,
-# per standards/engineering.md — "the fleet consumes tagged releases ... only
-# agent-bureau and bureau-pipeline ride @main as the canary channel". Moving
-# that ref is part of the promotion step. See the README's "Which ref a repo
+# is pinnable exactly like the reusable-workflow stubs: the ref the caller's
+# other stubs ride, which is its `expected_ref` in agent-bureau's
+# config/pipeline-channel.json — `@main` for bureau-pipeline itself, the canary
+# channel, per standards/engineering.md. Moving that ref is part of the
+# promotion step. See the README's "Which ref a repo
 # may use".
 #
 # WHAT THIS ACTION MUST NEVER DO: check out dreadnought-foundry/bureau-pipeline.
