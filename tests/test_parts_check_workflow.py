@@ -426,12 +426,18 @@ def test_the_stub_rides_stable_with_contents_read_and_no_secrets():
     assert "paths" not in _keys(stub)
 
 
-def test_the_doc_names_the_canary_repos_main_pair_in_one_line():
+def test_the_doc_names_the_canary_main_pair_in_one_line():
+    # agent-bureau rides `stable` (DRE-10502): only bureau-pipeline is named on
+    # `@main`, and every other ref is read off the channel file, never named.
     lines = [line for line in _doc().splitlines()
              if "`@main`" in line and "`pipeline_ref: main`" in line]
     assert len(lines) == 1, lines
-    assert "agent-bureau" in lines[0] and "bureau-pipeline" in lines[0]
+    assert "bureau-pipeline itself rides `@main`" in lines[0]
+    assert "agent-bureau and bureau-pipeline" not in lines[0]
+    assert "canary repos" not in lines[0]
     assert "docs/self-hosting.md" in lines[0]
+    assert "`expected_ref`" in lines[0]
+    assert "`config/pipeline-channel.json`" in lines[0]
 
 
 def test_the_doc_says_a_caller_names_it_in_the_merge_gate_and_medic_lists():

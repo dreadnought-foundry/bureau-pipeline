@@ -1950,3 +1950,26 @@ class TestTheStandardOwesMore:
                 "CloudFormation read says changes a stack while CloudFormation makes no change "
                 "set for it.") in six, six
         assert "The one such line today" not in six
+
+    def test_no_page_says_agent_bureau_rides_main(self):
+        # DRE-10502's premise: agent-bureau's `expected_ref` is `stable`. A page
+        # that still puts it on `@main` would teach a stub writer the wrong ref.
+        stale = ("agent-bureau and bureau-pipeline itself ride `@main`",
+                 "agent-bureau and bureau-pipeline, ride `@main`",
+                 "agent-bureau and bureau-pipeline ride `@main`",
+                 "agent-bureau and bureau-pipeline ride @main",
+                 "canary repos (agent-bureau",
+                 "canary repos, agent-bureau")
+        root = Path(__file__).resolve().parent.parent
+        pages = ("docs/self-hosting.md", "docs/parts-check-stub.md",
+                 "standards/engineering.md", "README.md",
+                 ".github/actions/setup-node-cached/action.yml",
+                 ".github/actions/setup-python-cached/action.yml",
+                 ".github/actions/tdd-commit-check/action.yml")
+        for page in pages:
+            flat = " ".join((root / page).read_text().replace("#", " ").split())
+            for phrase in stale:
+                assert phrase not in flat, (page, phrase)
+        doc = " ".join((root / "docs/self-hosting.md").read_text().split())
+        assert "**bureau-pipeline itself rides `@main`**" in doc
+        assert "`expected_ref` in agent-bureau's `config/pipeline-channel.json`" in doc
