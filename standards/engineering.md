@@ -328,8 +328,9 @@ reviews, the gate merges to `main`. The trust boundary is NOT authorship — it
 is (1) the authenticated critic + gate (sha-bound verdicts, author ≠ merger
 enforced by separate App identities), and (2) THE PROVEN CHANNEL: the fleet
 consumes `@stable` (paired `pipeline_ref: stable`, required since DRE-2689),
-never this repo's live `main` — only agent-bureau and bureau-pipeline ride
-`@main` as the canary channel. `stable` is a moving tag this repo advances by
+never this repo's live `main` — bureau-pipeline itself rides `@main` as the
+canary channel, and every other repo rides the `expected_ref` agent-bureau's
+`config/pipeline-channel.json` gives it. `stable` is a moving tag this repo advances by
 itself (DRE-2551), only to a commit on `main` carrying a green
 `integration-harness` stamp and only once agent-bureau's mirror tests accept
 it (DRE-6496), and `release-gate.yml` validates every move. The fleet has

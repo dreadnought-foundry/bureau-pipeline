@@ -17,9 +17,11 @@ agent-bureau repo; the third clause added by DRE-2103).
   matching `pipeline_ref: v1`. Since DRE-2553 (2026-08-23) every consumer
   stub rides `@stable` with `pipeline_ref: stable` — see the `stable` entry
   below.
-- **agent-bureau and bureau-pipeline itself ride `@main`** — the canary
-  channel. Every merge to main soaks on the canaries' real traffic before
-  the fleet sees it.
+- **bureau-pipeline itself rides `@main`** — the canary channel. Every
+  merge to main soaks on this repo's own real traffic before the fleet sees
+  it. Which ref any other repo rides is its `expected_ref` in agent-bureau's
+  `config/pipeline-channel.json`, which `make check-channel-fleet` compares
+  against every repo live; this page names none (DRE-10502).
 - **A merge to main here is not live for the fleet until the harness
   proves it.** The fleet rides `stable`, which advances by itself to the
   newest proven commit on `main` (DRE-2551, DRE-2553) — see the `stable`

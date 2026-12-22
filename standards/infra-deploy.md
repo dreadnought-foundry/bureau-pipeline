@@ -214,9 +214,10 @@ jobs:
 The run name is load-bearing: the train finds the runs at a commit by it, and
 counts their tries with `infra_deploy.run_state`.
 
-A repository on the canary channel writes the ref its other stubs ride in both
-`uses:` and `pipeline_ref`, as agent-bureau rides `@main`
-(`docs/self-hosting.md`).
+A repository whose other stubs ride a ref other than `stable` writes that ref
+in both `uses:` and `pipeline_ref`. The ref a repository rides is its
+`expected_ref` in agent-bureau's `config/pipeline-channel.json`, never a ref
+this page names.
 
 ## 6. What the deploy does, so the script need not
 
@@ -243,5 +244,11 @@ A repository on the canary channel writes the ref its other stubs ride in both
   who acts next. While this path owns the surface, a hand deploy would change
   the same stacks. No comment tells anyone to deploy by hand, except when the
   infra script's own `infra-needs: operator` line names a hand step: plan mode
-  then applied nothing, and the comment passes on the script's words. The one
-  such line today is agent-bureau's console stack bound (DRE-10489).
+  then applied nothing, and the comment passes on the script's words. The
+  section names agent-bureau's three such lines today, all printed by the
+  console's plan mode (DRE-10489): a release that changes the console's network
+  or database (`NetworkStack` or `BureauConsoleData`), which goes out alone in a
+  window chosen for it (DRE-7474); a release that changes more stacks than one
+  deploy can apply and restore within the hour; and a release the train's
+  CloudFormation read says changes a stack while CloudFormation makes no change
+  set for it.

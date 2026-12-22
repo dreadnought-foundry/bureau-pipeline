@@ -477,8 +477,9 @@ class DocumentedExampleMatchesTheAction(unittest.TestCase):
         )
 
     def test_the_docs_do_not_offer_main_to_the_whole_fleet(self):
-        """standards/engineering.md: only agent-bureau and bureau-pipeline ride
-        `@main`. A composite action is consumed by the caller's CI on its very
+        """standards/engineering.md: only bureau-pipeline itself rides `@main`,
+        as the canary; every other repo rides the `expected_ref` agent-bureau's
+        `config/pipeline-channel.json` gives it. A composite action is consumed by the caller's CI on its very
         next run, so an unpinned fleet-facing snippet means a bad merge here
         reprograms that repo's CI with no canary soak."""
         import re

@@ -1931,8 +1931,78 @@ class TestTheStandardOwesMore:
                 "nothing, and the comment passes on the script's words.") in six
         assert "DRE-10489" in six
 
-    def test_section_5_states_the_canary_sentence(self):
+    def test_section_5_reads_the_stub_s_ref_from_the_channel_file(self):
         five = _section(5)
-        assert re.search(r"a repository on the canary channel writes the ref its other "
-                         r"stubs ride in both `uses:` and `pipeline_ref`, as agent-bureau "
-                         r"rides `@main` \(`docs/self-hosting\.md`\)", five, re.I), five
+        assert ("A repository whose other stubs ride a ref other than `stable` writes that "
+                "ref in both `uses:` and `pipeline_ref`. The ref a repository rides is its "
+                "`expected_ref` in agent-bureau's `config/pipeline-channel.json`, never a ref "
+                "this page names.") in five, five
+        assert "agent-bureau rides" not in five
+        assert "`@main`" not in five
+
+    def test_section_6_names_the_console_s_three_operator_lines(self):
+        six = _section(6)
+        assert ("The section names agent-bureau's three such lines today, all printed by the "
+                "console's plan mode (DRE-10489): a release that changes the console's network "
+                "or database (`NetworkStack` or `BureauConsoleData`), which goes out alone in "
+                "a window chosen for it (DRE-7474); a release that changes more stacks than "
+                "one deploy can apply and restore within the hour; and a release the train's "
+                "CloudFormation read says changes a stack while CloudFormation makes no change "
+                "set for it.") in six, six
+        assert "The one such line today" not in six
+
+    def test_no_page_says_agent_bureau_rides_main(self):
+        # DRE-10502's premise: agent-bureau's `expected_ref` is `stable`. A page
+        # that still puts it on `@main`, or calls it the canary, would teach a
+        # stub writer the wrong ref. The check is a shape, not a list of
+        # spellings: no sentence that names agent-bureau as a repo (not as the
+        # owner of `agent-bureau's config/pipeline-channel.json`) may also say
+        # `@main` or canary, in any case, across line breaks and `#` comments.
+        root = Path(__file__).resolve().parent.parent
+        pages = ["docs/self-hosting.md", "docs/parts-check-stub.md", "README.md",
+                 ".github/actions/setup-node-cached/action.yml",
+                 ".github/actions/setup-python-cached/action.yml",
+                 ".github/actions/tdd-commit-check/action.yml"]
+        pages += sorted(str(p.relative_to(root)) for p in (root / "standards").glob("*.md"))
+        assert "standards/architecture.md" in pages and "standards/README.md" in pages
+        found = []
+        for page in pages:
+            flat = " ".join((root / page).read_text().replace("#", " ").split())
+            for sentence in _sentences_naming_agent_bureau_on_main(flat):
+                found.append((page, sentence[:160]))
+        assert not found, found
+        doc = " ".join((root / "docs/self-hosting.md").read_text().split())
+        assert "**bureau-pipeline itself rides `@main`**" in doc
+        assert "`expected_ref` in agent-bureau's `config/pipeline-channel.json`" in doc
+
+    def test_the_rides_main_guard_catches_every_wording_found_so_far(self):
+        # Each wording below shipped on a page here, and a list of exact
+        # phrases missed four of them (DRE-10502 review round 2). The guard
+        # must catch each one, and must not catch the corrected sentence.
+        stale = [
+            "# .github/workflows/ci.yml — CANARY REPOS ONLY (agent-bureau, bureau-pipeline)",
+            "**Canary**: **agent-bureau is the designated canary and stays on `@main`** "
+            "(no `pipeline_ref`), so every merge here soaks.",
+            "only `agent-bureau` and `bureau-pipeline` ride\n  `@main`, as the canary.",
+            "- **agent-bureau and bureau-pipeline itself ride `@main`** — the canary channel.",
+            "Only bureau-pipeline rides @main, as does agent-bureau.",
+        ]
+        for text in stale:
+            flat = " ".join(text.replace("#", " ").split())
+            assert list(_sentences_naming_agent_bureau_on_main(flat)), text
+        fixed = ("never this repo's live `main` — bureau-pipeline itself rides `@main` as the "
+                 "canary channel, and every other repo rides the `expected_ref` agent-bureau's "
+                 "`config/pipeline-channel.json` gives it.")
+        assert not list(_sentences_naming_agent_bureau_on_main(fixed))
+
+
+def _sentences_naming_agent_bureau_on_main(flat):
+    """The sentences of `flat` that name agent-bureau as a repo and also say
+    `@main` or canary. A clause break (`.`, `;`, `?`, `!`, or a spaced dash)
+    ends a sentence, so one sentence about bureau-pipeline's canary and the
+    next about agent-bureau's channel file do not join."""
+    repo = re.compile(r"agent-bureau(?![\'’]s|/|-)", re.I)
+    claim = re.compile(r"@main|canary", re.I)
+    for sentence in re.split(r"(?<=[.;!?])\s+|\s[—–]\s", flat):
+        if repo.search(sentence.replace("`", "")) and claim.search(sentence):
+            yield sentence
