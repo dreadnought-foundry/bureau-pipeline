@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -614,6 +615,7 @@ def test_apply_raises_every_place_and_the_repos_own_guards_pass(tmp_path):
     pin = {"model": "claude-sonnet-6", "answer": "found", "why": "",
            "from": _live_pin(), "to": NEW, "limits": FULL,
            "listed": {"context_window": 1_000_000, "max_output_tokens": 128_000}}
+    before = (repo / "tests" / "test_check_action_pins.py").read_text()
     changed = ccp.apply(pin, root=repo, today="2026-10-01")
 
     rel = {str(Path(p).relative_to(repo)) for p in changed}
@@ -635,10 +637,14 @@ def test_apply_raises_every_place_and_the_repos_own_guards_pass(tmp_path):
                 assert check_action_pins.VERSION_COMMENT_RE.match(ref.comment).group(1) \
                     == NEW["action"]
 
-    # History is kept: the old VENDOR_INSTALLS rows survive beside the new one.
+    # History is kept: the old VENDOR_INSTALLS row survives beside the new one,
+    # exactly as it was. It is read, not built from the installer's version: a
+    # declared exception (DRE-12046) lets the two differ.
     pins_test = (repo / "tests" / "test_check_action_pins.py").read_text()
     assert f'"{NEW["sha"]}": "{NEW["claude_code"]}",  # {NEW["action"]}' in pins_test
-    assert f'"{pin["from"]["sha"]}": "{pin["from"]["claude_code"]}"' in pins_test
+    (old_row,) = [line for line in before.splitlines()
+                  if re.match(rf'\s*"{pin["from"]["sha"]}": "[\d.]+",', line)]
+    assert old_row in pins_test.splitlines()
     support = (repo / "tests" / "test_model_cli_support.py").read_text()
     ahead = support[support.index("AHEAD_OF_ADOPTION = {"):]
     assert f'"claude-sonnet-6": "{NEW["claude_code"]}"' in ahead[:ahead.index("}")]

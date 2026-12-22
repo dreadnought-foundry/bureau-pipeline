@@ -590,7 +590,8 @@ class LiveTreeTest(unittest.TestCase):
         first Claude Code whose model registry knows `claude-sonnet-5-5`, which
         2.1.282 ran with its unknown-model defaults (a 200K context window and a
         32K output ceiling, against the model's 1M and 128K). Since then
-        `claude_code_pin.py apply` raises it (DRE-5121).
+        `claude_code_pin.py apply` raises it (DRE-5121), except v1.0.298, raised by
+        hand (DRE-12046).
         One sha, everywhere: a workflow left on the old one would run a vendor
         action built for a different Claude Code than the one installed."""
         found = set()
@@ -598,7 +599,7 @@ class LiveTreeTest(unittest.TestCase):
             for ref in check_action_pins.references(path):
                 if ref.action == "anthropics/claude-code-action":
                     found.add(ref.ref)
-        self.assertEqual(found, {"9eb012b6d0900c2b9eede65ee1758cec4d2973e9"})
+        self.assertEqual(found, {"bbf0250c9672175517039bce8e01e0ec1dfc7b23"})
 
     #: What each vendor sha this repo has pinned installs, read from that
     #: release's `base-action/action.yml` (`CLAUDE_CODE_VERSION=`). Recorded,
@@ -608,14 +609,43 @@ class LiveTreeTest(unittest.TestCase):
         "9171db3e57d6a3140a37ddc2ba92788584e0ead6": "2.1.282",  # v1.0.234
         "8ce9314fa9a404564fa7e954cd84f25bcba2b829": "2.1.284",  # v1.0.236
         "9eb012b6d0900c2b9eede65ee1758cec4d2973e9": "2.1.321",  # v1.0.270
+        "bbf0250c9672175517039bce8e01e0ec1dfc7b23": "2.1.345",  # v1.0.298
     }
+
+    #: The one pair allowed to differ, by the vendor sha it was declared for:
+    #: (what that release installs, what our installer pins beside it, the
+    #: card). On 2026-12-21 no claude-code-action release installed 2.1.354,
+    #: the Claude Code raised for Claude Opus 5.6, so the newest release is
+    #: pinned and our installer goes past it. The vendor skips its own install
+    #: when handed the proved path, so ours is the one that runs. A row covers
+    #: its own sha and both versions and nothing else, so it stops applying the
+    #: moment either half of the pin moves.
+    DECLARED_EXCEPTIONS = {
+        "bbf0250c9672175517039bce8e01e0ec1dfc7b23": ("2.1.345", "2.1.354", "DRE-12046"),
+    }
+
+    def _pair_problem(self, sha, default, installs=None):
+        """Why this installer default may not sit beside this vendor sha, or
+        "" when it may: the two versions are equal, or are exactly the pair
+        declared for that sha."""
+        installs = self.VENDOR_INSTALLS if installs is None else installs
+        if sha not in installs:
+            return f"record what vendor sha {sha} installs in VENDOR_INSTALLS"
+        vendor = installs[sha]
+        if default == vendor:
+            return ""
+        if self.DECLARED_EXCEPTIONS.get(sha, ())[:2] == (vendor, default):
+            return ""
+        return (f"the installer pins Claude Code {default}, vendor sha {sha} installs "
+                f"{vendor}, and no exception declares that pair")
 
     def test_the_installer_default_is_what_the_pinned_vendor_installs(self):
         """The pair the installer's own comment promises is held here: its
         `version` default decides which Claude Code the fleet runs (the vendor
         skips its install when handed the proved path), so it must be exactly
         what the pinned vendor release would have installed — moved together,
-        never one without the other."""
+        never one without the other. The one way they may differ is a pair in
+        DECLARED_EXCEPTIONS."""
         action = yaml.safe_load(
             (ROOT / ".github" / "actions" / "install-claude-code" / "action.yml").read_text())
         default = action["inputs"]["version"]["default"]
@@ -626,9 +656,26 @@ class LiveTreeTest(unittest.TestCase):
                     shas.add(ref.ref)
         self.assertEqual(len(shas), 1, f"more than one vendor sha pinned: {shas}")
         (sha,) = shas
-        self.assertIn(sha, self.VENDOR_INSTALLS,
-                      f"record what vendor sha {sha} installs in VENDOR_INSTALLS")
-        self.assertEqual(default, self.VENDOR_INSTALLS[sha])
+        problem = self._pair_problem(sha, default)
+        self.assertEqual(problem, "", problem)
+
+    def test_a_declared_exception_covers_its_own_pair_and_nothing_else(self):
+        """The exception must not become a way past the pair test (DRE-12046):
+        another installer version, another recorded vendor version, the same
+        two versions under another sha, and an unrecorded sha all still fail."""
+        for sha, (vendor, ours, card) in self.DECLARED_EXCEPTIONS.items():
+            with self.subTest(sha=sha):
+                self.assertRegex(card, r"^DRE-\d+$")
+                self.assertNotEqual(vendor, ours, "a pair that agrees needs no exception")
+                self.assertEqual(self.VENDOR_INSTALLS.get(sha), vendor,
+                                 "the exception misstates what the vendor installs")
+                self.assertEqual(self._pair_problem(sha, ours), "")
+                major, minor, patch = ours.split(".")
+                self.assertTrue(self._pair_problem(sha, f"{major}.{minor}.{int(patch) + 1}"))
+                self.assertTrue(self._pair_problem(sha, ours, {sha: "2.1.1"}))
+                other = "f" * 40
+                self.assertTrue(self._pair_problem(other, ours, {other: vendor}))
+                self.assertTrue(self._pair_problem(other, ours))
 
     def test_tests_yml_runs_the_checker(self):
         """A guard nobody runs is a guard that has already failed."""

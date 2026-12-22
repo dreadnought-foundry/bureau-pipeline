@@ -37,7 +37,7 @@ import planner_rules_once as pro  # noqa: E402
 
 SCRIPT = ROOT / "scripts" / "planner_rules_once.py"
 FIXTURES = ROOT / "tests" / "fixtures" / "planner_rules_once"
-ACTION = "anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9"
+ACTION = "anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23"
 
 PHRASE_A = ("the planner sizes each card against the ledger before it cuts a "
             "single sub issue for the builder")
