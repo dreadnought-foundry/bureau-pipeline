@@ -638,7 +638,11 @@ def test_switch_off_the_refresh_makes_the_calls_it_always_made(tmp_path):
     _declare(tmp_path, {"require_current_main": False})
     off = _refresh(stale._state([stale._pr(number=2241)]), FREE)
     tmp_path.joinpath(".github/bureau/merge-recheck.json").unlink()
+    # Each run is its own pass, started the way `main()` starts one: the
+    # drawing reader's answers are the pass's (DRE-10898).
+    reconcile.reset_sweep_cards()
     absent = _refresh(stale._state([stale._pr(number=2241)]), FREE)
+    reconcile.reset_sweep_cards()
     baseline = stale._sweep(stale._state([stale._pr(number=2241)]), sweep_cap=1)
     assert off["slot_reads"] == [] and absent["slot_reads"] == []
     assert [c["argv"] for c in off["gh"]] == [c["argv"] for c in baseline["gh"]]

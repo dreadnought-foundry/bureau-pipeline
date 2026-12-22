@@ -231,6 +231,11 @@ def _run_factory(state):
                 stdout="" if state["put_rc"] else
                        '{"message":"Updating pull request branch."}',
                 stderr="HTTP 422" if state["put_rc"] else "")
+        if argv[1] == "api" and "/contents/.github/bureau/conflict-paths.json" in argv[2]:
+            # The drawing reader's declaration read (DRE-10898): this repo
+            # declares no drawings, so the refresh goes on as it always has.
+            return SimpleNamespace(returncode=1, stdout="",
+                                   stderr="gh: Not Found (HTTP 404)")
         if argv[1] == "api" and "/compare/" in argv[2]:
             head = argv[2].rsplit("...", 1)[1]
             return _answer(state["compares"].get(head, state["compare"]))

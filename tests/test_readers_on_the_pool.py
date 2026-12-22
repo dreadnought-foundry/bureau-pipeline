@@ -1104,13 +1104,26 @@ class SweepReadsOnThePoolTest(unittest.TestCase):
 
         from types import SimpleNamespace
         decision = SimpleNamespace(reason="behind", main_sha="cafef00d1234")
+        # The drawing reader's declaration read (DRE-10898) is a read and
+        # rides the pool; it answers 404, so the refresh's PUT is made, as
+        # the App, and refused.
+        def answer(argv):
+            if any("/contents/.github/bureau/conflict-paths.json" in a for a in argv):
+                return (1, "", "gh: Not Found (HTTP 404)")
+            return (1, "", "refused")
+
         _, calls = self._record(
-            lambda: r._refresh_one_merge_ref({"number": 7, "headRefOid": "deadbeef1234"},
-                                             decision),
-            read_token=self.READER, answer=lambda argv: (1, "", "refused"))
-        self.assertEqual(len(calls), 1)
-        self.assertIn("pulls/7/update-branch", " ".join(calls[0][0]))
-        self.assertEqual(calls[0][1], self.APP)
+            lambda: r._refresh_one_merge_ref(
+                {"number": 7, "headRefOid": "deadbeef1234", "baseRefName": "main"},
+                decision),
+            read_token=self.READER, answer=answer)
+        puts = [c for c in calls if "pulls/7/update-branch" in " ".join(c[0])]
+        reads = [c for c in calls if c not in puts]
+        self.assertEqual(len(puts), 1)
+        self.assertEqual(puts[0][1], self.APP)
+        self.assertEqual(len(reads), 1)
+        self.assertIn("conflict-paths.json", " ".join(reads[0][0]))
+        self.assertEqual(reads[0][1], self.READER)
 
     # -- the syntax-tree pins ------------------------------------------------- #
 
