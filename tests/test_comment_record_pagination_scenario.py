@@ -138,6 +138,11 @@ if args[:2] == ["run", "list"]:
     emit([])
 
 if args[0] == "api":
+    if any("/contents/.github/bureau/conflict-paths.json" in a for a in args):
+        # DRE-10897: the merge gate's drawing reader asks for the declaration
+        # before each server-side merge; this repo declares none.
+        sys.stderr.write("gh: Not Found (HTTP 404)\n")
+        raise SystemExit(1)
     if opt("--jq") == ".default_branch":
         # DRE-8503: condition B reads the repository's default branch.
         emit("main")

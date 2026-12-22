@@ -264,29 +264,37 @@ convergence halt moves.
 
 ## It governs the fix agent's conflict round only
 
-This declaration governs the fix agent's conflict round only. Three pipeline
-paths merge the base into an agent branch on GitHub's servers with
-`PUT …/pulls/<n>/update-branch`, and they do not read it yet:
+This declaration governs the fix agent's conflict round only. Pipeline paths
+that merge on GitHub's servers — no checkout, so no drawing check and no
+rebuild — run on a branch GitHub can merge cleanly, so a drawing both sides
+changed on different lines could be merged there line by line, and the
+pre-push `guard` never sees it. DRE-10648 is the epic that makes those paths
+leave such a pull request to the conflict round.
 
-- the merge gate's fork refresh and out-of-date update
-  (`scripts/evaluate_and_merge.sh`),
+The merge gate, `scripts/evaluate_and_merge.sh`, asks the reader below before
+each of its four server-side merges (DRE-10897): the fork refresh's and the
+current-main refresh's `PUT …/pulls/<n>/update-branch` (one call), the
+out-of-date update's, and its own `gh pr merge`. On `declined` it makes none
+of them: it logs the reader's `server-merge:` line, gives the merge slot back
+where the repo requires the current main, and dispatches the fix loop, whose
+conflict round merges by this declaration. A `dependabot/*` pull request gets
+one note per head instead, saying a person clears it with
+`@dependabot recreate` or by closing it. On `unknown` the gate merges nothing
+that evaluation and dispatches nothing. Two paths still merge the base in on
+GitHub's servers without asking:
+
 - the sweep's stale-merge-ref refresh (`scripts/reconcile.py`
   `_refresh_one_merge_ref`),
 - hygiene's branch refresh (`scripts/hygiene_prs_held.py`).
 
-They run on a branch GitHub can merge cleanly, so a drawing both sides changed
-on different lines can still be merged there with no drawing check and no
-rebuild, and the pre-push `guard` never sees it. DRE-10648 is the follow-up
-that makes those paths leave such a pull request to the conflict round.
-
-The reader they will ask is `scripts/server_merge_check.py` (DRE-10895):
+The reader is `scripts/server_merge_check.py` (DRE-10895):
 for one pull request and without a checkout, it reads this file from the
 base's tree and the two compare listings, and answers `clear`, `declined`
 (a declared path changed on both sides, or a compare at GitHub's 300-file
 cap that could hide one) or `unknown` (a read that failed). The fix loop's
 dispatch, `scripts/resolve_fix_pr.sh`, asks it when it picks a mode
 (DRE-10896): a pull request that is not `DIRTY` but is `declined` goes to
-the conflict round exactly as a `DIRTY` one does, so the round a path above
+the conflict round exactly as a `DIRTY` one does, so the round the merge gate
 sends there merges by this declaration. `clear` and `unknown` leave the mode
 as GitHub's merge state picks it, and a `DIRTY` pull request is not asked.
-No merging path asks it yet; that wiring is DRE-10648's other cards.
+The sweep's and hygiene's refreshes are DRE-10648's other cards.

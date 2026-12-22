@@ -30,6 +30,8 @@ against the script before this change:
 DRE-10779 changed one of those calls in every sequence, in place: the
 gatherer's open-pull-request listing became condition S's GraphQL candidate
 listing, the call the old script makes with today's stacked_prs.py.
+DRE-10897 added one call in place before every `gh pr merge` and every
+`update-branch`: the drawing reader's declaration read, a 404 in this world.
 
 Run: python3 -m pytest tests/test_merge_gate_current_main_wiring.py -v
 """
