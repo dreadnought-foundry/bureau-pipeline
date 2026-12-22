@@ -21,7 +21,10 @@ What this file pins:
      exit 0, and no line ever contains the address;
   4. the workflow declares both secrets `required: false` and hands them to
      the env of `Post the release to Slack` alone, the release job's last step;
-  5. the standard says so, beside the Expo paragraph.
+  5. the standard says so, beside the Expo paragraph;
+  6. every post's second line is a plain summary of the release, built only
+     from the hand-off and the report, that never claims nothing changed
+     (DRE-12132) — and both documents show a sample `message()` really makes.
 
 Nothing here reaches Slack: every test replaces `urlopen` with a stub, and the
 address is a made-up one under `https://hooks.slack.com/services/`.
@@ -36,6 +39,7 @@ import socket
 import sys
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -44,9 +48,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import release_slack  # noqa: E402
+import release_train  # noqa: E402
+import whats_new_release  # noqa: E402
 
 WORKFLOW = ROOT / ".github" / "workflows" / "release-train.yml"
 STANDARD = ROOT / "standards" / "release-train.md"
+DOC = ROOT / "docs" / "release-train.md"
 
 MOBILE_HOOK = "https://hooks.slack.com/services/T0000/B0000/fake"
 WEB_HOOK = "https://hooks.slack.com/services/T0000/B1111/fakeweb"
@@ -336,7 +343,195 @@ def test_a_title_cannot_smuggle_a_slack_link(slack):
     assert "• Tap &lt;https://evil.example|here&gt; &amp; see." in _lines(text)
 
 
-# ── 5. no post, and never a failed release ──────────────────────────────────
+# ── 5. the summary line, second in every post (DRE-12132) ───────────────────
+
+PAUSE = {"kind": "new", "audience": "everyone", "body": "",
+         "title": "Pause your day from Home."}
+ON_ITS_WAY = "On its way to TestFlight"
+NO_ITEMS = ("Summary: this release lists no changes for people using the app. "
+            "The run log says why.")
+NOT_COLLECTED = "Summary: not available for this release. See the run log."
+
+SEVERAL_ITEMS_POST = """\
+deltasolv web — web release
+Summary: 3 changes people will see, starting with: Pause your day from Home.
+Tag: deltasolv-web-v2.1.0
+Published: Dec 22, 2026, 4:38 PM PT
+What changed:
+• Pause your day from Home.
+• Change number 1 reached the app.
+• Change number 2 reached the app."""
+
+SINGLE_ITEM_POST = """\
+deltasolv mobile — phone update
+Summary: 1 change people will see, starting with: Pause your day from Home.
+Tag: deltasolv-mobile-v1.4.0
+Published: Dec 22, 2026, 4:38 PM PT
+Reaches installed builds on runtime 1.0.3
+What changed:
+• Pause your day from Home."""
+
+NO_ITEMS_POST = """\
+deltasolv web — web release
+Summary: this release lists no changes for people using the app. The run log says why.
+Tag: deltasolv-web-v2.1.0
+Published: Dec 22, 2026, 4:38 PM PT
+No What's new lines in this release"""
+
+NOT_COLLECTED_POST = """\
+deltasolv web — web release
+Summary: not available for this release. See the run log.
+Tag: deltasolv-web-v2.1.0
+Published: Dec 22, 2026, 4:38 PM PT
+What's new: not collected for this release — see the run log"""
+
+#: Also the sample both documents show.
+PHONE_BUILD_POST = """\
+deltasolv mobile — phone build
+Summary: 1 change people will see, starting with: Pause your day from Home.
+On its way to TestFlight
+Tag: deltasolv-mobile-v1.4.0
+Published: Dec 22, 2026, 4:38 PM PT
+What changed:
+• Pause your day from Home."""
+
+UPDATE = {"publish": "update", "runtime_version": "1.0.3"}
+BUILD = {"publish": "build"}
+
+
+@pytest.mark.parametrize("surface, report, items, collected, expected", [
+    ("web", None, [PAUSE, *_items(2)], True, SEVERAL_ITEMS_POST),
+    ("mobile", UPDATE, [PAUSE], True, SINGLE_ITEM_POST),
+    ("web", None, [], True, NO_ITEMS_POST),
+    ("web", None, [], False, NOT_COLLECTED_POST),
+    ("mobile", BUILD, [PAUSE], True, PHONE_BUILD_POST),
+], ids=["several-items", "single-item", "no-items", "not-collected",
+        "phone-build"])
+def test_the_exact_text_of_each_post(slack, surface, report, items, collected,
+                                     expected):
+    tag = {"web": "deltasolv-web-v2.1.0",
+           "mobile": "deltasolv-mobile-v1.4.0"}[surface]
+    _handoff(slack["temp"], surface=surface, kind=surface, items=items,
+             collected=collected, tag=tag)
+    if report:
+        _report(slack["temp"], surface=surface, **report)
+    assert slack["run"](surface) == 0
+    assert _text(slack) == expected
+
+
+def test_the_summary_counts_every_item_not_only_the_ten_listed(slack):
+    _handoff(slack["temp"], items=_items(12))
+    assert slack["run"]() == 0
+    lines = _lines(_text(slack))
+    assert lines[1] == ("Summary: 12 changes people will see, starting with: "
+                        "Change number 1 reached the app.")
+    assert len([line for line in lines if line.startswith("• ")]) == 10
+
+
+def test_a_title_is_escaped_inside_the_summary_line_too(slack):
+    items = [{"kind": "new", "audience": "everyone", "body": "",
+              "title": "Tap <https://evil.example|here> & see."}]
+    _handoff(slack["temp"], items=items)
+    assert slack["run"]() == 0
+    assert _lines(_text(slack))[1] == (
+        "Summary: 1 change people will see, starting with: "
+        "Tap &lt;https://evil.example|here&gt; &amp; see.")
+
+
+def _never_says_nothing_changed(text):
+    said = text.lower()
+    for claim in ("nothing", "unchanged", "no changes in", "no changes were",
+                  "did not change", "didn't change", "has not changed"):
+        assert claim not in said, (claim, text)
+
+
+@pytest.mark.parametrize("kind, report", [
+    ("web", None), ("mobile", None), ("mobile", UPDATE), ("mobile", BUILD),
+], ids=["web", "phone-release", "phone-update", "phone-build"])
+@pytest.mark.parametrize("items, collected, summary", [
+    ([], True, NO_ITEMS),
+    ([], False, NOT_COLLECTED),
+    # Titles beside a failed collection are not a list anyone may count.
+    ([PAUSE], False, NOT_COLLECTED),
+], ids=["no-items", "not-collected", "not-collected-with-items"])
+def test_a_post_without_items_never_says_nothing_changed(
+        slack, kind, report, items, collected, summary):
+    _handoff(slack["temp"], kind=kind, items=items, collected=collected)
+    if report:
+        _report(slack["temp"], **report)
+    assert slack["run"]() == 0
+    text = _text(slack)
+    assert _lines(text)[1] == summary
+    _never_says_nothing_changed(text)
+
+
+def test_a_products_first_release_never_says_nothing_changed(slack):
+    """The real hand-off of a first release: the collector has no earlier tag
+    to read from, so it hands off an empty list marked as collected."""
+    tag = "deltasolv-web-v1.0.0"
+    collected = whats_new_release.write(
+        data={}, surface_name="web", repo="example/deltasolv", repo_root=".",
+        version=tag, sha="0" * 40, previous_tag=None, out=lambda line: None)
+    path = release_train.hand_off_release(
+        SimpleNamespace(name="web", kind="web"), repo="example/deltasolv",
+        tag=tag, collected=collected, environ=slack["env"])
+    handed = json.loads(path.read_text())
+    assert handed["items"] == [] and handed["collected"] is True
+    assert slack["run"]("web") == 0
+    text = _text(slack)
+    assert _lines(text)[1] == NO_ITEMS
+    _never_says_nothing_changed(text)
+
+
+@pytest.mark.parametrize("items, collected", [
+    ([PAUSE], True), ([], True), ([], False),
+], ids=["items", "no-items", "not-collected"])
+def test_a_phone_build_is_on_its_way_directly_below_the_summary(
+        slack, items, collected):
+    _handoff(slack["temp"], items=items, collected=collected)
+    _report(slack["temp"], publish="build")
+    assert slack["run"]() == 0
+    lines = _lines(_text(slack))
+    assert lines[1].startswith("Summary: ")
+    assert lines[2] == ON_ITS_WAY
+    assert _text(slack).count("TestFlight") == 1
+
+
+@pytest.mark.parametrize("kind, report", [
+    ("mobile", UPDATE), ("mobile", None), ("mobile", {"publish": "ota"}),
+    ("web", None), ("web", BUILD),
+], ids=["phone-update", "no-report", "unreadable-report", "web",
+        "web-with-a-stray-build-report"])
+def test_nothing_but_a_phone_build_is_on_its_way_to_testflight(slack, kind,
+                                                               report):
+    _handoff(slack["temp"], kind=kind, items=[PAUSE])
+    if report:
+        _report(slack["temp"], **report)
+    assert slack["run"]() == 0
+    text = _text(slack)
+    assert "TestFlight" not in text
+    assert _lines(text)[1] == ("Summary: 1 change people will see, starting "
+                               "with: Pause your day from Home.")
+
+
+@pytest.mark.parametrize("page", [DOC, STANDARD], ids=["docs", "standard"])
+def test_each_document_shows_the_sample_message_returns(page):
+    made = release_slack.message(
+        {"product": "deltasolv", "surface": "mobile", "kind": "mobile",
+         "tag": "deltasolv-mobile-v1.4.0",
+         "shipped": "2026-12-22T16:38:05-08:00",
+         "items": [PAUSE], "collected": True}, BUILD)
+    assert made == PHONE_BUILD_POST
+    assert page.read_text().count(f"\n```\n{made}\n```\n") == 1
+
+
+def test_the_standards_sample_directly_follows_the_slack_paragraph():
+    paragraphs = re.split(r"\n\s*\n", _standard())
+    slack = next(i for i, p in enumerate(paragraphs) if f"`{MOBILE}`" in p)
+    assert paragraphs[slack + 1] == f"```\n{PHONE_BUILD_POST}\n```"
+
+
+# ── 6. no post, and never a failed release ──────────────────────────────────
 
 
 def test_no_secret_passed_makes_no_post_and_exits_0(slack, capsys):
@@ -483,7 +678,7 @@ def test_the_webhook_kinds_are_the_trains_kinds():
     assert release_slack.WEBHOOK_SECRETS == {"mobile": MOBILE, "web": WEB}
 
 
-# ── 6. the workflow ─────────────────────────────────────────────────────────
+# ── 7. the workflow ─────────────────────────────────────────────────────────
 
 
 def _doc():
@@ -585,7 +780,7 @@ def test_the_comment_above_the_post_answers_the_premortem():
     assert "double-post" in block
 
 
-# ── 7. the standard ─────────────────────────────────────────────────────────
+# ── 8. the standard ─────────────────────────────────────────────────────────
 
 
 def _standard():

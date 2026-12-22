@@ -425,14 +425,26 @@ only for a product that wants release posts. A surface opts in by declaring
 `kind` in `release.json`: `mobile` posts with the first secret, `web` with the
 second, and a surface that declares no `kind` is never posted. Once its tag is
 cut and verified, the post names the product, the surface, what it was, the
-tag, the publish time in PT and the release's What's-new titles. A `mobile`
+tag, the publish time in PT and the release's What's-new titles, under one
+plain `Summary:` line that never says nothing changed (DRE-12132). A `mobile`
 surface's script may leave a `published.json` report beside its run log, in
 `<runner temp>/release-artifacts/<surface>/`, holding
 `{"publish": "update" | "build", "runtime_version": "<text>"}`: `update` is
 posted as a phone update with the runtime it reaches, `build` as a phone
 build, and with no readable report it is a phone release. A post that is
 refused, fails or times out never fails the release. A stub that passes
-neither gets no post, which is why the stub above carries neither.
+neither gets no post, which is why the stub above carries neither. A phone
+build with one What's-new item is posted as:
+
+```
+deltasolv mobile — phone build
+Summary: 1 change people will see, starting with: Pause your day from Home.
+On its way to TestFlight
+Tag: deltasolv-mobile-v1.4.0
+Published: Dec 22, 2026, 4:38 PM PT
+What changed:
+• Pause your day from Home.
+```
 
 **The worker App pair is optional too, and it is what lets a tag cover a
 workflow change (DRE-5949).** `BUREAU_APP_ID` and `BUREAU_APP_PRIVATE_KEY` are

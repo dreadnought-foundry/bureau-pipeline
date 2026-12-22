@@ -3062,6 +3062,18 @@ def _why(error: BaseException) -> str:
 # The document, rendered from the schema
 # ---------------------------------------------------------------------------
 
+#: The made-up phone build whose post `render_markdown` shows (DRE-12132).
+#: `standards/release-train.md` shows the same one.
+SAMPLE_HANDOFF = {
+    "product": "deltasolv", "surface": "mobile", "kind": "mobile",
+    "tag": "deltasolv-mobile-v1.4.0", "shipped": "2026-12-22T16:38:05-08:00",
+    "items": [{"kind": "new", "audience": "everyone",
+               "title": "Pause your day from Home.", "body": ""}],
+    "collected": True,
+}
+SAMPLE_REPORT = {"publish": "build"}
+
+
 def render_markdown() -> str:
     out: list[str] = []
     w = out.append
@@ -3189,6 +3201,25 @@ def render_markdown() -> str:
         "nothing the collector does can fail the release: if it raises, that is "
         "the one `WARNING the after-release step failed` line."
     )
+    w("")
+    w("## The Slack post")
+    w("")
+    w(
+        "**DRE-11823, DRE-12132.** A surface that declares `kind` has each "
+        "release posted in its product's Slack channel. The post's second "
+        "line is a plain summary, built only from the hand-off and the "
+        "phone release's report: how many changes people will see and the "
+        "first one, or that the release lists none, or that no summary is "
+        "available. It never says that nothing changed, because an empty "
+        "list looks the same for a first release, for skipped changes and "
+        "for work behind the scenes, and the run log says which it was. "
+        f"Only a phone build adds `{release_slack.ON_ITS_WAY}`. A phone "
+        "build with one item reads:"
+    )
+    w("")
+    w("```")
+    w(release_slack.message(SAMPLE_HANDOFF, SAMPLE_REPORT))
+    w("```")
     w("")
     w("## A sandbox, beside production")
     w("")
