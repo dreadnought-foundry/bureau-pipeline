@@ -387,19 +387,24 @@ class OneReadOfThePullRequestTest(unittest.TestCase):
         self.assertNotIn(f"repos/{REPO}/pulls/{PR}", self.gate.api_paths(),
                          self.gate.explain())
 
-    def test_twelve_github_reads_reach_the_merge(self):
+    def test_thirteen_github_reads_reach_the_merge(self):
         """The view, check runs, runs listing, compare, comments, commits, the
         repository's default branch (condition B, DRE-8503), the fix lane,
         the open pull requests and the base branch's rules — ten where
         sixteen were before (seven views and the REST author read). Then the
         stage look a merge makes since DRE-10733, whose condition R can hold
         an approved pull request: `release_stage.py read`'s own two reads,
-        the default branch and its release.json, last."""
+        the default branch and its release.json. Last, since DRE-10897, the
+        drawing reader's declaration read before the merge: a 404 here, so
+        nothing more is read."""
         self.assertIn(["api", f"repos/{REPO}", "--jq", ".default_branch"],
                       self.gate.before_merge())
-        self.assertEqual(len(self.gate.before_merge()), 12, self.gate.explain())
-        self.assertEqual(self.gate.before_merge()[-1][:2],
+        self.assertEqual(len(self.gate.before_merge()), 13, self.gate.explain())
+        self.assertEqual(self.gate.before_merge()[-2][:2],
                          ["api", f"repos/{REPO}/contents/.github/bureau/release.json?ref=main"],
+                         self.gate.explain())
+        self.assertEqual(self.gate.before_merge()[-1][:2],
+                         ["api", f"repos/{REPO}/contents/.github/bureau/conflict-paths.json?ref=main"],
                          self.gate.explain())
 
     def test_the_card_comment_link_comes_from_the_one_read(self):
@@ -871,10 +876,11 @@ class AProofRecordIsReadOnceAtTheHeadTest(unittest.TestCase):
         self.assertIn(f"repos/{REPO}/contents/{RECORD_PATH}?ref={HEAD}",
                       run.api_paths())
         # The eleventh and twelfth: the record, and the repository's squash
-        # setting the record's merge method follows (DRE-8195).
+        # setting the record's merge method follows (DRE-8195). The
+        # thirteenth: the drawing reader's declaration read (DRE-10897).
         self.assertIn(["api", f"repos/{REPO}", "--jq", ".allow_squash_merge"],
                       run.before_merge())
-        self.assertEqual(len(run.before_merge()), 12, run.explain())
+        self.assertEqual(len(run.before_merge()), 13, run.explain())
 
     def test_off_a_proof_record_branch_the_record_is_never_read(self):
         fx = green_fixture(files=RECORD_FILES)
@@ -882,8 +888,9 @@ class AProofRecordIsReadOnceAtTheHeadTest(unittest.TestCase):
         run = run_gate(fx)
         self.assertEqual(run.decision(), "merge", run.explain())
         self.assertFalse(any("/contents/architecture/" in p for p in run.api_paths()))
-        # The ten reads, and the merge's stage look (DRE-10733): two more.
-        self.assertEqual(len(run.before_merge()), 12, run.explain())
+        # The ten reads, the merge's stage look (DRE-10733): two more, and
+        # the drawing reader's declaration read (DRE-10897): one more.
+        self.assertEqual(len(run.before_merge()), 13, run.explain())
 
 
 # --------------------------------------------------------------------------
