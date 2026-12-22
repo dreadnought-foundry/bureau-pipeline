@@ -283,5 +283,10 @@ The reader they will ask is `scripts/server_merge_check.py` (DRE-10895):
 for one pull request and without a checkout, it reads this file from the
 base's tree and the two compare listings, and answers `clear`, `declined`
 (a declared path changed on both sides, or a compare at GitHub's 300-file
-cap that could hide one) or `unknown` (a read that failed). No path asks
-it yet; the wiring is DRE-10648's other cards.
+cap that could hide one) or `unknown` (a read that failed). The fix loop's
+dispatch, `scripts/resolve_fix_pr.sh`, asks it when it picks a mode
+(DRE-10896): a pull request that is not `DIRTY` but is `declined` goes to
+the conflict round exactly as a `DIRTY` one does, so the round a path above
+sends there merges by this declaration. `clear` and `unknown` leave the mode
+as GitHub's merge state picks it, and a `DIRTY` pull request is not asked.
+No merging path asks it yet; that wiring is DRE-10648's other cards.
