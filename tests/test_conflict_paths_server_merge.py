@@ -212,7 +212,7 @@ def test_a_declined_refresh_makes_no_put_and_starts_the_conflict_round(capsys):
     assert reconcile._write_failures == []
     assert state["dispatched"] == [2240]
     assert len(drawings.declaration_reads()) == 1
-    assert drawings.declaration_reads()[0].endswith(f"?ref=main")
+    assert drawings.declaration_reads()[0].endswith("?ref=main")
 
 
 def test_a_declined_refresh_with_no_fix_lane_reading_dispatches_nothing(capsys):
@@ -411,6 +411,49 @@ def test_a_dirty_pull_request_is_dispatched_as_today_with_no_reader_read(capsys)
     assert "conflict: PR #2802 (agent/DRE-2802-drawing) DIRTY — dispatching fix agent" in out
 
 
+def test_the_conflict_pass_reads_red_by_hygienes_own_set():
+    """One writer for the red conclusions (DRE-10898 review): hygiene's `RED`
+    is the sweep's `ROLLUP_RED`, so the two cannot drift apart."""
+    assert lane.RED is reconcile.ROLLUP_RED
+
+
+# --------------------------------------------------------------------------
+# 2b. both phases of one pass over the same declined pull request
+# --------------------------------------------------------------------------
+def test_one_pass_dispatches_a_declined_pull_request_once_across_both_phases(capsys):
+    """`main()` runs `unstick_conflicts` and then `refresh_stale_merge_refs`
+    in one pass. Both ask the reader and both dispatch on `declined`, each off
+    its own fix-lane read — and the conflict pass's dispatch is still queued,
+    so GitHub lists it with no job name and the refresh's lane cannot
+    attribute it. The pass's own ledger suppresses the second dispatch, and
+    the reader's answer is read once for the (base, head) both phases ask
+    about."""
+    drawings = Drawings()
+    pr = _cpr(2240)
+    pr["headRefOid"] = stale.HEAD
+    conflict_dispatched, _ = _conflict_pass([pr], drawings)
+    state = _refresh_pass([stale._pr()], drawings)
+    out = capsys.readouterr().out
+    assert conflict_dispatched == [2240]
+    assert state["dispatched"] == [], "a second fix agent queued on one branch"
+    assert _puts(state) == []
+    assert len(drawings.declaration_reads()) == 1, drawings.reads
+    assert len(drawings.compares_naming(f"{stale.HEAD}...main")) == 1, drawings.reads
+    assert any("PR #2240" in ln and "already dispatched" in ln
+               for ln in out.splitlines()), out
+
+
+def test_a_new_pass_dispatches_the_declined_pull_request_again(capsys):
+    """The ledger and the reader's answers are the pass's, never the
+    process's: the next pass reads again and may dispatch again."""
+    drawings = Drawings()
+    first, _ = _conflict_pass([_cpr(2801)], drawings)
+    reconcile.reset_sweep_cards()  # what `main()` does at the top of a pass
+    second, _ = _conflict_pass([_cpr(2801)], drawings)
+    assert first == [2801] and second == [2801]
+    assert len(drawings.declaration_reads()) == 2
+
+
 # --------------------------------------------------------------------------
 # 3. hygiene's branch refresh
 # --------------------------------------------------------------------------
@@ -472,6 +515,9 @@ def test_hygiene_declines_the_refresh_of_a_drawing_both_sides_changed(no_subproc
     lines = _server_merge_lines(err)
     assert len(lines) == 1 and DRAWING in lines[0] and "PR #2801" in lines[0], lines
     assert DECL_KEY in gh.calls and _head_compare(2801) in gh.calls
+    # The lane's own workflow-file compare IS the reader's base-side read:
+    # it is handed over, never read twice (DRE-10898 review).
+    assert gh.calls.count(_base_compare(2801)) == 1, gh.calls
 
 
 @pytest.mark.parametrize("doc", [
