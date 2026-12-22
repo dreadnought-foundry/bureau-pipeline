@@ -96,6 +96,11 @@ AHEAD_OF_ADOPTION = {
     # Raised by claude_code_pin.py apply on 2026-12-01 (DRE-5121): Claude
     # Code 2.1.284 does not run it at full strength.
     "claude-fable-5-2": "2.1.321",
+    # Raised by hand on 2026-12-21 (DRE-12046). The floor is the approved
+    # plan's reading, not a measurement: from 2.1.339 on, a release's model
+    # limits can no longer be read out of its binary. The model's own trial,
+    # in the ordinary adoption, is what confirms it.
+    "claude-opus-5-6": "2.1.354",
 }
 
 _EXACT_VERSION = re.compile(r"^\d+\.\d+\.\d+$")

@@ -77,6 +77,14 @@ cap — the default, because that is the cap a run gets and the one the trial
 sees in `modelUsage.<model>.maxOutputTokens`. `tests/fixtures/claude_code_pin/`
 holds the real arrays out of 2.1.282 and 2.1.284.
 
+FROM 2.1.339 ON, NO TABLE CAN BE READ (DRE-11846, DRE-12046). Those releases no
+longer store each model's limits as that array, so `model_table` finds no
+registry and both `supports` and `latest-supporting` answer `unknown`: neither
+a yes nor a no. An `unknown` candidate still goes to a trial, where `strength`
+compares the window and output cap the run recorded with the Models API's. What
+is lost is the automatic raise, which needs a release it can read. The pin went
+to 2.1.354 by hand for that reason.
+
 A FAILED READ IS UNKNOWN, NEVER A YES. Every network read goes through one
 `http(url, headers) -> bytes` seam the tests replace, and every failure of it —
 network, HTTP, a body that will not parse, a binary with no registry in it —
