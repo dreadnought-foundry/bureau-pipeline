@@ -163,6 +163,15 @@ identity is denied above. The decision is recorded in
 - **AWS shape (CDK, us-west-2):** App Runner + Aurora Serverless v2 (RETAIN) +
   Cognito (invite-only) + Route53/ACM (CloudFront certs us-east-1). All infra is
   code in `infra/`.
+- **Addresses follow one pattern (DRE-12193).** Staging puts `-staging` on the
+  first part of the live address: `www-staging.<domain>`,
+  `app-staging.<domain>`, `api-staging.<domain>`. An app Dreadnought keeps for
+  itself gets no domain of its own: it is at `<app>.dreadnoughtfoundry.com`,
+  with `signin.` and `api.` in front of that. The rules and the exceptions are
+  in agent-bureau's
+  [`adr-staging-addresses.md`](https://github.com/dreadnought-foundry/agent-bureau/blob/main/architecture/decisions/adr-staging-addresses.md)
+  and
+  [`adr-internal-app-addresses.md`](https://github.com/dreadnought-foundry/agent-bureau/blob/main/architecture/decisions/adr-internal-app-addresses.md).
 
 ## The release time on `/health` (DRE-11220)
 Every app's account block shows when the release it is running was cut
