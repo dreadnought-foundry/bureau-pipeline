@@ -1931,8 +1931,22 @@ class TestTheStandardOwesMore:
                 "nothing, and the comment passes on the script's words.") in six
         assert "DRE-10489" in six
 
-    def test_section_5_states_the_canary_sentence(self):
+    def test_section_5_reads_the_stub_s_ref_from_the_channel_file(self):
         five = _section(5)
-        assert re.search(r"a repository on the canary channel writes the ref its other "
-                         r"stubs ride in both `uses:` and `pipeline_ref`, as agent-bureau "
-                         r"rides `@main` \(`docs/self-hosting\.md`\)", five, re.I), five
+        assert ("A repository whose other stubs ride a ref other than `stable` writes that "
+                "ref in both `uses:` and `pipeline_ref`. The ref a repository rides is its "
+                "`expected_ref` in agent-bureau's `config/pipeline-channel.json`, never a ref "
+                "this page names.") in five, five
+        assert "agent-bureau rides" not in five
+        assert "`@main`" not in five
+
+    def test_section_6_names_the_console_s_three_operator_lines(self):
+        six = _section(6)
+        assert ("The section names agent-bureau's three such lines today, all printed by the "
+                "console's plan mode (DRE-10489): a release that changes the console's network "
+                "or database (`NetworkStack` or `BureauConsoleData`), which goes out alone in "
+                "a window chosen for it (DRE-7474); a release that changes more stacks than "
+                "one deploy can apply and restore within the hour; and a release the train's "
+                "CloudFormation read says changes a stack while CloudFormation makes no change "
+                "set for it.") in six, six
+        assert "The one such line today" not in six
