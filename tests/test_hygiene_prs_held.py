@@ -90,6 +90,10 @@ class FixtureGh:
             return json.dumps(self.prs.get(argv[argv.index("--repo") + 1], []))
         self.calls.append(" ".join(argv))
         key = " ".join(argv)
+        if key not in self.answers and "/contents/.github/bureau/conflict-paths.json?" in key:
+            # The drawing reader's declaration read (DRE-10898): the fixture's
+            # repos declare no drawings, which `_gh_subprocess` says this way.
+            raise RuntimeError(f"{key} exited 1: gh: Not Found (HTTP 404)")
         if key not in self.answers:
             raise AssertionError(f"the fixture's gh map has no answer for {key!r}")
         return self.answers[key]

@@ -75,6 +75,9 @@ def _refresh_reads(repo, number, run_id):
             json.dumps({"files": [{"filename": ".github/workflows/tests.yml"}]}),
         f"gh api repos/{repo}/actions/runs/{run_id}":
             json.dumps({"path": ".github/workflows/tests.yml"}),
+        # The drawing reader's declaration read (DRE-10898): no declaration.
+        f"gh api repos/{repo}/contents/.github/bureau/conflict-paths.json?ref=main":
+            RuntimeError("gh api exited 1: gh: Not Found (HTTP 404)"),
     }
 
 
