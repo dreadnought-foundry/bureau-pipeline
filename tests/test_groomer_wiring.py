@@ -1236,7 +1236,7 @@ class VerifyJobHoldsNoWriteTokenTest(unittest.TestCase):
         self.assertIn("--max-turns 40", args)
         self.assertIs(agent.get("continue-on-error"), True)
         self.assertTrue(str(agent.get("uses")).startswith(
-            "anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23"))
+            "anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9"))
 
     def test_the_prompt_is_fixed_text(self):
         prompt = str((_verify_step(self.job, "claude").get("with") or {})

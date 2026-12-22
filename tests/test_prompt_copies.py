@@ -37,7 +37,7 @@ import prompt_copies as pc  # noqa: E402
 SCRIPT = ROOT / "scripts" / "prompt_copies.py"
 WORKFLOWS = ROOT / ".github" / "workflows"
 
-ACTION = "anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23"
+ACTION = "anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9"
 
 PROSE = (
     "You are the build agent for card ${{ inputs.card }}.\n"

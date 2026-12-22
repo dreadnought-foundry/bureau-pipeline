@@ -590,8 +590,9 @@ class LiveTreeTest(unittest.TestCase):
         first Claude Code whose model registry knows `claude-sonnet-5-5`, which
         2.1.282 ran with its unknown-model defaults (a 200K context window and a
         32K output ceiling, against the model's 1M and 128K). Since then
-        `claude_code_pin.py apply` raises it (DRE-5121), except v1.0.298, raised by
-        hand (DRE-12046).
+        `claude_code_pin.py apply` raises it (DRE-5121). DRE-12046 left it on
+        v1.0.270 on purpose and raised only the installer beside it (see
+        DECLARED_EXCEPTIONS).
         One sha, everywhere: a workflow left on the old one would run a vendor
         action built for a different Claude Code than the one installed."""
         found = set()
@@ -599,7 +600,7 @@ class LiveTreeTest(unittest.TestCase):
             for ref in check_action_pins.references(path):
                 if ref.action == "anthropics/claude-code-action":
                     found.add(ref.ref)
-        self.assertEqual(found, {"bbf0250c9672175517039bce8e01e0ec1dfc7b23"})
+        self.assertEqual(found, {"9eb012b6d0900c2b9eede65ee1758cec4d2973e9"})
 
     #: What each vendor sha this repo has pinned installs, read from that
     #: release's `base-action/action.yml` (`CLAUDE_CODE_VERSION=`). Recorded,
@@ -609,19 +610,22 @@ class LiveTreeTest(unittest.TestCase):
         "9171db3e57d6a3140a37ddc2ba92788584e0ead6": "2.1.282",  # v1.0.234
         "8ce9314fa9a404564fa7e954cd84f25bcba2b829": "2.1.284",  # v1.0.236
         "9eb012b6d0900c2b9eede65ee1758cec4d2973e9": "2.1.321",  # v1.0.270
-        "bbf0250c9672175517039bce8e01e0ec1dfc7b23": "2.1.345",  # v1.0.298
     }
 
     #: The one pair allowed to differ, by the vendor sha it was declared for:
     #: (what that release installs, what our installer pins beside it, the
     #: card). On 2026-12-21 no claude-code-action release installed 2.1.354,
-    #: the Claude Code raised for Claude Opus 5.6, so the newest release is
-    #: pinned and our installer goes past it. The vendor skips its own install
-    #: when handed the proved path, so ours is the one that runs. A row covers
-    #: its own sha and both versions and nothing else, so it stops applying the
-    #: moment either half of the pin moves.
+    #: the Claude Code raised for Claude Opus 5.6, so our installer goes past
+    #: the vendor. The vendor stays on v1.0.270 rather than moving to a newer
+    #: release: from v1.0.270 to v1.0.298 the vendor turned on
+    #: `restrict_untrusted_prs` by default, which denies the critic and the fix
+    #: agent every interpreter and test runner on a bot-authored pull request,
+    #: and three of those releases are flagged as breaking. The vendor skips its
+    #: own install when handed the proved path, so ours is the one that runs. A
+    #: row covers its own sha and both versions and nothing else, so it stops
+    #: applying the moment either half of the pin moves.
     DECLARED_EXCEPTIONS = {
-        "bbf0250c9672175517039bce8e01e0ec1dfc7b23": ("2.1.345", "2.1.354", "DRE-12046"),
+        "9eb012b6d0900c2b9eede65ee1758cec4d2973e9": ("2.1.321", "2.1.354", "DRE-12046"),
     }
 
     def _pair_problem(self, sha, default, installs=None):
