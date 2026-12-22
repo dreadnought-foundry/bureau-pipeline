@@ -74,6 +74,19 @@ def agent_of(cohort: str) -> str:
 
 
 AGENT_OF = {cohort: agent_of(cohort) for cohort in COHORTS}
+
+
+def own_level(cohort: str) -> str:
+    """The cohort's own level, the one its `held` arm keeps: its
+    `effort_agents` entry, else its group's in `effort_groups` — read off the
+    defaults in the code, which the committed config/models.yaml is held
+    equal to, never written as a literal. The CEO's answer on DRE-11829 put
+    the Builders at `medium` (DRE-11848), and DRE-9766 sets the rest from the
+    sweep's census, so no test here assumes `high`."""
+    return DEFAULTS["effort_agents"].get(cohort) or DEFAULTS["effort_groups"][cohort]
+
+
+OWN = {cohort: own_level(cohort) for cohort in COHORTS}
 # The builder — `engineer` in today's defaults — that most tests select for.
 BUILDER = AGENT_OF["workhorse"]
 
@@ -421,11 +434,11 @@ class SweepSelectTest(_ProductCase):
                 self.assertEqual((e["level"], e["source"]), (LEVEL, "sweep"))
             with self.subTest(agent=agent, arm="held"):
                 out, level, err = select(self.product, agent, held)
-                self.assertEqual(level, "high")
+                self.assertEqual(level, OWN[cohort])
                 m = parsed_sweep(err)
                 self.assertEqual((m["card"], m["cohort"], m["arm"], m["level"],
                                   m["window"]),
-                                 (held, cohort, "held", "high", "open"))
+                                 (held, cohort, "held", OWN[cohort], "open"))
                 self.assertNotEqual(parsed_effort(err)["source"], "sweep")
 
     def test_every_run_on_one_card_gets_the_same_level(self):
@@ -448,7 +461,7 @@ class SweepSelectTest(_ProductCase):
         # picked up in its place: no sweep line at all.
         write_declaration(self.product, None)
         out, level, err = select(self.product, BUILDER, card)
-        self.assertEqual(level, "high")
+        self.assertEqual(level, OWN["workhorse"])
         self.assertEqual(sweep_lines(err), [])
 
     def test_a_lower_case_card_is_the_same_card(self):
@@ -481,7 +494,7 @@ class SweepSelectTest(_ProductCase):
     def test_a_refused_declaration_sweeps_nothing_and_says_why(self):
         write_declaration(self.product, declaration(cohorts=["workhorse", "planner"]))
         out, level, err = select(self.product, BUILDER, card_on("workhorse", "swept"))
-        self.assertEqual(level, "high")
+        self.assertEqual(level, OWN["workhorse"])
         self.assertEqual(sweep_lines(err), [])
         self.assertIn("'planner'", err)
         self.assertRegex(out.strip(), r"^[a-z0-9-]+$")
@@ -489,12 +502,12 @@ class SweepSelectTest(_ProductCase):
     def test_no_declaration_and_no_card_change_nothing(self):
         card = card_on("workhorse", "swept")
         out, level, err = select(self.product, BUILDER)
-        self.assertEqual(level, "high")
+        self.assertEqual(level, OWN["workhorse"])
         self.assertEqual(sweep_lines(err), [])
         self.assertNotEqual(parsed_effort(err)["source"], "sweep")
         write_declaration(self.product, None)
         out, level, err = select(self.product, BUILDER, card)
-        self.assertEqual(level, "high")
+        self.assertEqual(level, OWN["workhorse"])
         self.assertEqual(sweep_lines(err), [])
         self.assertNotEqual(parsed_effort(err)["source"], "sweep")
 
@@ -506,7 +519,7 @@ class SweepSelectTest(_ProductCase):
                 with self.subTest(agent=agent, window=name):
                     write_declaration(self.product, declaration(start=start, end=end))
                     out, level, err = select(self.product, agent, card)
-                    self.assertEqual(level, "high")
+                    self.assertEqual(level, OWN[cohort])
                     m = parsed_sweep(err)
                     self.assertEqual((m["card"], m["cohort"], m["arm"], m["level"],
                                       m["window"]),
@@ -563,7 +576,7 @@ class NoSweepModuleTest(unittest.TestCase):
             write_declaration(product, declaration())
             card = card_on("workhorse", "swept")
             out, level, err = select(product, BUILDER, card)
-        self.assertEqual(level, "high")
+        self.assertEqual(level, OWN["workhorse"])
         self.assertEqual(sweep_lines(err), [])
         self.assertEqual(parsed_effort(err)["source"], "group")
 

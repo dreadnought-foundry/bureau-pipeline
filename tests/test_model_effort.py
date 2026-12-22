@@ -609,10 +609,22 @@ class EffortGroupsResolutionTest(unittest.TestCase):
 # Claude Opus 5.6, priced before any ladder names it (DRE-11848)               #
 # --------------------------------------------------------------------------- #
 
-# The id read off Anthropic's models page on 2026-12-22. The adoption writes it
-# into the home; no ladder of the defaults in the code names it yet (DRE-11856
-# moves them), so its `effort` entry is accepted on its declared price.
-OPUS56 = "claude-opus-5-6"
+def _catalog_id(display_name: str):
+    """The id the committed catalog snapshot, models.json, gives the model
+    Anthropic names `display_name` — read off that document, never spelled
+    here (DRE-6990: this file reads every model id off a document)."""
+    import json
+
+    doc = json.loads((ROOT / "models.json").read_text())
+    ids = [m["id"] for m in doc["models"] if m.get("display_name") == display_name]
+    return ids[0] if len(ids) == 1 else None
+
+
+# The id read off Anthropic's models page on 2026-12-22 and recorded in
+# models.json. The adoption writes it into the home; no ladder of the defaults
+# in the code names it yet (DRE-11856 moves them), so its `effort` entry is
+# accepted on its declared price.
+OPUS56 = _catalog_id("Claude Opus 5.6")
 
 # Who runs at what on Opus 5.6, and which of `effort_resolution`'s steps
 # decides it — the table of the CEO's answers on DRE-11829 (answer A of each
@@ -651,6 +663,7 @@ class Opus56EffortTest(unittest.TestCase):
         # Without this entry a run on Opus 5.6 passes no `--effort` at all, so
         # no group, agent or held level reaches it and it runs at the model's
         # own default, `medium` for every role.
+        self.assertIsNotNone(OPUS56, "models.json records no Claude Opus 5.6")
         self.assertIn(OPUS56, _canonical()["effort"])
         self.assertIn(mf.code_defaults()["effort"].get(OPUS56), mf.EFFORT_LEVELS)
         self.assertIn(mf.EFFORT.get(OPUS56), mf.EFFORT_LEVELS)
@@ -674,7 +687,13 @@ class Opus56EffortTest(unittest.TestCase):
         # A group's level is not per model: under answer A of question 1 a
         # build that falls to Opus 5.5 or Sonnet 5.5 runs at `medium` as well,
         # as the comment above `effort:` says.
-        for model in ("claude-opus-5-5", "claude-sonnet-5-5"):
+        # Every model `effort` names — Opus 5.6, Opus 5.5 and Sonnet 5.5 today.
+        declared = list(_canonical()["effort"])
+        opus55 = _catalog_id("Claude Opus 5.5")
+        self.assertIsNotNone(opus55, "models.json records Claude Opus 5.5 by name")
+        self.assertIn(opus55, declared)
+        self.assertGreater(len(declared), 2, "guard: Sonnet 5.5 is declared too")
+        for model in declared:
             for role in BUILDERS:
                 with self.subTest(model=model, role=role):
                     self.assertEqual(mf.effort_resolution(model, role),
