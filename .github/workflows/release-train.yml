@@ -811,7 +811,9 @@ jobs:
       #      post is only a report of it, so nothing waits on it.
       - name: Post the release to Slack
         continue-on-error: true
-        timeout-minutes: 2
+        # Five, not less: every `timeout-minutes` here must hold the read
+        # door's job budget twice over (tests/test_read_door_ask_again.py).
+        timeout-minutes: 5
         env:
           SLACK_RELEASES_MOBILE_WEBHOOK: ${{ secrets.SLACK_RELEASES_MOBILE_WEBHOOK }}
           SLACK_RELEASES_WEB_WEBHOOK: ${{ secrets.SLACK_RELEASES_WEB_WEBHOOK }}

@@ -47,6 +47,7 @@ import argparse
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -72,6 +73,8 @@ REPORT_NAME = "published.json"
 SLACK_HOOKS = "https://hooks.slack.com/"
 #: How long a post may take, in seconds, before it is given up.
 TIMEOUT_SECONDS = 10
+#: The most characters of Slack's refusal body a log line quotes.
+MOST_REASON = 200
 #: The most What's-new titles a post lists before `and N more`.
 MOST_ITEMS = 10
 
@@ -163,12 +166,23 @@ def message(handoff: dict, report) -> str:
 
 
 def post(address: str, text: str) -> None:
-    """One POST to the incoming webhook; raises whatever urllib raises."""
+    """One POST to the incoming webhook; raises whatever urllib raises, except
+    a refusal, which is raised as `HTTP <status>: <Slack's reason>` — the
+    webhook says why in its body (`channel_is_archived`, `invalid_token`),
+    and the status alone does not (tests/test_linear_error_body.py)."""
     request = urllib.request.Request(
         address, data=json.dumps({"text": text}).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST")
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as answer:
-        answer.read()
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as answer:
+            answer.read()
+    except urllib.error.HTTPError as err:
+        try:
+            body = err.read().decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001 — the status still says something
+            body = ""
+        reason = " ".join(body.split())[:MOST_REASON] or "no reason given"
+        raise RuntimeError(f"HTTP {err.code}: {reason}") from None
 
 
 def _scrub(said: str, address: str) -> str:
