@@ -3202,6 +3202,14 @@
     },
     {
       "file": ".github/workflows/merge-gate.yml",
+      "anchor": "--body-file /tmp/server-merge-note.md",
+      "step": "Evaluate and merge",
+      "kind": "undeclared-act",
+      "means": "The gate did not merge a Dependabot pull request because a declared drawing or generated file changed on both sides since the merge base, or GitHub's 300-file compare limit hides whether one did; no fix agent works on a Dependabot branch, so it says once per head that a person clears it with `@dependabot recreate` or by closing the pull request (DRE-10897).",
+      "why": "A status note, not an act: it records a decline the gate already made, and has the same standing as the gate's hold note beside it, which shipped as no registry row either. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change, and the console learns nothing first. It is posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the marker is the head, so a trailer is a change to that idempotence key, and the card that converts the human note owns this one with it."
+    },
+    {
+      "file": ".github/workflows/merge-gate.yml",
       "anchor": "--body-file /tmp/current-main-note.md",
       "step": "Evaluate and merge",
       "kind": "undeclared-act",

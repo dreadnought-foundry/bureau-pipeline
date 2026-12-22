@@ -1156,99 +1156,6 @@ if [ -n "$CARD" ] && [ "$COR" = "met" ]; then
   python3 .bureau-pipeline/scripts/code_owner_hold.py release --card "$CARD" --pr "$PR"
 fi
 
-# The fix agent's dispatch, for the conflict arm and the server-merge guard.
-fix_dispatch() {
-  # The self-host repo dispatches its stub, self-agent-fix.yml (DRE-2056).
-  FIX_WF=agent-fix.yml
-  [ "$REPO_FULL" = "dreadnought-foundry/bureau-pipeline" ] && FIX_WF=self-agent-fix.yml
-  # The workflow's own token: the qa-bot App has no Actions permissions.
-  GH_TOKEN="$WORKFLOW_TOKEN" gh workflow run "$FIX_WF" \
-    --repo "$REPO_FULL" \
-    --ref "$(gh api repos/$REPO_FULL --jq .default_branch)" \
-    -f pr_number="$PR" || true
-}
-
-# The server-merge guard (DRE-10897): the script's one call of
-# server_merge_check.py (DRE-10895), made before each of its four
-# server-side merges. Those are the fork refresh's and the current-main
-# refresh's update-branch (one PUT), the out-of-date update's update-branch
-# and the merge itself. `clear` returns and the caller goes on. Otherwise it
-# exits 0 with no server-side merge, so nothing after the call runs:
-#   declined  a declared drawing or generated file changed on both sides since
-#             the merge base, or GitHub's 300-file compare limit hides whether
-#             one did. The reader's line is logged. Where the current-main rule
-#             is on, the slot is given back BEFORE the dispatch: the conflict
-#             round's merge commit has the recorded head as its first parent,
-#             so a slot left held would still name this pull request
-#             (merge_slot.holds_at) and stop every other merge. Then the fix
-#             loop is dispatched as the conflict arm does, whose conflict round
-#             merges by the declaration, or, on a Dependabot branch, which no
-#             fix agent touches, one note per head says how a person clears it.
-#   unknown   the declaration or a compare could not be read. Nothing merges
-#             blind: no dispatch, and where the rule is on the slot goes back
-#             with a waiting note so the sweep hands it over again. The next
-#             evaluation asks again.
-server_merge_guard() {
-  python3 .bureau-pipeline/scripts/server_merge_check.py decide \
-    --repo "$REPO_FULL" --base "$BASE" --head "$SHA" --pr "$PR" \
-    > /tmp/server-merge.txt 2>/tmp/server-merge-error.txt || true
-  local answer line why gave
-  answer=$(grep -m1 '^answer=' /tmp/server-merge.txt | cut -d= -f2- || true)
-  [ "$answer" = clear ] && return 0
-  if [ "$answer" = declined ]; then
-    line=$(grep -m1 '^line=' /tmp/server-merge.txt | cut -d= -f2- || true)
-    [ -n "$line" ] || line="server-merge: PR #$PR — GitHub's server-side merge was not made, and the pull request is left to the conflict round (DRE-10648)"
-    echo "$line"
-    if [ "$CURRENT_MAIN" = on ]; then
-      gave=$(slot_release)
-      echo "merge slot: release after the declined server-side merge — slot=$gave"
-      case "$gave" in
-        released)
-          sweep_wake
-          CM_LINE="released PR #$PR — server-side merge declined" ;;
-        not-held)
-          CM_LINE="waiting — server-side merge declined" ;;
-        *)
-          CM_LINE="waiting — server-side merge declined, and the merge slot could not be read" ;;
-      esac
-    fi
-    case "$BRANCH" in
-      dependabot/*)
-        # Dependabot rebases only on a textual conflict, and its pull request
-        # has no card: the pull request is told, once per head.
-        local mark="Merge gate: server-side merge declined @$SHA"
-        printf '%s\n\n%s\n\n%s\n' "$mark" "> $line" \
-          "Not merged. The merge gate will not merge this pull request while its branch is behind $BASE on a declared file, and no fix agent works on a Dependabot branch. A person clears it in one of two ways: comment \`@dependabot recreate\` so Dependabot rebuilds the branch on the current $BASE, or close this pull request (DRE-10897)." \
-          > /tmp/server-merge-note.md
-        python3 .bureau-pipeline/scripts/gate_note.py \
-          --repo "$REPO_FULL" \
-          --pr "$PR" \
-          --author "$QA_LOGIN" \
-          --marker "$mark" \
-          --body-file /tmp/server-merge-note.md \
-          || echo "the server-side merge note did not post — nothing was merged; the next evaluation tries again" ;;
-      *)
-        echo "server-side merge declined — dispatching fix agent for the conflict round"
-        fix_dispatch ;;
-    esac
-    exit 0
-  fi
-  why=$(grep -m1 '^reason=' /tmp/server-merge.txt | cut -d= -f2- || true)
-  [ -n "$why" ] || why="the reader printed no answer: $(head -c 300 /tmp/server-merge-error.txt 2>/dev/null | tr '\n' ' ')"
-  echo "server-merge: PR #$PR — the drawing declaration could not be read ($why); no server-side merge this evaluation, the next one decides again"
-  if [ "$CURRENT_MAIN" = on ]; then
-    gave=$(slot_release)
-    echo "merge slot: release after the unread declaration — slot=$gave"
-    if [ "$gave" = released ]; then
-      sweep_wake
-      printf '%s' "$(python3 "$SLOT_SCRIPT" waiting-note --head "$SHA" --holder none)" > /tmp/current-main-note.md
-      current_main_note "$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_slot; print(merge_slot.waiting_marker(sys.argv[1]))' "$SHA")"
-    fi
-    CM_LINE="waiting — the drawing declaration could not be read"
-  fi
-  exit 0
-}
-
 # conflict: the fix agent reconciles the branch with its base (DRE-2416).
 if [ "$DECISION" = "conflict" ]; then
   # Dependabot rebases its own pull requests (DRE-2039).
@@ -1257,7 +1164,14 @@ if [ "$DECISION" = "conflict" ]; then
     exit 0;;
   esac
   echo "merge conflict with $BASE — dispatching fix agent"
-  fix_dispatch
+  # The self-host repo dispatches its stub, self-agent-fix.yml (DRE-2056).
+  FIX_WF=agent-fix.yml
+  [ "$REPO_FULL" = "dreadnought-foundry/bureau-pipeline" ] && FIX_WF=self-agent-fix.yml
+  # The workflow's own token: the qa-bot App has no Actions permissions.
+  GH_TOKEN="$WORKFLOW_TOKEN" gh workflow run "$FIX_WF" \
+    --repo "$REPO_FULL" \
+    --ref "$(gh api repos/$REPO_FULL --jq .default_branch)" \
+    -f pr_number="$PR" || true
   exit 0
 fi
 # human: one note, through gate_note.py (DRE-2039, DRE-2508).
@@ -1402,6 +1316,94 @@ merged() {
     || echo "the branch cleanup failed (exit $?) — the merge stands, and $BRANCH stays"
   exit 0
 }
+# The server-merge guard (DRE-10897): the script's one call of
+# server_merge_check.py (DRE-10895), made before each of its four
+# server-side merges. Those are the fork refresh's and the current-main
+# refresh's update-branch (one PUT), the out-of-date update's update-branch
+# and the merge itself. `clear` returns and the caller goes on. Otherwise it
+# exits 0 with no server-side merge, so nothing after the call runs:
+#   declined  a declared drawing or generated file changed on both sides since
+#             the merge base, or GitHub's 300-file compare limit hides whether
+#             one did. The reader's line is logged. Where the current-main rule
+#             is on, the slot is given back BEFORE the dispatch: the conflict
+#             round's merge commit has the recorded head as its first parent,
+#             so a slot left held would still name this pull request
+#             (merge_slot.holds_at) and stop every other merge. Then the fix
+#             loop is dispatched as the conflict arm does, whose conflict round
+#             merges by the declaration, or, on a Dependabot branch, which no
+#             fix agent touches, one note per head says how a person clears it.
+#   unknown   the declaration or a compare could not be read. Nothing merges
+#             blind: no dispatch, and where the rule is on the slot goes back
+#             with a waiting note so the sweep hands it over again. The next
+#             evaluation asks again.
+server_merge_guard() {
+  python3 .bureau-pipeline/scripts/server_merge_check.py decide \
+    --repo "$REPO_FULL" --base "$BASE" --head "$SHA" --pr "$PR" \
+    > /tmp/server-merge.txt 2>/tmp/server-merge-error.txt || true
+  local answer line why gave
+  answer=$(grep -m1 '^answer=' /tmp/server-merge.txt | cut -d= -f2- || true)
+  [ "$answer" = clear ] && return 0
+  if [ "$answer" = declined ]; then
+    line=$(grep -m1 '^line=' /tmp/server-merge.txt | cut -d= -f2- || true)
+    [ -n "$line" ] || line="server-merge: PR #$PR — GitHub's server-side merge was not made, and the pull request is left to the conflict round (DRE-10648)"
+    echo "$line"
+    if [ "$CURRENT_MAIN" = on ]; then
+      gave=$(slot_release)
+      echo "merge slot: release after the declined server-side merge — slot=$gave"
+      case "$gave" in
+        released)
+          sweep_wake
+          CM_LINE="released PR #$PR — server-side merge declined" ;;
+        not-held)
+          CM_LINE="waiting — server-side merge declined" ;;
+        *)
+          CM_LINE="waiting — server-side merge declined, and the merge slot could not be read" ;;
+      esac
+    fi
+    case "$BRANCH" in
+      dependabot/*)
+        # Dependabot rebases only on a textual conflict, and its pull request
+        # has no card: the pull request is told, once per head.
+        local mark="Merge gate: server-side merge declined @$SHA"
+        printf '%s\n\n%s\n\n%s\n' "$mark" "> $line" \
+          "Not merged. The merge gate will not merge this pull request while its branch is behind $BASE on a declared file, and no fix agent works on a Dependabot branch. A person clears it in one of two ways: comment \`@dependabot recreate\` so Dependabot rebuilds the branch on the current $BASE, or close this pull request (DRE-10897)." \
+          > /tmp/server-merge-note.md
+        python3 .bureau-pipeline/scripts/gate_note.py \
+          --repo "$REPO_FULL" \
+          --pr "$PR" \
+          --author "$QA_LOGIN" \
+          --marker "$mark" \
+          --body-file /tmp/server-merge-note.md \
+          || echo "the server-side merge note did not post — nothing was merged; the next evaluation tries again" ;;
+      *)
+        echo "server-side merge declined — dispatching fix agent for the conflict round"
+        # Exactly the conflict arm's dispatch: the same stub per repo
+        # (DRE-2056), on the workflow's own token.
+        FIX_WF=agent-fix.yml
+        [ "$REPO_FULL" = "dreadnought-foundry/bureau-pipeline" ] && FIX_WF=self-agent-fix.yml
+        GH_TOKEN="$WORKFLOW_TOKEN" gh workflow run "$FIX_WF" \
+          --repo "$REPO_FULL" \
+          --ref "$(gh api repos/$REPO_FULL --jq .default_branch)" \
+          -f pr_number="$PR" || true ;;
+    esac
+    exit 0
+  fi
+  why=$(grep -m1 '^reason=' /tmp/server-merge.txt | cut -d= -f2- || true)
+  [ -n "$why" ] || why="the reader printed no answer: $(head -c 300 /tmp/server-merge-error.txt 2>/dev/null | tr '\n' ' ')"
+  echo "server-merge: PR #$PR — the drawing declaration could not be read ($why); no server-side merge this evaluation, the next one decides again"
+  if [ "$CURRENT_MAIN" = on ]; then
+    gave=$(slot_release)
+    echo "merge slot: release after the unread declaration — slot=$gave"
+    if [ "$gave" = released ]; then
+      sweep_wake
+      printf '%s' "$(python3 "$SLOT_SCRIPT" waiting-note --head "$SHA" --holder none)" > /tmp/current-main-note.md
+      current_main_note "$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_slot; print(merge_slot.waiting_marker(sys.argv[1]))' "$SHA")"
+    fi
+    CM_LINE="waiting — the drawing declaration could not be read"
+  fi
+  exit 0
+}
+
 [ "$DECISION" = "merge" ] || exit 0
 
 # The slot, then main read again (DRE-10712). Every branch the gate merges
