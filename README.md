@@ -1189,7 +1189,8 @@ the product repo is which suites to run.
 place. Call it instead of writing your own `setup-node` + `npm ci` pair:
 
 ```yaml
-# .github/workflows/ci.yml — CANARY REPOS ONLY (agent-bureau, bureau-pipeline)
+# .github/workflows/ci.yml — bureau-pipeline ONLY, the canary; every other
+# repo pins its `expected_ref` instead (see "Which ref a repo may use")
 - uses: actions/checkout@v5
 - uses: dreadnought-foundry/bureau-pipeline/.github/actions/setup-node-cached@main
   with:
@@ -1204,7 +1205,8 @@ it sets up Python and puts a virtualenv of the repo's **pinned** tooling in
 place. Call it instead of writing your own `setup-python` + `pip install` pair:
 
 ```yaml
-# .github/workflows/ci.yml — CANARY REPOS ONLY (agent-bureau, bureau-pipeline)
+# .github/workflows/ci.yml — bureau-pipeline ONLY, the canary; every other
+# repo pins its `expected_ref` instead (see "Which ref a repo may use")
 - uses: actions/checkout@v5
 - name: Install test tooling (cached)   # name it — see below
   uses: dreadnought-foundry/bureau-pipeline/.github/actions/setup-python-cached@main
@@ -1428,9 +1430,10 @@ rides `pipeline_ref` like every other internal path and the next section's
 *"the fleet consumes `@stable` (paired `pipeline_ref: stable`, required since
 DRE-2689), never this repo's live `main` — bureau-pipeline itself rides
 `@main` as the canary channel, and every other repo rides the `expected_ref`
-agent-bureau's `config/pipeline-channel.json` gives it."* A composite action is no exception — it is consumed by the
-product repo's CI on its very next run, so an unpinned reference means a bad
-merge here reprograms that repo's CI with no canary soak and no promotion step.
+agent-bureau's `config/pipeline-channel.json` gives it."* A composite action
+is no exception — it is consumed by the product repo's CI on its very next
+run, so an unpinned reference means a bad merge here reprograms that repo's CI
+with no canary soak and no promotion step.
 
 **Every other repo pins to the channel ref its stubs are on** — `@stable`
 today — exactly as those stubs do:
@@ -1524,11 +1527,13 @@ stays in the tree is `.github/actions` (a `uses: ./…` local action is only
 resolvable under `$GITHUB_WORKSPACE`) and the assembled `agent-context.md`,
 both read before the agent starts.
 
-**Canary**: **agent-bureau is the designated canary and stays on `@main`**
-(no `pipeline_ref`), so every merge here soaks on the canary's real traffic
-before the fleet sees it. The fleet is one step behind the canary, on
-`@stable` — see the `stable` section below for what the fleet actually
-consumes.
+**Canary**: **bureau-pipeline itself is the canary and rides `@main`**
+(with `pipeline_ref: main`), so every merge here soaks on the canary's real
+traffic before the fleet sees it. Every other repo rides the `expected_ref`
+agent-bureau's `config/pipeline-channel.json` gives it, which
+`make check-channel-fleet` compares against every repo live. The fleet is one
+step behind the canary, on `@stable` — see the `stable` section below for what
+the fleet actually consumes.
 
 **Promotion** (operator-only, never an agent): agents author, human
 promotes, **harness proves** (DRE-2103). After a change has soaked on the

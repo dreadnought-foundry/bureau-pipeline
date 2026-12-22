@@ -13,14 +13,15 @@ learnings therefore live here as plain markdown that the workflows inject as
 context. Two consumers read these files:
 
 1. **CI agents** — read from the checkout at run time, **at the ref the calling
-   stub passes**. That is a RELEASE TAG (`@vN`, with a matching `pipeline_ref`)
-   for every product repo; only `agent-bureau` and `bureau-pipeline` ride
-   `@main`, as the canary. So a merge here is NOT live in the fleet: it is live
-   on the canary immediately, and everywhere else when a human cuts or
-   re-points `vN` (`docs/self-hosting.md`). Say so when you ship a standards
-   change — a lane change and a brief change do not land together, and assuming
-   they do is how the fleet spends a week operating the old model. If a change
-   is risky, point one repo's stub at a branch ref first.
+   stub passes**. That is the `expected_ref` agent-bureau's
+   `config/pipeline-channel.json` gives the repo (with a matching
+   `pipeline_ref`) — `stable` for the fleet; only `bureau-pipeline` itself
+   rides `@main`, as the canary. So a merge here is NOT live in the fleet: it
+   is live on the canary immediately, and everywhere else when `stable`
+   advances to a harness-proven commit (`docs/self-hosting.md`). Say so when
+   you ship a standards change — a lane change and a brief change do not land
+   together, and assuming they do is how the fleet spends a week operating the
+   old model. If a change is risky, point one repo's stub at a branch ref first.
 2. **The interactive plugin** — the operator-facing packaging of the same
    standards (epic DRE-1644, card DRE-1647), regenerated from `@main`.
 
