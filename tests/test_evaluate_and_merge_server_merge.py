@@ -500,6 +500,25 @@ class TheScriptTest(unittest.TestCase):
         self.assertEqual(len(between), 1, self.guard_calls())
         self.assertLess(advance, merge)
 
+    def test_the_guard_dispatches_exactly_as_the_conflict_arm_does(self):
+        """The same stub per repo (self-agent-fix.yml here, DRE-2056), the
+        workflow's own token, the pull request number and `|| true`."""
+        start, end = self.guard_body()
+        body = "\n".join(ln.strip() for ln in self.code[start:end])
+        arm = self.code_index(lambda ln: ln.startswith('if [ "$DECISION" = "conflict" ]'))[0]
+        arm_end = self.code_index(lambda ln: ln == "fi", arm)[0]
+        conflict = "\n".join(ln.strip() for ln in self.code[arm:arm_end])
+        for line in ('FIX_WF=agent-fix.yml',
+                     '[ "$REPO_FULL" = "dreadnought-foundry/bureau-pipeline" ] && FIX_WF=self-agent-fix.yml',
+                     'GH_TOKEN="$WORKFLOW_TOKEN" gh workflow run "$FIX_WF" \\',
+                     '--repo "$REPO_FULL" \\',
+                     '--ref "$(gh api repos/$REPO_FULL --jq .default_branch)" \\'):
+            with self.subTest(line=line):
+                self.assertIn(line, conflict)
+                self.assertIn(line, body)
+        self.assertIn('-f pr_number="$PR" || true', conflict)
+        self.assertIn('-f pr_number="$PR" || true', body)
+
     def test_three_call_sites_and_no_other(self):
         self.assertEqual(len(self.guard_calls()), 3, self.guard_calls())
 
