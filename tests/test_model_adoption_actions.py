@@ -315,13 +315,16 @@ class TestApply:
         assert headers["Authorization"] == f"Bearer {WRITE_TOKEN}"
         assert set(body) == {"value"}
         after = stub.document()
-        # Every group that ran Opus 5.5 runs Opus 5.6 in its place, in order.
+        # Every group that ran Opus 5.5 runs Opus 5.6 in its place, with Opus
+        # 5.5 kept directly below it as the fallback (DRE-11847).
         moved = [key for key in before["groups"]
                  if OPUS55 in before["groups"][key]["models"]]
         assert {"workhorse", "advisory", "judgement"} == set(moved)
         for key, group in before["groups"].items():
-            assert after["groups"][key]["models"] == [
-                OPUS56 if m == OPUS55 else m for m in group["models"]]
+            want = []
+            for m in group["models"]:
+                want += [OPUS56, OPUS55] if m == OPUS55 else [m]
+            assert after["groups"][key]["models"] == want
             assert after["groups"][key]["label"] == group["label"]
         # The project that named it names the successor.
         assert after["projects"][DEMO] == {"workhorse": OPUS56}
@@ -346,8 +349,11 @@ class TestApply:
         assert rc == 0, out.out + out.err
         assert stub.document()["projects"] == doc["projects"]
 
-    def test_the_old_id_left_on_nothing_is_said_not_retired(
+    def test_the_kept_old_id_is_never_said_to_have_left_the_home(
             self, tmp_path, monkeypatch, capsys, stub):
+        # The replaced id stays in every group, directly below the candidate
+        # (DRE-11847), so it never leaves the home and no sentence says so —
+        # even though the one project that named it moved to the candidate.
         _, prices, snap = self._setup(tmp_path, monkeypatch)
         rc, out = self._apply(capsys, tmp_path, prices, snap)
         assert rc == 0
@@ -356,9 +362,9 @@ class TestApply:
             f"{OPUS55} is on no group and no project of the home and is not "
             "retired; retiring it is a code change a person makes in "
             "config/models.yaml")
-        assert sentence in out.out
+        assert sentence not in out.out
         result = json.loads((tmp_path / "applied.json").read_text())
-        assert sentence in result["sentences"]
+        assert result["sentences"] == []
 
     def test_every_project_choice_naming_a_replaced_id_moves(
             self, tmp_path, monkeypatch, capsys, stub):
@@ -386,20 +392,21 @@ class TestApply:
         assert OPUS56 not in after["groups"]["judgement"]["models"]
         assert after["projects"][DEMO] == {"workhorse": OPUS56, "judgement": OPUS56}
 
-    def test_only_an_old_id_left_on_nothing_is_said(
+    def test_each_group_keeps_the_rung_it_replaced_directly_below(
             self, tmp_path, monkeypatch, capsys, stub):
         # The Reviewers run Opus 5 as their newest Opus, so the adoption takes
-        # Opus 5 there — and Opus 5 stays on the Builders, below Opus 5.6.
+        # Opus 5's place there and keeps Opus 5 directly below it; the
+        # Builders keep Opus 5.5 below Opus 5.6, and Opus 5 below that.
         doc = opus_home()
         doc["groups"]["advisory"]["models"] = [SONNET55, SONNET5, OPUS5]
         _, prices, snap = self._setup(tmp_path, monkeypatch, doc)
         rc, out = self._apply(capsys, tmp_path, prices, snap)
         assert rc == 0, out.out + out.err
         after = stub.document()
-        assert after["groups"]["advisory"]["models"] == [SONNET55, SONNET5, OPUS56]
-        assert OPUS5 in after["groups"]["workhorse"]["models"]
+        assert after["groups"]["advisory"]["models"] == [SONNET55, SONNET5, OPUS56, OPUS5]
+        assert after["groups"]["workhorse"]["models"][:3] == [OPUS56, OPUS55, OPUS5]
         result = json.loads((tmp_path / "applied.json").read_text())
-        assert result["sentences"] == [maa.not_retired_sentence(OPUS55)]
+        assert result["sentences"] == []
 
     def test_a_home_changed_during_the_trial_is_not_written(
             self, tmp_path, monkeypatch, capsys, stub):
@@ -465,7 +472,8 @@ class TestApply:
         rc, out = self._apply(capsys, tmp_path, prices, snap, "--check")
         assert rc == 0, out.out + out.err
         assert stub.calls == []
-        assert f'-        "{OPUS55}"' in out.out
+        # Opus 5.6 is added above Opus 5.5, and Opus 5.5 is never taken out.
+        assert f'-        "{OPUS55}"' not in out.out
         assert f'+        "{OPUS56}"' in out.out
         assert '+  "written_by": "daily-adoption"' in out.out
 
@@ -518,6 +526,180 @@ class TestApply:
         assert stub.calls == []
 
 
+class TestTheReplacedRungStaysDirectlyBelow:
+    """DRE-11847: an adoption keeps the model it replaces directly below the
+    new one in every group the Decision names, so the fleet can step back by
+    one save — and Opus 5.5 stays a rung under Opus 5.6 when that switch
+    happens."""
+
+    WHEN = "2026-12-22T07:40:00Z"
+
+    @staticmethod
+    def _decision(*ladders) -> dict:
+        return {"candidate": OPUS56, "rule": ma.RULE_ADOPT,
+                "replaces": [{"ladder": ladder, "model": OPUS55}
+                             for ladder in ladders]}
+
+    def test_a_leading_rung_gets_the_candidate_first_and_itself_second(self):
+        doc = opus_home()
+        assert doc["groups"]["workhorse"]["models"][0] == OPUS55
+        rest = doc["groups"]["workhorse"]["models"][1:]
+        after = maa.adopted_document(doc, self._decision("workhorse"), self.WHEN)
+        assert after["groups"]["workhorse"]["models"] == [OPUS56, OPUS55, *rest]
+
+    def test_a_rung_lower_in_its_group_keeps_its_place_below_the_candidate(self):
+        doc = opus_home()
+        before = list(doc["groups"]["judgement"]["models"])
+        at = before.index(OPUS55)
+        assert at > 0
+        after = maa.adopted_document(doc, self._decision("judgement"), self.WHEN)
+        assert after["groups"]["judgement"]["models"] == [
+            *before[:at], OPUS56, OPUS55, *before[at + 1:]]
+
+    def test_a_group_the_decision_does_not_name_is_unchanged(self):
+        doc = opus_home()
+        after = maa.adopted_document(doc, self._decision("workhorse"), self.WHEN)
+        for key in ("advisory", "judgement"):
+            assert after["groups"][key] == doc["groups"][key], key
+
+    def test_no_group_lists_an_id_twice_after_the_write(self):
+        # A group that already lists the candidate lower down still lists it
+        # once, in the replaced rung's place.
+        doc = opus_home()
+        doc["groups"]["advisory"]["models"] = [OPUS55, SONNET55, OPUS56]
+        after = maa.adopted_document(
+            doc, self._decision("workhorse", "advisory", "judgement"), self.WHEN)
+        for key, group in after["groups"].items():
+            assert len(group["models"]) == len(set(group["models"])), key
+        assert after["groups"]["advisory"]["models"] == [OPUS56, OPUS55, SONNET55]
+
+    def test_a_project_choice_naming_the_replaced_id_becomes_the_candidate(self):
+        doc = opus_home()
+        assert doc["projects"][DEMO] == {"workhorse": OPUS55}
+        after = maa.adopted_document(doc, self._decision("workhorse"), self.WHEN)
+        assert after["projects"][DEMO] == {"workhorse": OPUS56}
+        assert after["written_by"] == "daily-adoption"
+        assert after["written_at"] == self.WHEN
+
+    def test_left_the_home_names_no_group_rung_after_the_write(self):
+        doc = opus_home()
+        decision = self._decision("workhorse", "advisory", "judgement")
+        after = maa.adopted_document(doc, decision, self.WHEN)
+        assert maa.left_the_home(after, decision) == []
+        assert all(OPUS55 in after["groups"][key]["models"]
+                   for key in ("workhorse", "advisory", "judgement"))
+
+
+class TestStablePin:
+    """DRE-11847: the adoption waits to trial a switch until `stable` — the
+    tag product repositories install Claude Code from — pins the Claude Code
+    this checkout pins, or a later one. A failed read is never a yes."""
+
+    MAIN = None
+
+    @pytest.fixture(autouse=True)
+    def _main(self):
+        import claude_code_pin as cp
+        self.cp = cp
+        self.MAIN = cp.installed_claude_code(ROOT)
+
+    def _installer(self, tmp_path, version) -> Path:
+        text = (ROOT / ".github" / "actions" / "install-claude-code" / "action.yml").read_text()
+        assert f'default: "{self.MAIN}"' in text
+        path = tmp_path / "stable-action.yml"
+        path.write_text(text.replace(f'default: "{self.MAIN}"', f'default: "{version}"', 1))
+        return path
+
+    def _shift(self, step) -> str:
+        major, minor, patch = self.cp.version_key(self.MAIN)
+        return f"{major}.{minor}.{patch + step}"
+
+    def _run(self, capsys, *argv):
+        rc = maa.main(["stable-pin", *argv])
+        out = capsys.readouterr()
+        lines = dict(line.split("=", 1) for line in out.out.splitlines())
+        return rc, lines, out.err
+
+    def test_stable_pin_is_a_command(self):
+        assert "stable-pin" in maa.COMMANDS
+
+    def test_the_same_version_is_yes(self, tmp_path, capsys):
+        path = self._installer(tmp_path, self.MAIN)
+        rc, out, err = self._run(capsys, "--stable-installer", str(path),
+                                 "--candidate", OPUS56)
+        assert rc == 0
+        assert out == {"answer": "yes", "stable": self.MAIN, "main": self.MAIN}
+        assert (f"stable-pin: answer=yes stable={self.MAIN} main={self.MAIN} "
+                f"candidate={OPUS56}") in err.splitlines()
+
+    def test_a_later_version_is_yes(self, tmp_path, capsys):
+        later = self._shift(+1)
+        rc, out, _ = self._run(capsys, "--stable-installer",
+                               str(self._installer(tmp_path, later)))
+        assert rc == 0
+        assert out == {"answer": "yes", "stable": later, "main": self.MAIN}
+
+    def test_an_older_version_is_no(self, tmp_path, capsys):
+        older = self._shift(-1)
+        rc, out, err = self._run(capsys, "--stable-installer",
+                                 str(self._installer(tmp_path, older)),
+                                 "--candidate", OPUS56)
+        assert rc == 0
+        assert out == {"answer": "no", "stable": older, "main": self.MAIN}
+        assert (f"stable-pin: answer=no stable={older} main={self.MAIN} "
+                f"candidate={OPUS56}") in err.splitlines()
+
+    def test_versions_compare_as_numbers_not_text(self, tmp_path, capsys):
+        # "2.1.1000" sorts before "2.1.321" as text and after it as a version.
+        major, minor, _ = self.cp.version_key(self.MAIN)
+        later = f"{major}.{minor}.100000"
+        _, out, _ = self._run(capsys, "--stable-installer",
+                              str(self._installer(tmp_path, later)))
+        assert out["answer"] == "yes"
+
+    def test_a_missing_file_is_unknown(self, tmp_path, capsys):
+        rc, out, err = self._run(capsys, "--stable-installer",
+                                 str(tmp_path / "not-there.yml"), "--candidate", OPUS56)
+        assert rc == 0
+        assert out == {"answer": "unknown", "stable": "none", "main": self.MAIN}
+        assert (f"stable-pin: answer=unknown stable=none main={self.MAIN} "
+                f"candidate={OPUS56}") in err.splitlines()
+
+    @pytest.mark.parametrize("text", [
+        "inputs:\n  version:\n    default: \"latest\"\n",
+        "not: [valid\n",
+        "",
+    ])
+    def test_a_version_that_cannot_be_read_is_unknown(self, tmp_path, capsys, text):
+        path = tmp_path / "stable-action.yml"
+        path.write_text(text)
+        rc, out, _ = self._run(capsys, "--stable-installer", str(path))
+        assert rc == 0
+        assert out["answer"] == "unknown"
+        assert out["stable"] == "none"
+
+    def test_a_checkout_pin_that_cannot_be_read_is_unknown(self, tmp_path):
+        path = self._installer(tmp_path, self.MAIN)
+        result = maa.stable_pin(path, root=tmp_path / "no-checkout")
+        assert result == {"answer": "unknown", "stable": self.MAIN, "main": None}
+
+    def test_it_reads_both_pins_with_the_pin_modules_own_reader(self, tmp_path, monkeypatch):
+        seen = []
+        real = self.cp.installed_claude_code
+
+        def spy(root=self.cp.ROOT):
+            seen.append(Path(root))
+            return real(root)
+
+        monkeypatch.setattr(self.cp, "installed_claude_code", spy)
+        maa.stable_pin(self._installer(tmp_path, self.MAIN))
+        assert len(seen) == 2
+
+    def test_without_the_installer_option_it_refuses(self, capsys):
+        assert maa.main(["stable-pin"]) == 2
+        capsys.readouterr()
+
+
 class TestApplyEditsNoFile:
     """In a tree whose defaults in the code still name Opus 5.5 on their
     ladders — `config/models.yaml` carries none since DRE-6983 — an adoption
@@ -560,9 +742,13 @@ class TestApplyEditsNoFile:
         out = capsys.readouterr()
         assert rc == 0, out.out + out.err
 
-        # The home moved: Opus 5.5 is on no group and no project of it.
+        # The home moved: Opus 5.6 leads where Opus 5.5 stood, and Opus 5.5
+        # stays directly below it in every group (DRE-11847).
         after = stub.document()
-        assert all(OPUS55 not in g["models"] for g in after["groups"].values())
+        for key, group in doc["groups"].items():
+            if OPUS55 in group["models"]:
+                models = after["groups"][key]["models"]
+                assert models.index(OPUS55) == models.index(OPUS56) + 1, key
         assert all(OPUS55 not in p.values() for p in after["projects"].values())
         # The tree did not: not a byte, no `retired:` entry, still valid.
         assert _tree_bytes(tree) == before
@@ -572,14 +758,15 @@ class TestApplyEditsNoFile:
         tree_mf = actions.mf
         assert tree_mf.policy_errors(cfg_after, tree_mf.declared_prices(),
                                      repo_slugs=tree_mf.declared_repo_slugs()) == []
-        # And the record card says the retirement is a person's, later.
-        sentence = actions.not_retired_sentence(OPUS55)
+        # And the record card says the old model stays as the fallback,
+        # never that it left the home.
         applied = json.loads((tmp_path / "applied.json").read_text())
         decision = next(d for d in actions.classify_catalog(
             mc.snapshot_catalog(json.loads(Path(snap).read_text())),
             ma.home_config(doc), ma.load_prices(prices)) if d["candidate"] == OPUS56)
         body = actions.record_body(decision, run_url=RUN_URL, applied=applied)
-        assert sentence in body
+        assert actions.not_retired_sentence(OPUS55) not in body
+        assert actions.kept_below_sentence(decision) in body
 
 
 def model_catalog_ids(entries) -> list[str]:
@@ -760,6 +947,45 @@ class TestRecordBody:
             assert marker not in body
         assert "APPROVE" in body, "the rest of the summary still arrives"
 
+    def test_the_record_says_the_old_model_stays_directly_below(self, adopt_sonnet6):
+        # DRE-11847: the replaced model is kept as the fallback, directly below
+        # the new one — the record says so, and never that it left the home.
+        sentence = maa.kept_below_sentence(adopt_sonnet6)
+        assert sentence == (
+            f"`{SONNET5}` stays in the home as the fallback, directly below "
+            f"`{SONNET6}` in every group it was replaced in, so going back is "
+            "one save.")
+        for applied in (self.WRITTEN, None, {"outcome": "home-changed",
+                                             "written_at": None, "sentences": []}):
+            body = maa.record_body(adopt_sonnet6, run_url=RUN_URL, applied=applied)
+            what = body.split("\n\n")[1]
+            assert sentence in what, applied
+            assert "left the home" not in body
+            assert "on no group and no project" not in body
+        written = maa.record_body(adopt_sonnet6, run_url=RUN_URL, applied=self.WRITTEN)
+        assert (f"- [x] The home names `{SONNET6}` where `{SONNET5}` stood, with "
+                f"`{SONNET5}` directly below it, written by `daily-adoption`."
+                ) in written
+
+    def test_the_record_carries_the_stable_channel_line(self, adopt_sonnet6):
+        body = maa.record_body(adopt_sonnet6, run_url=RUN_URL, trial=TRIAL,
+                               applied=self.WRITTEN, stable="2.1.354")
+        line = "**Stable channel:** Claude Code 2.1.354 when the trial was routed"
+        assert line in body.splitlines(), "the line opens its own line"
+
+    def test_a_record_with_no_stable_version_says_it_was_not_recorded(self, adopt_sonnet6):
+        body = maa.record_body(adopt_sonnet6, run_url=RUN_URL, applied=self.WRITTEN)
+        assert ("**Stable channel:** Claude Code not recorded when the trial was routed"
+                in body.splitlines())
+
+    def test_the_stable_line_renders_from_the_cli(self, tmp_path, capsys, adopt_sonnet6):
+        body = render(capsys, "record-body",
+                      write_json(tmp_path, "d.json", adopt_sonnet6),
+                      "--applied", write_json(tmp_path, "a.json", self.WRITTEN),
+                      "--stable", "2.1.354")
+        assert ("**Stable channel:** Claude Code 2.1.354 when the trial was routed"
+                in body.splitlines())
+
     def test_record_body_renders_from_the_cli(self, tmp_path, capsys, adopt_sonnet6):
         body = render(capsys, "record-body",
                       write_json(tmp_path, "d.json", adopt_sonnet6),
@@ -897,6 +1123,20 @@ class TestOpenRecordCard:
         assert TRIAL["summary"] in made
         assert maa.not_retired_sentence(SONNET5) in made
 
+    def test_cli_files_the_stable_channel_line_it_was_given(
+            self, tmp_path, capsys, adopt_sonnet6):
+        ops = FakeOps()
+        rc = maa.main(["open-record-card", "--decision",
+                       write_json(tmp_path, "d.json", adopt_sonnet6),
+                       "--run-url", RUN_URL,
+                       "--applied", write_json(tmp_path, "a.json", self.APPLIED),
+                       "--stable", "2.1.354"], ops=ops)
+        capsys.readouterr()
+        assert rc == 0
+        made = ops.created[0]["description"]
+        assert ("**Stable channel:** Claude Code 2.1.354 when the trial was routed"
+                in made.splitlines())
+
     def test_cli_on_a_linear_failure_exits_zero_and_owes_the_card(
             self, tmp_path, capsys, adopt_sonnet6):
         rc = maa.main(["open-record-card", "--decision",
@@ -983,9 +1223,10 @@ class TestOpenQuestionCard:
 
 class TestCliContract:
 
-    def test_the_four_commands_and_six_render_targets(self):
+    def test_the_five_commands_and_six_render_targets(self):
+        # `stable-pin` (DRE-11847) answers whether `stable` carries the pin.
         assert maa.COMMANDS == ("apply", "render", "open-record-card",
-                                "open-question-card")
+                                "open-question-card", "stable-pin")
         # `pr-body` went with the adoption's pull request (DRE-6943); the
         # title stays, because the in-flight check still reads it.
         assert maa.RENDER_TARGETS == ("pr-title", "question-title",

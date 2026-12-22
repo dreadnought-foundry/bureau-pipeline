@@ -339,7 +339,8 @@ def _pick(tmp_path: Path, decisions: list[dict], home: dict | None = None):
 
 def _route(tmp_path: Path, **env):
     step = _step_by_id(_job("classify"), "route")
-    full = {"CANDIDATE": "", "IN_FLIGHT": "", "SUPPORTS": "", "SUPPORTS_WHY": ""}
+    full = {"CANDIDATE": "", "IN_FLIGHT": "", "SUPPORTS": "", "SUPPORTS_WHY": "",
+            "STABLE": "", "STABLE_VERSION": "", "MAIN_VERSION": ""}
     full.update(env)
     return _run_step(tmp_path, step, full)
 
@@ -431,15 +432,165 @@ def test_the_classify_step_records_the_home_it_read():
 
 def test_the_route_trials_a_supported_or_unknown_candidate(tmp_path):
     for supports in ("yes", "unknown", ""):
-        _, out, _ = _route(tmp_path, CANDIDATE="new-sonnet-9", SUPPORTS=supports)
+        _, out, _ = _route(tmp_path, CANDIDATE="new-sonnet-9", SUPPORTS=supports,
+                           STABLE="yes", STABLE_VERSION="2.1.354",
+                           MAIN_VERSION="2.1.354")
         assert out["route"] == "trial", supports
 
 
-def test_the_route_raises_the_pin_when_the_pinned_claude_code_says_no(tmp_path):
+@pytest.mark.parametrize("stable", ["no", "unknown", ""])
+@pytest.mark.parametrize("supports", ["yes", "unknown", ""])
+def test_the_route_trials_nothing_until_stable_carries_the_pin(tmp_path, stable, supports):
+    """DRE-11847: a candidate the pinned Claude Code runs is trialled only when
+    `stable` carries that pin. Otherwise no route — nothing is trialled,
+    written or opened — and the run says what it waits for."""
+    proc, out, summary = _route(tmp_path, CANDIDATE="claude-opus-5-6", SUPPORTS=supports,
+                                STABLE=stable, STABLE_VERSION="2.1.321" if stable == "no" else "none",
+                                MAIN_VERSION="2.1.354")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert out["route"] == ""
+    shown = "2.1.321" if stable == "no" else "none"
+    line = (f"Waiting for stable to carry Claude Code 2.1.354 (it carries {shown}) "
+            "before trialling claude-opus-5-6 — the next run checks again.")
+    assert line in proc.stdout
+    assert line in summary
+
+
+def test_a_stable_version_that_was_never_read_is_said_as_none(tmp_path):
+    proc, out, _ = _route(tmp_path, CANDIDATE="claude-opus-5-6", SUPPORTS="yes",
+                          STABLE="", STABLE_VERSION="", MAIN_VERSION="")
+    assert out["route"] == ""
+    assert ("Waiting for stable to carry Claude Code none (it carries none) before "
+            "trialling claude-opus-5-6 — the next run checks again.") in proc.stdout
+
+
+@pytest.mark.parametrize("stable", ["yes", "no", "unknown", ""])
+def test_the_route_raises_the_pin_when_the_pinned_claude_code_says_no(tmp_path, stable):
+    # The pin raise is how `stable` comes to carry the version, so it never
+    # waits for `stable`.
     _, out, summary = _route(tmp_path, CANDIDATE="new-sonnet-9", SUPPORTS="no",
-                             SUPPORTS_WHY="not in its model table")
+                             SUPPORTS_WHY="not in its model table", STABLE=stable)
     assert out["route"] == "pin"
     assert "not in its model table" in summary
+
+
+def test_the_route_reads_the_stable_answer_from_the_stable_step():
+    env = _step_by_id(_job("classify"), "route")["env"]
+    assert env["STABLE"] == "${{ steps.stable.outputs.answer }}"
+    assert env["STABLE_VERSION"] == "${{ steps.stable.outputs.stable }}"
+    assert env["MAIN_VERSION"] == "${{ steps.stable.outputs.main }}"
+
+
+# --------------------------------------------------------------------------- #
+# The `stable` channel (DRE-11847)                                             #
+# --------------------------------------------------------------------------- #
+
+STABLE_FETCH = "git fetch --no-tags --depth=1 origin +refs/tags/stable:refs/tags/stable"
+
+
+def _stable_step() -> dict:
+    return _step_by_id(_job("classify"), "stable")
+
+
+def test_the_classify_job_asks_stable_pin_before_the_route():
+    steps = _steps(_job("classify"))
+    stable = _stable_step()
+    route = _step_by_id(_job("classify"), "route")
+    assert steps.index(stable) < steps.index(route)
+    run = stable["run"]
+    assert STABLE_FETCH in run
+    assert "git show refs/tags/stable:.github/actions/install-claude-code/action.yml" in run
+    assert '"$RUNNER_TEMP/' in run
+    assert "model_adoption_actions.py stable-pin --stable-installer" in run
+    assert '>> "$GITHUB_OUTPUT"' in run
+    assert stable["env"]["CANDIDATE"] == "${{ steps.pick.outputs.candidate }}"
+
+
+def test_the_stable_step_runs_on_every_run_with_a_candidate_dry_runs_included():
+    cond = _stable_step()["if"]
+    assert cond == "steps.pick.outputs.candidate != ''"
+    assert "DRY_RUN" not in cond
+
+
+def _fake_git(tmp_path: Path) -> Path:
+    bin_dir = tmp_path / "gitbin"
+    bin_dir.mkdir(exist_ok=True)
+    git = bin_dir / "git"
+    git.write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "$*" >> "$FAKE_GIT_LOG"\n'
+        'case "$1" in\n'
+        '  fetch) exit "${FAKE_GIT_FETCH_RC:-0}" ;;\n'
+        '  show) [ -n "$FAKE_GIT_SHOW" ] && cat "$FAKE_GIT_SHOW" && exit 0; '
+        'echo "fatal: invalid object name" >&2; exit 128 ;;\n'
+        "esac\n"
+        "exit 1\n")
+    git.chmod(git.stat().st_mode | stat.S_IEXEC)
+    return bin_dir
+
+
+def _run_stable(tmp_path: Path, *, version: str | None, fetch_rc: int = 0):
+    """The `stable` step's real `run:`, with `git` faked: the tag's installer
+    pins `version` (None: `git show` finds nothing)."""
+    installer = ROOT / ".github" / "actions" / "install-claude-code" / "action.yml"
+    main = claude_code_pin.installed_claude_code(ROOT)
+    shown = ""
+    if version is not None:
+        path = tmp_path / "tag-action.yml"
+        path.write_text(installer.read_text().replace(
+            f'default: "{main}"', f'default: "{version}"', 1))
+        shown = str(path)
+    env = {
+        "CANDIDATE": "claude-opus-5-6",
+        "BUREAU_MODEL_HOME_TOKEN": "",
+        "FAKE_GIT_LOG": str(tmp_path / "git.log"),
+        "FAKE_GIT_SHOW": shown,
+        "FAKE_GIT_FETCH_RC": str(fetch_rc),
+        "PATH": f"{_fake_git(tmp_path)}{os.pathsep}{os.environ['PATH']}",
+    }
+    proc, out, summary = _run_step(tmp_path, _stable_step(), env)
+    return proc, out, main
+
+
+def test_the_stable_step_as_written_answers_yes_on_the_same_pin(tmp_path):
+    proc, out, main = _run_stable(tmp_path, version=claude_code_pin.installed_claude_code(ROOT))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert out == {"answer": "yes", "stable": main, "main": main}
+    assert (f"stable-pin: answer=yes stable={main} main={main} "
+            "candidate=claude-opus-5-6") in proc.stderr
+    log = (tmp_path / "git.log").read_text()
+    assert STABLE_FETCH.split(" ", 1)[1] in log
+
+
+def test_the_stable_step_as_written_answers_no_on_an_older_pin(tmp_path):
+    proc, out, main = _run_stable(tmp_path, version="2.1.1")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert out == {"answer": "no", "stable": "2.1.1", "main": main}
+
+
+@pytest.mark.parametrize("fetch_rc, version", [(128, "2.1.1"), (0, None)])
+def test_a_stable_tag_that_cannot_be_read_is_unknown_and_green(tmp_path, fetch_rc, version):
+    proc, out, main = _run_stable(tmp_path, version=version, fetch_rc=fetch_rc)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert out == {"answer": "unknown", "stable": "none", "main": main}
+
+
+def test_the_classify_job_hands_stables_version_to_the_record_card():
+    assert _job("classify")["outputs"]["stable_claude_code"] == (
+        "${{ steps.stable.outputs.stable }}")
+    step = _step_by_id(_job("adopt"), "record")
+    assert step["env"]["STABLE_CLAUDE_CODE"] == (
+        "${{ needs.classify.outputs.stable_claude_code }}")
+    assert '--stable "$STABLE_CLAUDE_CODE"' in step["run"]
+
+
+def test_the_header_says_the_old_model_stays_below_and_the_switch_waits_for_stable():
+    header = " ".join(" ".join(line.lstrip("# ").split())
+                      for line in _text().split("\nname:", 1)[0].splitlines())
+    assert "stays in each group directly below the new one" in header
+    assert ("a switch waits until `stable` carries the Claude Code this "
+            "checkout pins") in header
+    assert "when it has left the home" not in header
 
 
 def test_an_adoption_in_flight_routes_to_nothing(tmp_path):
@@ -697,6 +848,7 @@ def test_every_step_that_runs_an_adoption_script_holds_the_read_token():
     # The steps the card names, by what they run.
     for name in ("Classify every candidate", "Is an adoption already in flight",
                  "Does the pinned Claude Code run it at full strength",
+                 "Does the stable channel carry the pinned Claude Code",
                  "Ask the CEO — one question card per candidate",
                  "Dry run — print the questions"):
         assert name in held["classify"], name
