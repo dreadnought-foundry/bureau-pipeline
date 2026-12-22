@@ -353,6 +353,28 @@ jobs:
             --login "$GH_CALLS_WORKER_APP:$GH_CALLS_WORKER_INSTALLATION:GH_CALLS_WORKER_TOKEN" \
             --login "$GH_CALLS_BOT_APP:$GH_CALLS_BOT_INSTALLATION:GH_CALLS_BOT_TOKEN"
 
+      # KEEL'S PACKAGE REGISTRY, FOR A REPOSITORY THAT OPTS IN (DRE-11784).
+      # A repository sets its variable `KEEL_AGENT_READ` to `on`; with it
+      # unset this step is skipped and the run is what it was before. The
+      # script assumes `keel-read-agent-sandbox` from the run's OIDC token
+      # inside one AWS CLI call — no AWS session is left in this job, whose
+      # working-log step signs in as another role — and writes one line to
+      # `$GITHUB_ENV`, `KEEL_INDEX_URL=<address>`, masked first. That one
+      # write reaches the setup script below and all five agent steps; no
+      # `with:` block changes. The agent's shell keeps it only while Claude
+      # Code's subprocess scrub is off, so this file must not set that
+      # action input or that variable (tests/test_keel_agent_read.py).
+      # The lifetime outlasts the job's 120 minutes, inside AWS's 43,200.
+      # Every path exits 0: a refusal is one line, never a stopped build.
+      - name: Sign in to Keel's package registry (opt-in)
+        if: vars.KEEL_AGENT_READ == 'on'
+        continue-on-error: true
+        env:
+          KEEL_CODEARTIFACT_DOMAIN_OWNER: ${{ vars.KEEL_CODEARTIFACT_DOMAIN_OWNER }}
+          KEEL_AWS_REGION: ${{ vars.KEEL_AWS_REGION }}
+        run: |
+          python3 .bureau-pipeline/scripts/keel_agent_read.py --duration-seconds 10800 || true
+
       # Product-specific environment setup (submodules, toolchains, test DB).
       # Optional by design: a repo that needs nothing ships no setup.sh.
       - name: Product environment setup (optional)
@@ -2070,6 +2092,20 @@ jobs:
           SCRUB_LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           SCRUB_LINEAR_PLANNER_KEY: ${{ secrets.LINEAR_PLANNER_KEY }}
         run: |
+          # DRE-11784: Keel's registry address, when the sign-in wrote one, and
+          # the bare token cut out of it — the text between `https://aws:`
+          # and the first `@` — because a product's install uses the token
+          # alone. Neither is a `secrets.` value, so neither has an `env:`
+          # line above; a run that did not sign in passes neither.
+          if [ -n "${KEEL_INDEX_URL:-}" ]; then
+            export SCRUB_KEEL_INDEX_URL="$KEEL_INDEX_URL"
+            case "$KEEL_INDEX_URL" in
+              https://aws:*@*)
+                KEEL_AFTER_USER="${KEEL_INDEX_URL#https://aws:}"
+                export SCRUB_KEEL_TOKEN="${KEEL_AFTER_USER%%@*}"
+                ;;
+            esac
+          fi
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
           python3 .bureau-pipeline/scripts/upload_agent_log.py \
               --secrets-env-prefix SCRUB_ \
