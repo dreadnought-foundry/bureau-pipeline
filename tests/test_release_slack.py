@@ -1,0 +1,634 @@
+"""The release train posts each production publish to Slack (DRE-11823).
+
+The owner's ruling of 2026-12-21: every release is posted in the company's own
+Slack, in a channel named for the product. The shared train gives every
+product that post; a caller opts in by passing a webhook secret and declaring
+a surface's `kind`.
+
+What this file pins:
+
+  1. `scripts/release_slack.py` reads the hand-off file the train's
+     after-release hook wrote (`<runner temp>/release-published/<surface>.json`)
+     and, for a `mobile` surface, the script's optional report
+     (`<runner temp>/release-artifacts/<surface>/published.json`), and posts
+     ONE message to the webhook its `kind` names;
+  2. the message: product, surface, kind (`phone update`, `phone build`,
+     `phone release` or `web release`), tag, a time ending `PT`, the runtime
+     line of an update, and the collected What's-new titles — at most ten,
+     then `and N more`;
+  3. nothing ever fails or delays the release: no hand-off, no secret, a
+     refused address, a failed and a timed-out post each log one line and
+     exit 0, and no line ever contains the address;
+  4. the workflow declares both secrets `required: false` and hands them to
+     the env of `Post the release to Slack` alone, the release job's last step;
+  5. the standard says so, beside the Expo paragraph.
+
+Nothing here reaches Slack: every test replaces `urlopen` with a stub, and the
+address is a made-up one under `https://hooks.slack.com/services/`.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import socket
+import sys
+import urllib.error
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import release_slack  # noqa: E402
+
+WORKFLOW = ROOT / ".github" / "workflows" / "release-train.yml"
+STANDARD = ROOT / "standards" / "release-train.md"
+
+MOBILE_HOOK = "https://hooks.slack.com/services/T0000/B0000/fake"
+WEB_HOOK = "https://hooks.slack.com/services/T0000/B1111/fakeweb"
+MOBILE = "SLACK_RELEASES_MOBILE_WEBHOOK"
+WEB = "SLACK_RELEASES_WEB_WEBHOOK"
+SLACK = (MOBILE, WEB)
+POST_STEP = "Post the release to Slack"
+
+
+def _items(count):
+    return [{"kind": "improved", "audience": "everyone",
+             "title": f"Change number {n} reached the app.", "body": ""}
+            for n in range(1, count + 1)]
+
+
+def _handoff(temp, surface="mobile", *, kind="mobile", items=None,
+             collected=True, tag="deltasolv-mobile-v1.4.0",
+             shipped="2026-12-22T16:38:05-08:00"):
+    doc = {"product": "deltasolv", "surface": surface, "kind": kind,
+           "tag": tag, "shipped": shipped,
+           "items": _items(2) if items is None else items,
+           "collected": collected}
+    path = release_slack.handoff_path(temp, surface)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc))
+    return doc
+
+
+def _report(temp, surface="mobile", text=None, **doc):
+    path = release_slack.report_path(temp, surface)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc) if text is None else text)
+
+
+class _Answer:
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return b"ok"
+
+
+@pytest.fixture
+def slack(tmp_path, monkeypatch):
+    """The runner's temp folder, both webhooks passed, and `urlopen` replaced
+    by a stub that records every request — nothing leaves the machine."""
+    temp = tmp_path / "runner-temp"
+    temp.mkdir()
+    sent = []
+    behavior = {"raise": None}
+
+    def urlopen(request, timeout=None):
+        sent.append({"url": request.full_url, "timeout": timeout,
+                     "body": json.loads(request.data.decode("utf-8")),
+                     "method": request.get_method(),
+                     "type": request.get_header("Content-type")})
+        if behavior["raise"] is not None:
+            raise behavior["raise"]
+        return _Answer()
+
+    monkeypatch.setattr(release_slack.urllib.request, "urlopen", urlopen)
+    env = {"RUNNER_TEMP": str(temp), MOBILE: MOBILE_HOOK, WEB: WEB_HOOK}
+
+    def run(surface="mobile", environ=None):
+        return release_slack.main(["--surface", surface],
+                                  environ=env if environ is None else environ)
+
+    return {"temp": temp, "sent": sent, "env": env, "run": run,
+            "behavior": behavior}
+
+
+def _text(slack):
+    (post,) = slack["sent"]
+    return post["body"]["text"]
+
+
+def _lines(text):
+    return text.splitlines()
+
+
+def _no_address(out):
+    for line in out.splitlines():
+        assert MOBILE_HOOK not in line and WEB_HOOK not in line, line
+        assert "hooks.slack.com" not in line, line
+
+
+# ── 1. a published phone update makes exactly one post ──────────────────────
+
+
+def test_a_phone_update_posts_once_with_everything_the_card_names(slack, capsys):
+    handed = _handoff(slack["temp"])
+    _report(slack["temp"], publish="update", runtime_version="1.0.3")
+    assert slack["run"]() == 0
+    (post,) = slack["sent"]
+    assert post["url"] == MOBILE_HOOK
+    assert post["method"] == "POST"
+    assert post["type"] == "application/json"
+    text = post["body"]["text"]
+    assert "deltasolv" in text
+    assert "deltasolv-mobile-v1.4.0" in text
+    assert "phone update" in text
+    assert "Reaches installed builds on runtime 1.0.3" in _lines(text)
+    assert re.search(r"\d{1,2}:\d{2} [AP]M PT$", text, re.M), text
+    for item in handed["items"]:
+        assert f"• {item['title']}" in _lines(text)
+    _no_address(capsys.readouterr().out)
+
+
+def test_the_time_is_the_publish_time_on_the_pacific_clock(slack):
+    # 00:38 UTC on the 23rd is 4:38 PM PT on the 22nd.
+    _handoff(slack["temp"], kind="web", surface="web",
+             shipped="2026-12-23T00:38:05+00:00")
+    assert slack["run"]("web") == 0
+    assert "Published: Dec 22, 2026, 4:38 PM PT" in _lines(_text(slack))
+
+
+def test_the_post_waits_ten_seconds_at_most(slack):
+    _handoff(slack["temp"])
+    assert slack["run"]() == 0
+    assert slack["sent"][0]["timeout"] == 10
+
+
+def test_the_message_names_the_surface_and_its_kind(slack):
+    _handoff(slack["temp"], surface="app", kind="mobile")
+    _report(slack["temp"], surface="app", publish="build")
+    assert slack["run"]("app") == 0
+    first = _lines(_text(slack))[0]
+    assert "deltasolv" in first and "app" in first and "phone build" in first
+
+
+# ── 2. the report decides update, build or release ──────────────────────────
+
+
+def test_an_update_with_no_runtime_version_says_it_was_not_reported(slack):
+    _handoff(slack["temp"])
+    _report(slack["temp"], publish="update")
+    assert slack["run"]() == 0
+    text = _text(slack)
+    assert "phone update" in text
+    assert "Runtime version: not reported by the release" in _lines(text)
+    assert "Reaches installed builds" not in text
+
+
+def test_an_update_with_an_empty_runtime_version_says_it_was_not_reported(slack):
+    _handoff(slack["temp"])
+    _report(slack["temp"], publish="update", runtime_version="")
+    assert slack["run"]() == 0
+    assert "Runtime version: not reported by the release" in _lines(_text(slack))
+
+
+def test_a_build_report_posts_a_phone_build_and_no_runtime_line(slack):
+    _handoff(slack["temp"])
+    _report(slack["temp"], publish="build", runtime_version="1.0.3")
+    assert slack["run"]() == 0
+    text = _text(slack)
+    assert "phone build" in text
+    assert "phone update" not in text and "phone release" not in text
+    assert "runtime" not in text.lower()
+
+
+def test_no_report_posts_a_phone_release_and_says_so_in_the_log(slack, capsys):
+    _handoff(slack["temp"])
+    assert slack["run"]() == 0
+    text = _text(slack)
+    assert "phone release" in text
+    assert "phone update" not in text and "phone build" not in text
+    assert "runtime" not in text.lower()
+    out = capsys.readouterr().out
+    said = [line for line in out.splitlines() if "published.json" in line]
+    assert len(said) == 1 and "missing" in said[0], out
+
+
+@pytest.mark.parametrize("text, doc", [
+    ("{not json", None),
+    (None, {"publish": "ota"}),
+    (None, {"runtime_version": "1.0.3"}),
+    ("[\"update\"]", None),
+], ids=["does-not-parse", "other-publish", "no-publish", "not-an-object"])
+def test_an_unreadable_report_posts_a_phone_release(slack, capsys, text, doc):
+    _handoff(slack["temp"])
+    _report(slack["temp"], text=text, **(doc or {}))
+    assert slack["run"]() == 0
+    posted = _text(slack)
+    assert "phone release" in posted
+    assert "runtime" not in posted.lower()
+    out = capsys.readouterr().out
+    said = [line for line in out.splitlines() if "published.json" in line]
+    assert len(said) == 1 and "unreadable" in said[0], out
+
+
+def test_a_web_surface_is_a_web_release_and_its_report_is_never_read(slack):
+    _handoff(slack["temp"], surface="web", kind="web")
+    _report(slack["temp"], surface="web", publish="update",
+            runtime_version="9.9.9")
+    assert slack["run"]("web") == 0
+    text = _text(slack)
+    assert "web release" in text
+    assert "phone" not in text and "9.9.9" not in text
+
+
+# ── 3. the kind picks the webhook ───────────────────────────────────────────
+
+
+def test_a_web_surface_posts_to_the_web_webhook_only(slack):
+    _handoff(slack["temp"], surface="web", kind="web")
+    assert slack["run"]("web") == 0
+    assert [post["url"] for post in slack["sent"]] == [WEB_HOOK]
+
+
+def test_a_mobile_surface_posts_to_the_mobile_webhook_only(slack):
+    _handoff(slack["temp"])
+    assert slack["run"]() == 0
+    assert [post["url"] for post in slack["sent"]] == [MOBILE_HOOK]
+
+
+def test_a_web_surface_with_only_the_mobile_secret_makes_no_post(slack, capsys):
+    _handoff(slack["temp"], surface="web", kind="web")
+    env = {"RUNNER_TEMP": str(slack["temp"]), MOBILE: MOBILE_HOOK}
+    assert slack["run"]("web", environ=env) == 0
+    assert slack["sent"] == []
+    out = capsys.readouterr().out
+    assert WEB in out
+    _no_address(out)
+
+
+# ── 4. what changed: the hand-off's titles, ten at most ─────────────────────
+
+
+def test_twelve_items_post_ten_lines_and_two_more(slack):
+    items = _items(12)
+    _handoff(slack["temp"], items=items)
+    assert slack["run"]() == 0
+    lines = _lines(_text(slack))
+    titled = [line for line in lines if line.startswith("• ")]
+    assert titled == [f"• {item['title']}" for item in items[:10]]
+    assert "and 2 more" in lines
+
+
+def test_ten_items_post_ten_lines_and_no_more_line(slack):
+    _handoff(slack["temp"], items=_items(10))
+    assert slack["run"]() == 0
+    lines = _lines(_text(slack))
+    assert len([line for line in lines if line.startswith("• ")]) == 10
+    assert not any(line.startswith("and ") for line in lines)
+
+
+def test_the_lines_are_the_hand_off_titles_and_nothing_else(slack):
+    items = [{"kind": "fixed", "audience": "everyone",
+              "title": "Saving a draft no longer loses the photo.",
+              "body": "A body the post never shows."}]
+    _handoff(slack["temp"], items=items)
+    assert slack["run"]() == 0
+    text = _text(slack)
+    assert "• Saving a draft no longer loses the photo." in _lines(text)
+    assert "A body the post never shows." not in text
+
+
+def test_no_items_says_there_were_no_whats_new_lines(slack):
+    _handoff(slack["temp"], items=[])
+    assert slack["run"]() == 0
+    text = _text(slack)
+    assert "No What's new lines in this release" in _lines(text)
+    assert "• " not in text
+
+
+def test_a_failed_collection_says_so_and_never_claims_nothing_changed(slack):
+    _handoff(slack["temp"], items=[], collected=False)
+    assert slack["run"]() == 0
+    text = _text(slack)
+    assert ("What's new: not collected for this release — see the run log"
+            in _lines(text))
+    assert "No What's new lines" not in text
+
+
+def test_a_title_cannot_smuggle_a_slack_link(slack):
+    items = [{"kind": "new", "audience": "everyone", "body": "",
+              "title": "Tap <https://evil.example|here> & see."}]
+    _handoff(slack["temp"], items=items)
+    assert slack["run"]() == 0
+    text = _text(slack)
+    assert "<https://evil.example|here>" not in text
+    assert "• Tap &lt;https://evil.example|here&gt; &amp; see." in _lines(text)
+
+
+# ── 5. no post, and never a failed release ──────────────────────────────────
+
+
+def test_no_secret_passed_makes_no_post_and_exits_0(slack, capsys):
+    _handoff(slack["temp"])
+    assert slack["run"](environ={"RUNNER_TEMP": str(slack["temp"])}) == 0
+    assert slack["sent"] == []
+    out = capsys.readouterr().out
+    assert len(out.strip().splitlines()) == 1, out
+    assert MOBILE in out
+
+
+def test_an_empty_secret_is_no_secret(slack, capsys):
+    _handoff(slack["temp"])
+    env = {"RUNNER_TEMP": str(slack["temp"]), MOBILE: "", WEB: ""}
+    assert slack["run"](environ=env) == 0
+    assert slack["sent"] == []
+
+
+def test_a_surface_that_did_not_publish_makes_no_post(slack, capsys):
+    # No hand-off: a no-op, a deferral, a refusal, a failed script and a
+    # rollback never reach the after-release hook that writes one.
+    assert slack["run"]() == 0
+    assert slack["sent"] == []
+    out = capsys.readouterr().out
+    assert len(out.strip().splitlines()) == 1, out
+    assert "no post" in out
+
+
+def test_no_runner_temp_makes_no_post(slack):
+    _handoff(slack["temp"])
+    assert slack["run"](environ={MOBILE: MOBILE_HOOK}) == 0
+    assert slack["sent"] == []
+
+
+def test_an_unreadable_hand_off_makes_no_post(slack, capsys):
+    path = release_slack.handoff_path(slack["temp"], "mobile")
+    path.parent.mkdir(parents=True)
+    path.write_text("{broken")
+    assert slack["run"]() == 0
+    assert slack["sent"] == []
+    _no_address(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("kind", ["", None, "desktop"])
+def test_a_hand_off_with_no_known_kind_makes_no_post(slack, kind):
+    _handoff(slack["temp"], kind=kind)
+    assert slack["run"]() == 0
+    assert slack["sent"] == []
+
+
+@pytest.mark.parametrize("address", [
+    "http://hooks.slack.com/services/T0000/B0000/fake",
+    "https://hooks.slack.com.evil.example/services/T0000/B0000/fake",
+    "https://example.com/hooks.slack.com/services/T0000/B0000/fake",
+    "hooks.slack.com/services/T0000/B0000/fake",
+], ids=["http", "lookalike-host", "elsewhere", "no-scheme"])
+def test_an_address_off_slack_is_refused_without_naming_it(slack, capsys, address):
+    _handoff(slack["temp"])
+    env = dict(slack["env"], **{MOBILE: address})
+    assert slack["run"](environ=env) == 0
+    assert slack["sent"] == []
+    out = capsys.readouterr().out
+    assert len(out.strip().splitlines()) == 1, out
+    assert "refus" in out
+    assert address not in out
+    assert "evil" not in out and "example.com" not in out
+    _no_address(out)
+
+
+@pytest.mark.parametrize("error", [
+    urllib.error.HTTPError(MOBILE_HOOK, 404, "no_service", {}, None),
+    urllib.error.URLError(f"cannot reach {MOBILE_HOOK}"),
+    socket.timeout("timed out"),
+    TimeoutError("timed out"),
+    ConnectionResetError("reset"),
+    ValueError(f"bad {MOBILE_HOOK}"),
+], ids=["http-404", "unreachable", "socket-timeout", "timeout", "reset", "other"])
+def test_a_failed_or_timed_out_post_exits_0_without_the_address(slack, capsys,
+                                                               error):
+    _handoff(slack["temp"])
+    slack["behavior"]["raise"] = error
+    assert slack["run"]() == 0
+    assert len(slack["sent"]) == 1
+    out = capsys.readouterr().out
+    said = [line for line in out.splitlines() if "not posted" in line]
+    assert len(said) == 1, out
+    _no_address(out)
+
+
+def test_a_refused_post_names_slacks_own_reason(slack, capsys):
+    """Slack's incoming webhook answers a refusal with its reason in the
+    body (`channel_is_archived`, `invalid_token`, `no_service`). The line
+    carries it, not just the bare status — and an address echoed in that
+    body is scrubbed like any other (DRE-11823 review: every urlopen site
+    reads its error body, tests/test_linear_error_body.py)."""
+    _handoff(slack["temp"])
+    body = f"channel_is_archived for {MOBILE_HOOK}".encode("utf-8")
+    slack["behavior"]["raise"] = urllib.error.HTTPError(
+        MOBILE_HOOK, 410, "Gone", {}, io.BytesIO(body))
+    assert slack["run"]() == 0
+    out = capsys.readouterr().out
+    said = [line for line in out.splitlines() if "not posted" in line]
+    assert len(said) == 1, out
+    assert "410" in said[0], said[0]
+    assert "channel_is_archived" in said[0], said[0]
+    _no_address(out)
+
+
+def test_a_refused_post_keeps_its_line_to_one_short_reason(slack, capsys):
+    _handoff(slack["temp"])
+    body = ("x" * 5000 + "\nsecond line").encode("utf-8")
+    slack["behavior"]["raise"] = urllib.error.HTTPError(
+        MOBILE_HOOK, 500, "Server Error", {}, io.BytesIO(body))
+    assert slack["run"]() == 0
+    out = capsys.readouterr().out
+    said = [line for line in out.splitlines() if "not posted" in line]
+    assert len(said) == 1, out
+    assert "second line" not in out
+    assert len(said[0]) < 600, len(said[0])
+
+
+def test_a_successful_post_never_prints_the_address(slack, capsys):
+    _handoff(slack["temp"])
+    assert slack["run"]() == 0
+    out = capsys.readouterr().out
+    assert "posted" in out
+    _no_address(out)
+
+
+def test_the_script_runs_as_a_command_and_exits_0_with_nothing_to_post(tmp_path):
+    import subprocess
+    done = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "release_slack.py"),
+         "--surface", "mobile"],
+        capture_output=True, text=True,
+        env={"RUNNER_TEMP": str(tmp_path), MOBILE: MOBILE_HOOK,
+             "PATH": "/usr/bin:/bin"})
+    assert done.returncode == 0, done.stderr
+    _no_address(done.stdout + done.stderr)
+
+
+def test_the_webhook_kinds_are_the_trains_kinds():
+    assert release_slack.KINDS == ("mobile", "web")
+    assert release_slack.WEBHOOK_SECRETS == {"mobile": MOBILE, "web": WEB}
+
+
+# ── 6. the workflow ─────────────────────────────────────────────────────────
+
+
+def _doc():
+    return yaml.safe_load(WORKFLOW.read_text())
+
+
+def _on(doc):
+    on = doc.get("on", doc.get(True))
+    return on if isinstance(on, dict) else {}
+
+
+def _all_steps():
+    for job_name, job in _doc()["jobs"].items():
+        for step in job.get("steps", []) or []:
+            yield job_name, step
+
+
+def _mentions(value, name):
+    return re.search(rf"\b{name}\b", yaml.safe_dump(value)) is not None
+
+
+def _post_step():
+    steps = _doc()["jobs"]["release"]["steps"]
+    found = [s for s in steps if s.get("name") == POST_STEP]
+    assert len(found) == 1, f"expected one step named {POST_STEP!r}"
+    return found[0]
+
+
+def test_both_webhook_secrets_are_declared_optional():
+    declared = _on(_doc())["workflow_call"]["secrets"]
+    for name in SLACK:
+        assert name in declared, f"{name} is not a workflow_call secret"
+        assert declared[name]["required"] is False
+
+
+def test_the_post_step_env_holds_both_secrets_and_the_surface_only():
+    assert _post_step()["env"] == {
+        MOBILE: "${{ secrets.%s }}" % MOBILE,
+        WEB: "${{ secrets.%s }}" % WEB,
+        "SURFACE": "${{ matrix.surface }}",
+    }
+
+
+def test_no_other_step_sees_either_webhook_secret():
+    for job_name, step in _all_steps():
+        if step.get("name") == POST_STEP:
+            continue
+        for key in ("env", "with", "run", "if"):
+            for name in SLACK:
+                assert not _mentions(step.get(key, ""), name), (
+                    f"{job_name} step {step.get('name') or step.get('uses')!r} "
+                    f"names {name} in its {key}:")
+
+
+def test_no_job_or_workflow_level_env_carries_either_webhook_secret():
+    doc = _doc()
+    for name in SLACK:
+        assert not _mentions(doc.get("env", {}), name)
+        for job_name, job in doc["jobs"].items():
+            for key in ("env", "with", "secrets", "outputs", "if"):
+                assert not _mentions(job.get(key, {}), name), (job_name, key)
+
+
+def test_each_webhook_secret_is_read_from_the_secrets_context_exactly_once():
+    text = WORKFLOW.read_text()
+    for name in SLACK:
+        assert len(re.findall(rf"secrets\.{name}\b", text)) == 1, name
+
+
+def test_the_post_step_never_fails_or_holds_the_release():
+    step = _post_step()
+    assert step["continue-on-error"] is True
+    # Five, the shortest timeout any job here carries: every `timeout-minutes`
+    # in the workflows must hold the read door's whole job budget twice over
+    # (tests/test_read_door_ask_again.py). The post itself gives up at 10s.
+    assert step["timeout-minutes"] == 5
+    # The default `if:` — success() — so a failed `Run the surface` skips it.
+    assert "if" not in step
+
+
+def test_the_post_step_runs_the_script_with_the_surface_through_env():
+    step = _post_step()
+    assert step["run"].strip() == (
+        'python3 .bureau-pipeline/scripts/release_slack.py --surface "$SURFACE"')
+    assert "uses" not in step and "with" not in step
+
+
+def test_the_post_is_the_release_jobs_last_step_after_the_run_log():
+    names = [s.get("name") for s in _doc()["jobs"]["release"]["steps"]]
+    assert names[-3:] == ["Run the surface", "Keep the surface's run log",
+                          POST_STEP]
+
+
+def test_the_comment_above_the_post_answers_the_premortem():
+    text = WORKFLOW.read_text()
+    block = text.split(f"- name: {POST_STEP}")[0].rsplit("\n\n", 1)[-1]
+    for question in ("Q1", "Q2", "Q3", "Q4", "Q5"):
+        assert question in block, question
+    assert "double-post" in block
+
+
+# ── 7. the standard ─────────────────────────────────────────────────────────
+
+
+def _standard():
+    return STANDARD.read_text()
+
+
+def _slack_paragraph():
+    paragraphs = re.split(r"\n\s*\n", _standard())
+    found = [p for p in paragraphs if f"`{MOBILE}`" in p and f"`{WEB}`" in p]
+    assert found, "standards/release-train.md never names the two webhook secrets"
+    return " ".join(found[0].split())
+
+
+def test_the_standard_names_both_webhooks_as_optional_and_slack_step_only():
+    text = _slack_paragraph()
+    assert "optional" in text.lower()
+    assert f"`{POST_STEP}`" in text
+    assert "only" in text.lower()
+
+
+def test_the_standard_says_a_stub_maps_them_one_per_line_never_inherit():
+    text = _slack_paragraph().lower()
+    assert "stub" in text and "one per line" in text and "`inherit`" in text
+    assert "release posts" in text
+
+
+def test_the_standard_describes_kind_and_the_published_report():
+    text = _slack_paragraph()
+    assert "`kind`" in text and "`mobile`" in text and "`web`" in text
+    assert "`published.json`" in text
+
+
+def test_the_paragraph_sits_beside_the_expo_one():
+    paragraphs = re.split(r"\n\s*\n", _standard())
+    expo = next(i for i, p in enumerate(paragraphs) if "`EXPO_TOKEN`" in p)
+    slack = next(i for i, p in enumerate(paragraphs) if f"`{MOBILE}`" in p)
+    assert slack == expo + 1
+
+
+def test_the_standards_copy_as_it_stands_stub_passes_neither_webhook():
+    stub = re.search(
+        r"```yaml\n(?:(?!```).)*release-train\.yml@stable(?:(?!```).)*```",
+        _standard(), re.S)
+    assert stub, "the standard's stub block is missing"
+    for name in SLACK:
+        assert name not in stub.group(0)

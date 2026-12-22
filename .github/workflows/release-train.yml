@@ -270,6 +270,15 @@ on:
         required: false
       EAS_PROJECT_ID:
         required: false
+      # The Slack incoming webhooks a product's releases are posted to
+      # (DRE-11823), one per surface `kind` in release.json: `mobile` posts
+      # with the first, `web` with the second. Optional: a stub that passes
+      # neither hands the train empty strings and gets no post. Both reach
+      # the `Post the release to Slack` step's env and no other step.
+      SLACK_RELEASES_MOBILE_WEBHOOK:
+        required: false
+      SLACK_RELEASES_WEB_WEBHOOK:
+        required: false
 
 jobs:
   # A RE-ARMED run's first job (DRE-3559), and skipped on every other event.
@@ -762,3 +771,53 @@ jobs:
           path: ${{ runner.temp }}/release-artifacts/${{ matrix.surface }}/release-runs.jsonl
           if-no-files-found: ignore
           retention-days: 90
+
+      # The release post in the product's Slack channel (DRE-11823, the
+      # owner's ruling of 2026-12-21). The after-release hook in `Run the
+      # surface` leaves `<runner temp>/release-published/<surface>.json` only
+      # once the tag is cut and verified, and only for a surface whose
+      # release.json declares `kind`; this step reads it, plus a `mobile`
+      # surface's optional `release-artifacts/<surface>/published.json`, and
+      # posts one message with the webhook the kind names. No file, or no
+      # secret for that kind: one line, no post. The job's last step, so the
+      # run log above is kept whatever the post does; the default `if:`
+      # (success()) skips it when `Run the surface` failed, and the upload
+      # above is continue-on-error, so a failed upload does not.
+      # continue-on-error and two minutes, and the script itself exits 0 on
+      # every failure: a post never fails or holds a release (DRE-3263).
+      #
+      # The premortem (standards/vendor-boundaries.md):
+      #
+      #   Q1 WHO INITIATES. The same `workflow_run`, `schedule` and
+      #      `workflow_dispatch` events as the release; the post is an HTTPS
+      #      call from the runner, and no GitHub actor gate is involved.
+      #   Q2 WHICH SECRETS STORE. The caller's: the stub maps the webhook
+      #      secrets one per line from its own repository secrets. An
+      #      incoming webhook needs no other credential — the address is the
+      #      credential, bound to one channel — so it reaches this step's env
+      #      alone, never `Run the surface` (whose env `script_env()` hands
+      #      to the surface script), and the script never prints it; an
+      #      address off `https://hooks.slack.com/` is refused unnamed.
+      #   Q3 RETRY / RE-RUN. A re-run of a released surface reads current and
+      #      is a no-op, which never reaches the after-release hook, so it
+      #      leaves no hand-off on its fresh runner and posts nothing — a
+      #      re-run never double-posts. A refused or failed post is not
+      #      retried.
+      #   Q4 COMMAND LIMITS. One JSON POST of `text`, sent with a 10-second
+      #      timeout; Slack's own markup characters in a title are escaped,
+      #      so a title can never become a link or a mention.
+      #   Q5 CRASH MID-FLOW. A crash before the post leaves no post, and
+      #      nothing retries it: the tag is the release's record, and the
+      #      post is only a report of it, so nothing waits on it.
+      - name: Post the release to Slack
+        continue-on-error: true
+        # Five, not less: every `timeout-minutes` here must hold the read
+        # door's job budget twice over (tests/test_read_door_ask_again.py).
+        timeout-minutes: 5
+        env:
+          SLACK_RELEASES_MOBILE_WEBHOOK: ${{ secrets.SLACK_RELEASES_MOBILE_WEBHOOK }}
+          SLACK_RELEASES_WEB_WEBHOOK: ${{ secrets.SLACK_RELEASES_WEB_WEBHOOK }}
+          # Through env, never interpolated into the shell line (tests.yml).
+          SURFACE: ${{ matrix.surface }}
+        run: |
+          python3 .bureau-pipeline/scripts/release_slack.py --surface "$SURFACE"
