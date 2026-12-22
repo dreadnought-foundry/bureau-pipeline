@@ -908,6 +908,13 @@ def _urgent_linear(monkeypatch, live_lane):
     raised = "2026-10-05T11:00:00.000Z"
 
     def gql(query, variables=None):
+        if "Batch closes:" in query:
+            # The fast path's team-wide batch-line read (DRE-10831) is kept on
+            # Linear by name, door or no door: no open card carries a line here.
+            linear.queries.append(query)
+            linear.variables.append(dict(variables or {}))
+            return {"issues": {"nodes": [],
+                               "pageInfo": {"hasNextPage": False, "endCursor": None}}}
         if "history(first: 50)" in query:
             linear.queries.append(query)
             linear.variables.append(dict(variables or {}))

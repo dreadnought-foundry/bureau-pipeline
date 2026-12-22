@@ -143,7 +143,7 @@ jobs:
       (github.event_name != 'pull_request' || github.actor != 'dependabot[bot]') &&
       (github.event_name == 'workflow_dispatch' ||
       startsWith(github.event.pull_request.head.ref, 'agent/'))
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
     # 60, raised from 45 WITH the turn budgets (DRE-2429, again DRE-2539). This
     # job runs a 120-turn attempt, a 120s backoff and a 160-turn retry; leaving
     # the clock behind would just convert an error_max_turns crash into a job

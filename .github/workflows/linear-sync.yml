@@ -13,6 +13,19 @@
 # branches (ops/..., chore/...) auto-Done NOTHING: the operator closes those
 # cards by hand, which was already the real behavior for operator work.
 #
+# Batch close (DRE-10829, epic DRE-10828): the one exception to "bodies are
+# prose", and only in a `prelaunch` repo. The CEO decided on 2026-12-14
+# (`group-prs`) that a product nobody uses yet is built in batches, one pull
+# request closing several cards. Such a body may carry ONE declared line,
+# `**Batch closes:** DRE-101, DRE-102`, read outside fenced code by
+# `scripts/batch_cards.py` and nothing else; an id anywhere else in the body
+# still closes nothing. It runs only after the branch's own card closed, reads
+# the repo's stage off its default branch (`release_stage.read_repo`), and in
+# a `live` or unmarked repo closes nothing more. In a `prelaunch` repo each
+# named card goes through the same `card-done` guard below, and one that is
+# another repo's, an epic, a `PROOF:` card, closed, or being built or reviewed
+# on its own is skipped with a `batch-close:` line saying why.
+#
 # Operator/demo guard (six false closes in portico — DRE-2242 ×2, DRE-2241,
 # DRE-2218, DRE-2253, DRE-2252, cascading to epic DRE-2169): an agent branch
 # pointing at a `no-code` operator card or a `DEMO:`-titled card defeated the
@@ -26,6 +39,12 @@
 # merged on the card's own branch with the critic's APPROVE at the merged head,
 # read off GitHub with the qa-bot token minted below; anything less, or a read
 # that fails, leaves it open exactly as before.
+#
+# Documents exception (DRE-11324), switched OFF in config/docs-merge-close.json
+# until agent-bureau's lane guard reads its note as a record: a `no-code` card
+# that is not a person's step, whose pull request changed documents only and
+# merged the same way, gets `✅ Merged, documents only:` and then Done, read
+# off GitHub with the same token. Off, nothing reads GitHub for it.
 #
 # Epic guard (DRE-3119): the head-ref anchor above closes "part of DRE-99 in a
 # PR title" — it assumes the branch is named for a CARD. A branch named for the
@@ -142,18 +161,37 @@ on:
         required: false
       BUREAU_QA_APP_PRIVATE_KEY:
         required: false
+      # Dispatch-pool spares (DRE-2013), wired into `conflict-sweep` by
+      # DRE-11450: the sweep's listing READS go out as the spare login with the
+      # most headroom instead of the worker's, which ran out at 11:11 AM PT on
+      # 2026-12-18. ALL optional: a repo without these pairs reads on the
+      # worker exactly as before, with one `dispatch-pool:` log line.
+      # `card-done` reads none of them: it mints the review bot alone.
+      BUREAU_APP_ID_2:
+        required: false
+      BUREAU_APP_PRIVATE_KEY_2:
+        required: false
+      BUREAU_APP_ID_3:
+        required: false
+      BUREAU_APP_PRIVATE_KEY_3:
+        required: false
+      BUREAU_APP_ID_4:
+        required: false
+      BUREAU_APP_PRIVATE_KEY_4:
+        required: false
 
 jobs:
   card-done:
     if: github.event.pull_request.merged == true
-    # The SHORT-job lane (DRE-3887). Closing a card is seconds of Linear calls,
+    # LIGHT (DRE-3887, DRE-10979). Closing a card is seconds of Linear calls,
     # and the conflict sweep below is two `reconcile.py` passes around a 105s
-    # sleep — neither needs the pool that runs the 20-minute Claude jobs, and
-    # sharing it is what left agent-bureau's gates queued for an hour on
-    # 2026-09-13. `BUREAU_SHORT_RUNS_ON` unset renders exactly today's runner,
-    # so nothing moves until a repo sets it
-    # (`tests/test_short_runs_on_lane.py`).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # sleep — neither runs a test suite, a product's app or a build.
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn at `runs-on`, Blacksmith at `blacksmith`, and our own
+    # light machines at anything else (DRE-10979,
+    # `tests/test_runner_order.py`).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     # Whose Linear hour this job spends (DRE-3321) — see reconcile.yml's sweep
     # for the why. Job level, beside the job that reads secrets.LINEAR_API_KEY,
@@ -320,6 +358,26 @@ jobs:
           # skipped card still gets the merge commented so the state never
           # lies in either direction.
           python3 .bureau-pipeline/scripts/linear_ops.py card-done "$CARD" "$PR_URL"
+          # >>> DRE-10828 batch close — executed verbatim by tests/test_batch_cards.py
+          # A `prelaunch` repo builds in batches (the CEO, 2026-12-14, epic
+          # DRE-10828, `group-prs`): one pull request may close several cards,
+          # named on ONE declared `Batch closes:` line of its body. The closer
+          # reads this repository's stage off its default branch through
+          # `release_stage.read_repo`, with the step's GH_TOKEN (the qa-bot
+          # token minted above, which can read this repository); anything but
+          # `prelaunch` — a `live` or unmarked repo, or an empty token whose
+          # `gh` read fails — prints one line and closes nothing beyond the
+          # branch's card above. In a `prelaunch` repo each named card goes
+          # through the same `card-done`, guards included, unless it is
+          # another repo's, an epic, a `PROOF:` card, closed, or being built
+          # or reviewed on its own. HERE, below the DRE-4647 gate's `exit 0`,
+          # so it runs only on a default-branch merge on a card's own branch.
+          # The body reaches it through PR_BODY in the step env, never this
+          # shell, and only the declared line is read — never prose. It exits
+          # 0 by construction; `|| true` keeps an interpreter that could not
+          # even start it from failing a merge that succeeded.
+          python3 .bureau-pipeline/scripts/batch_cards.py close --repo "$GITHUB_REPOSITORY" --card "$CARD" --pr-url "$PR_URL" || true
+          # <<< DRE-10828 batch close
           # >>> DRE-4650 stacked landing — executed verbatim by tests/test_stacked_landing.py
           # The other half of the gate above. This merge reached the default
           # branch, so every pull request that had merged into THIS head ref is
@@ -347,6 +405,63 @@ jobs:
           # DRE-3645), where the door serves them; the `*/15` sweep is the
           # backstop when that dispatch is lost (see the header).
 
+  # A pull request GitHub closed because its base branch was deleted gets one
+  # note on its card (DRE-10781). On 2026-12-14 DeltaSolv #331 merged, its
+  # branch was deleted while it was still #348's base, and GitHub closed #348
+  # unmerged with its review, two fix commits and an open card, and nothing
+  # said so.
+  #
+  # On the MERGE, not on the close: GitHub starts no run for a close caused by
+  # a deleted base (bureau-pipeline #649, closed that way on 2026-10-02 at
+  # 17:14:33Z, has no run on its head branch between 17:08:31Z and 17:17:48Z).
+  # The CEO's signed answer of 2026-12-21 put the note on the merge that
+  # deletes the base. `base_deleted_note.py note` lists the pull requests based
+  # on the merged head branch that closed unmerged since the merge, reads each
+  # one's timeline, and notes each card once (`📭 base-deleted:`). Every merge,
+  # whatever its base: the deleted branch is the merged HEAD. An ordinary merge
+  # has nothing based on its branch and costs one GitHub read.
+  base-deleted-note:
+    if: github.event.pull_request.merged == true
+    # LIGHT, same as `card-done` above (DRE-10979): a few GitHub reads and at
+    # most a Linear comment per closed pull request.
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
+    timeout-minutes: 5
+    # Whose Linear hour this job spends (DRE-3321), as `card-done` declares it.
+    env:
+      LINEAR_IDENTITY: fleet
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dreadnought-foundry/bureau-pipeline
+          ref: ${{ inputs.pipeline_ref || 'main' }}
+          path: .bureau-pipeline
+
+      # The listing and the timelines need `pull-requests` read, which the
+      # stub's `github.token` does not carry (it grants this reusable
+      # `contents: read`). Minted the way `card-done` mints it, and for the
+      # same reason `continue-on-error`: a repo without the qa-bot App gets an
+      # empty token, every read fails, and the script logs it and exits 0.
+      - name: Mint qa-bot token (for the pull request reads)
+        id: qa
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_QA_APP_ID }}
+          private-key: ${{ secrets.BUREAU_QA_APP_PRIVATE_KEY }}
+
+      # No read door here: the door serves a `pull_request` run only the card
+      # its OWN head branch names (bureau_read.own_card), and the cards this
+      # step reads are other pull requests' cards. Its marker count reads
+      # Linear with the fleet key; a count that cannot be made posts anyway.
+      - name: Note pull requests closed by the deleted base
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          GH_TOKEN: ${{ steps.qa.outputs.token }}
+          MERGED_PR: ${{ github.event.pull_request.number }}
+        # Exits 0 by construction; `|| true` keeps an interpreter that could
+        # not even start it from failing a merge that succeeded.
+        run: python3 .bureau-pipeline/scripts/base_deleted_note.py note --repo "$GITHUB_REPOSITORY" --merged "$MERGED_PR" || true
+
   # Event-driven conflict sweep: a merge to the default branch is the exact
   # moment sibling PRs touching the same files go DIRTY — and DIRTY PRs emit
   # zero workflow events, so without this only the drifting cron notices.
@@ -361,13 +476,25 @@ jobs:
     if: >-
       github.event.pull_request.merged == true
       && github.event.pull_request.base.ref == github.event.repository.default_branch
-    # The short lane, same as `card-done` above (DRE-3887).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `card-done` above (DRE-10979).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 10
     # Same declaration, same reason (DRE-3321): this job runs the sweep too.
     env:
       LINEAR_IDENTITY: fleet
+      # The secrets context is not readable in a step-level `if:`, so the
+      # dispatch-pool probe mints check slot PRESENCE via these job-env
+      # mirrors (app ids only — NEVER keys), as reconcile.yml's sweep does.
+      # This job runs no model, so no agent step inherits them. Empty ⇒ the
+      # probe is skipped and the pool shrinks (DRE-2013 graceful degradation).
+      BUREAU_APP_ID_2: ${{ secrets.BUREAU_APP_ID_2 }}
+      BUREAU_APP_ID_3: ${{ secrets.BUREAU_APP_ID_3 }}
+      BUREAU_APP_ID_4: ${{ secrets.BUREAU_APP_ID_4 }}
     steps:
+      # Boot token: the ORIGINAL app (pool slot 1). It stays the token the
+      # sweep WRITES with — its comments and the `conflict-sweep-crashed`
+      # notice, which the pipeline recognizes by the worker's login — and it
+      # is slot 1's pool probe; the reads move to the selected pool app below.
       - name: Mint bot token
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -381,9 +508,89 @@ jobs:
           ref: ${{ inputs.pipeline_ref || 'main' }}
           path: .bureau-pipeline
 
+      # ---- Read-pool pick (DRE-2013's selector, wired here by DRE-11450) ----
+      # reconcile.yml's `sweep` shape, copied: a probe token per CONFIGURED
+      # pool app (absent secrets skip the step; continue-on-error so a broken
+      # pool app can never fail the sweep), dispatch_pool.py ranks each on one
+      # real call's x-ratelimit-remaining header (DRE-4290), and the sweep's
+      # READ token is minted from the chosen app. The selector only ever sees
+      # app ids and probe tokens, never keys.
+      - name: Mint pool probe token (2)
+        id: probe_2
+        if: env.BUREAU_APP_ID_2 != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_2 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_2 }}
+      - name: Mint pool probe token (3)
+        id: probe_3
+        if: env.BUREAU_APP_ID_3 != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_3 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_3 }}
+      - name: Mint pool probe token (4)
+        id: probe_4
+        if: env.BUREAU_APP_ID_4 != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_4 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_4 }}
+
+      - name: Select dispatch-pool app
+        id: pool
+        env:
+          BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
+          BUREAU_POOL_TOKEN: ${{ steps.app.outputs.token }}
+          BUREAU_APP_ID_2: ${{ secrets.BUREAU_APP_ID_2 }}
+          BUREAU_POOL_TOKEN_2: ${{ steps.probe_2.outputs.token }}
+          BUREAU_APP_ID_3: ${{ secrets.BUREAU_APP_ID_3 }}
+          BUREAU_POOL_TOKEN_3: ${{ steps.probe_3.outputs.token }}
+          BUREAU_APP_ID_4: ${{ secrets.BUREAU_APP_ID_4 }}
+          BUREAU_POOL_TOKEN_4: ${{ steps.probe_4.outputs.token }}
+          # Deterministic fallback key on read failure: this run, so a re-run
+          # of the same sweep picks the same slot.
+          BUREAU_POOL_KEY: linear-sync:${{ github.run_id }}
+          # The read pool (DRE-4576): this pick only ever feeds the `reader`
+          # mint below, and the sweep consumes it as GH_READ_TOKEN — reads
+          # alone. Its comments stay on GH_TOKEN, the worker, and its
+          # dispatches on the workflow's own token, so slot 1 is held back for
+          # those writes and taken only when no spare is readable.
+          BUREAU_POOL_READ_ONLY: "1"
+        run: |
+          python3 .bureau-pipeline/scripts/dispatch_pool.py select >> "$GITHUB_OUTPUT"
+
+      # Read token: minted from the SELECTED pool app. Explicit per-N map
+      # (Actions can't index secrets dynamically); each clause yields '' when
+      # not selected, so the chain always falls through to the original pair.
+      - name: Mint read token (selected pool app)
+        id: reader
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+
       - name: Dispatch fix agents for newly conflicted PRs
         env:
+          # The worker (slot 1): the sweep's comments and the
+          # `conflict-sweep-crashed` notice keep the login the pipeline
+          # recognizes its own comments by.
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The read pool's token (DRE-11450): `reconcile.py` reads through it
+          # (`_gh_as_reader`, the listing reads in `unstick_conflicts`) and
+          # never writes with it.
+          GH_READ_TOKEN: ${{ steps.reader.outputs.token }}
           # The App token cannot dispatch workflows (HTTP 403 — same lesson
           # as reconcile.yml / DRE-1254): dispatches run under the stub's
           # github.token, which the stub grants actions:write.

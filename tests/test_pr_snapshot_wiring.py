@@ -17,6 +17,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -26,6 +27,9 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 REPO = "dreadnought-foundry/portico"
+
+sys.path.insert(0, str(ROOT / "scripts"))
+import step_shell  # noqa: E402 — a step's shell, read through its delegation line
 
 GH_STUB = r"""#!/bin/sh
 echo "$*" >> "$GH_CALLS"
@@ -40,7 +44,7 @@ esac
 """
 RECORD = {"headRefName": "agent/DRE-7-x", "headRefOid": "a" * 40, "baseRefName": "main",
           "body": "Implements DRE-7.", "changedFiles": 2, "additions": 10, "deletions": 2,
-          "isDraft": False}
+          "isDraft": False, "state": "OPEN", "baseRefOid": "c" * 40}
 
 
 def _steps(wf: str, job: str) -> list[dict]:
@@ -88,9 +92,12 @@ class TheReviewReadsEachRecordOnceTest(unittest.TestCase):
                 "QA_LOGIN": "agent-bureau-qa-bot[bot]", "HEAD_SHA": RECORD["headRefOid"],
                 "DEFAULT_BRANCH": "main", "GITHUB_ACTIONS": "true",
                 "PR_RECORD_FIELDS": _job_env("qa-review.yml", "review")["PR_RECORD_FIELDS"],
+                # Resolve PR's two expressions, as its step's env passes them
+                # to scripts/resolve_review_pr.sh (DRE-10717).
+                "PR_NUMBER": "7", "REPO": REPO,
             }
             for step_id in self.ORDER:
-                run = _step("qa-review.yml", "review", step_id)["run"]
+                run = step_shell.step_shell(_step("qa-review.yml", "review", step_id))
                 run = (run.replace("${{ github.repository }}", REPO)
                           .replace("${{ github.event.pull_request.number || "
                                    "github.event.inputs.pr_number }}", "7"))
@@ -127,7 +134,7 @@ class TheReviewReadsEachRecordOnceTest(unittest.TestCase):
 class TheReviewWiringTest(unittest.TestCase):
     def test_no_review_step_reads_the_record_with_its_own_pr_view(self):
         for step in _steps("qa-review.yml", "review"):
-            for line in _shell_lines(step.get("run") or ""):
+            for line in _shell_lines(step_shell.step_shell(step) if "run" in step else ""):
                 if "gh pr view" in line:
                     # The two different reads: the files listing (DRE-3091)
                     # and the live body the critic is handed.
@@ -137,15 +144,17 @@ class TheReviewWiringTest(unittest.TestCase):
     def test_the_job_names_the_record_s_fields_once(self):
         fields = set(_job_env("qa-review.yml", "review")["PR_RECORD_FIELDS"].split(","))
         # isDraft (DRE-5801): Decide review skips a draft off the same record.
+        # state and baseRefOid (DRE-10717): Resolve PR reviews a merged pull
+        # request against its recorded base commit, off the same record.
         self.assertEqual(fields, {"headRefName", "headRefOid", "baseRefName",
                                   "changedFiles", "additions", "deletions",
-                                  "isDraft"})
+                                  "isDraft", "state", "baseRefOid"})
 
     def test_the_content_id_binds_the_sha_the_verdict_binds(self):
         """DRE-2340: the compare record is keyed by BASE...SHA, so whatever the
         decide step read, Resolve's content id describes Resolve's sha."""
         for step_id in ("decide", "pr"):
-            run = _step("qa-review.yml", "review", step_id)["run"]
+            run = step_shell.step_shell(_step("qa-review.yml", "review", step_id))
             self.assertIn('read_once.py once "compare-$BASE...$SHA"', run, step_id)
 
     def test_the_body_is_never_taken_from_the_record(self):

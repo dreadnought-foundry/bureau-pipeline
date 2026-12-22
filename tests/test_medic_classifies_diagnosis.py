@@ -138,8 +138,10 @@ class TheVerdictStepTest(unittest.TestCase):
         self.assertEqual("${{ steps.claude.outcome }}", self.env["AGENT_OUTCOME"])
 
     def test_it_carries_the_tokens_its_two_lookups_need(self):
-        # The bot's: no medic stub grants GITHUB_TOKEN `pull-requests` read (DRE-8004).
-        self.assertEqual("${{ steps.app.outputs.token }}", self.env["GH_TOKEN"])
+        # No medic stub grants GITHUB_TOKEN `pull-requests` read (DRE-8004), and
+        # the step only reads GitHub, so it reads on the read pool's login
+        # (DRE-11450) — or, when that mint failed, on the worker's as before.
+        self.assertEqual("${{ steps.reader.outputs.token || steps.app.outputs.token }}", self.env["GH_TOKEN"])
         self.assertEqual("${{ github.repository }}", self.env["REPO"])
         self.assertEqual("${{ secrets.LINEAR_API_KEY }}", self.env["LINEAR_API_KEY"])
 
@@ -191,6 +193,8 @@ class TheResumeFollowsTheStepTest(unittest.TestCase):
             "steps.verdict.outputs.step == 'requeue-once' && "
             # DRE-7799: a card waiting out a limit is the wait's.
             "steps.waiting.outputs.waiting != 'true' && "
+            # DRE-10783: a pull request that moved past the failed run.
+            "steps.moved.outputs.superseded != 'true' && "
             # DRE-9487: a plan run nobody else has re-run since.
             "(github.event.workflow_run.name != 'Agent Plan' || "
             "steps.current.outputs.current == 'true')",
@@ -279,16 +283,20 @@ def _run_verdict(*, verdict="bad-code", report="The tests fail on the branch.",
         "github.event.workflow_run.event": "workflow_dispatch",
         "github.token": "test-token",
         "steps.app.outputs.token": "test-bot-token",
+        "steps.reader.outputs.token": "test-reader-token",
         "github.repository": "dreadnought-foundry/atlas",
         "secrets.LINEAR_API_KEY": "test-linear-key",
     }
 
     def render(text):
         def sub(m):
-            key = m.group(1).strip()
-            if key not in values:
-                raise AssertionError(f"the step reads {key!r}, which this test does not fake")
-            return values[key]
+            # `a || b` as Actions reads it: the first operand that is not
+            # empty — every operand still has to be one this test fakes.
+            parts = [p.strip() for p in m.group(1).split("||")]
+            for key in parts:
+                if key not in values:
+                    raise AssertionError(f"the step reads {key!r}, which this test does not fake")
+            return next((values[k] for k in parts if values[k]), "")
         return re.sub(r"\$\{\{\s*([^}]+?)\s*\}\}", sub, text)
 
     env = {k: render(str(v)) for k, v in (step.get("env") or {}).items()}

@@ -152,28 +152,19 @@ jobs:
         contains(github.event.comment.body, 'VERDICT: FAIL'))) ||
       (github.event.issue.pull_request &&
        github.event.comment.user.type == 'User')
-    # The BUILD lane (DRE-4846): the caller's own CI variable in front of the
-    # long chain, because a fix run re-runs the product's test suite and is
-    # bounded by it. Portico's fix run 35954619710 was SIGKILLed (exit 137) on a
+    # HEAVY (DRE-4846, DRE-10979): a fix run re-runs the product's test suite and
+    # is bounded by it. Portico's fix run 35954619710 was SIGKILLed (exit 137) on a
     # `bureau-mini-light-*` runner — 1 CPU, 2 GB, no swap — one of four such
     # deaths on 2026-09-24 (the others: portico run 35950845844 attempts 1 and
-    # 2, agent-bureau run 36093192182). `BUREAU_CI_RUNS_ON` is the variable the
-    # repo's own `ci.yml` already reads, so the console's pool fail-back covers
-    # this lane, and a repo that sets neither variable renders what it rendered
-    # before. It asks RunsOn for a machine AWS cannot take back (DRE-8890):
-    # this is among the longest jobs in the fleet, so a Spot reclaim costs the
-    # most here, and the variable stays on Spot for the repo's CI — a RunsOn
-    # label gains `spot=false` as agent-bureau's `ci.yml` adds it on `push`
-    # (DRE-6879), one that already says `spot=` is used as it stands, and any
-    # other value renders as before. `tests/test_build_runs_on_lane.py` pins
-    # it.
-    runs-on: >-
-      ${{ fromJSON(startsWith(fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]')[0], 'runs-on')
-      && !contains(join(fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]'), ','), 'spot=')
-      && (fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]')[1]
-      && format('["{0}","spot=false"]', join(fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]'), '","'))
-      || format('["{0}/spot=false"]', fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]')[0]))
-      || vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # 2, agent-bureau run 36093192182). This is among the longest jobs in the
+    # fleet, so on RunsOn the heavy class asks for a machine AWS cannot take
+    # back (`spot=false`, DRE-8890).
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn's on-demand 4-CPU machine at `runs-on`, Blacksmith's
+    # 4-vCPU machine at `blacksmith`, and our own heavy machines at anything
+    # else (DRE-10979, `tests/test_runner_order.py`).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
     # The total-runtime cap, raised with the turn budget below (DRE-2533). A
     # job dies at whichever cap it reaches first, so the turn budget behind a
     # 45-minute wall is a raise on paper only: the long repair this card
@@ -584,12 +575,16 @@ jobs:
           # Through env, never interpolated into the shell line.
           STOPPED_BY: ${{ steps.pr.outputs.stopped_by }}
         run: |
-          # DRE-6533: three fix-mode stops. Conflict mode's stop is always
-          # `budget`, so reading the two named fix stops first is safe.
+          # DRE-6533: three fix-mode stops. Conflict mode has two: `refused`
+          # (DRE-10750, two rounds the pre-push hook refused: a non-merge, or
+          # since DRE-10810 a result that fails the repo's declared check) and
+          # `budget`, so reading the named stops first is safe.
           if [ "$STOPPED_BY" = "ceiling" ]; then
             MSG="🛑 The review kept finding new, real problems on this change and the fix loop ran out of runway after several rounds. Nothing here says the work is going backwards — it just never finished. This card needs a human decision. See PR for the full review trail."
           elif [ "$STOPPED_BY" = "silence" ]; then
             MSG="🛑 The last few reviews did not say whether they found new ground or repeated themselves, so none of them could be read as progress and the fix loop stopped rather than run on blind. The reviewer may have found something new each time — the record cannot show it. This card needs a human decision. See PR for the full review trail."
+          elif [ "$STOPPED_BY" = "refused" ]; then
+            MSG="🛑 Two conflict-resolution rounds on this PR were refused before anything was pushed. Each round's ⛔ line on the PR names the commit and why: either not a real merge with the base branch, or a result that fails the repo's declared check. Needs a human decision. See PR for the refused commits."
           elif [ "${{ steps.pr.outputs.mode }}" = "conflict" ]; then
             MSG="🛑 Five conflict-resolution rounds couldn't keep this PR mergeable — main keeps moving under it. Needs a human decision."
           else
@@ -659,7 +654,47 @@ jobs:
       # run, and one that refused on an API blip would break the loop it
       # protects. The merge gate's condition F is the rule; this is the belt,
       # and reconcile's reappearing-branch sweep is the net.
+      #
+      # DRE-10750 — a conflict round pushes its resolution only as a real
+      # merge with the pull request's base. DeltaSolv PR #303's round 3
+      # pushed `8df0b8a2`, "merge: resolve conflicts with main (round 3)",
+      # with ONE parent; `TDD commit discipline` read it as code with no test
+      # and no added commit can clear that. The agent pushes from inside the
+      # `Fix` step, so this hook is the one seam that sees the push before
+      # GitHub does. In conflict mode it runs `conflict_push_guard.py check`
+      # first, on the same pre-push lines, judged against the base's head
+      # recorded here (before the agent runs) and the round's starting head:
+      # local git only, so it never fails open. It runs for every
+      # conflict-round push, whether or not a script made the merge
+      # (DRE-10608) or the repo declares its generated files. Fix mode writes
+      # today's hook, unchanged. `base_commit` is an output so `Push rescue`
+      # asks the same question before it delivers anything. The guard itself
+      # removes the refusal file when it allows a push that delivers a
+      # commit, so the file only ever holds the round's latest word.
+      #
+      # DRE-10641 — in both modes the hook also runs `conflict_paths.py
+      # guard --base origin/<base_ref>` (DRE-10607), which refuses a merge
+      # commit that kept one whole side of a file the repo declares as a
+      # drawing or as generated (DeltaSolv PR #193 and #194). It reads the
+      # same captured pre-push lines, reads only the local repository, and
+      # passes every push in a repo whose base has no
+      # `.github/bureau/conflict-paths.json`, so there the hook behaves as
+      # before. Stdin is captured once and handed to every guard; the push
+      # fails when any one of them refuses. In conflict mode it runs right
+      # after the merge guard, so a one-sided merge is refused by the cheap
+      # local guard before the declared check below spends a run on it.
+      #
+      # DRE-10810 — DeltaSolv PR #315's round pushed a merged tree that does
+      # not compile. After the merge guard and the declared-file guard, the
+      # conflict-mode hook runs `conflict_round_check.py check`, the repo's declared quick check
+      # (`.github/bureau/conflict-round-check.json`, read from the base
+      # commit's tree; docs/conflict-round-check.md). A failure refuses the
+      # push and writes the refusal record, first failing line included, so
+      # the agent fixes the resolution in the same round. A repo that
+      # declares no check pays one local `git show`. `Push rescue` asks it
+      # too, after its own merge guard and the declared-file guard.
       - name: Refuse a push onto a merged pull request
+        id: pushguard
         if: steps.pr.outputs.go == 'true'
         env:
           # A READ, so the pool-selected reader token (DRE-4282) — the same
@@ -670,19 +705,55 @@ jobs:
           HOOK_REPO: ${{ github.repository }}
           HOOK_PR: ${{ steps.pr.outputs.number }}
           HOOK_ROOT: ${{ github.workspace }}
+          HOOK_MODE: ${{ steps.pr.outputs.mode }}
+          HOOK_BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          HOOK_START: ${{ steps.pr.outputs.head_sha }}
         run: |
           set -euo pipefail
           HOOKS=$(git rev-parse --git-path hooks)
           mkdir -p "$HOOKS"
+          STRANDED="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/stranded_fix.py' guard --repo '$HOOK_REPO' --pr '$HOOK_PR'"
+          DECLARED="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_paths.py' guard --base 'origin/$HOOK_BASE_REF'"
+          MERGE_GUARD=""
+          ROUND_CHECK=""
+          if [ "$HOOK_MODE" = "conflict" ]; then
+            # The base's head as this round starts. A base the checkout does
+            # not hold stops the step here, before any agent can push.
+            git fetch --quiet origin "+refs/heads/$HOOK_BASE_REF:refs/remotes/origin/$HOOK_BASE_REF" || true
+            BASE_COMMIT=$(git rev-parse --verify "refs/remotes/origin/$HOOK_BASE_REF^{commit}")
+            REFUSAL_FILE="${RUNNER_TEMP:-/tmp}/conflict-push-refused.json"
+            echo "base_commit=$BASE_COMMIT" >> "$GITHUB_OUTPUT"
+            MERGE_GUARD="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_push_guard.py' check --start '$HOOK_START' --base-commit '$BASE_COMMIT' --base-ref '$HOOK_BASE_REF' --refusal-file '$REFUSAL_FILE'"
+            # The merge guard runs first, so a push that is not a real merge
+            # is refused without spending a run of the declared check
+            # (DRE-10810), and the check runs before the merged-PR read.
+            ROUND_CHECK="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_round_check.py' check --start '$HOOK_START' --base-commit '$BASE_COMMIT' --base-ref '$HOOK_BASE_REF' --refusal-file '$REFUSAL_FILE'"
+          fi
           # The token is baked into the hook because a hook does not inherit
-          # the step environment of whatever later step invokes git.
+          # the step environment of whatever later step invokes git. stdin is
+          # read once and fed to every guard; any one of them refuses.
           {
             echo '#!/usr/bin/env bash'
             echo "export GH_TOKEN='$HOOK_TOKEN'"
-            echo "exec python3 '$HOOK_ROOT/.bureau-pipeline/scripts/stranded_fix.py' guard --repo '$HOOK_REPO' --pr '$HOOK_PR'"
+            echo 'PUSHED=$(mktemp)'
+            echo 'cat > "$PUSHED"'
+            if [ -n "$MERGE_GUARD" ]; then
+              echo "$MERGE_GUARD < \"\$PUSHED\" || { rm -f \"\$PUSHED\"; exit 1; }"
+            fi
+            # The declared-file guard (DRE-10641) is local and needs no
+            # token, so it refuses a one-sided merge before a run of the
+            # declared check is spent — the order `Push rescue` asks in too.
+            echo "$DECLARED < \"\$PUSHED\" || { rm -f \"\$PUSHED\"; exit 1; }"
+            if [ -n "$ROUND_CHECK" ]; then
+              echo "$ROUND_CHECK < \"\$PUSHED\" || { rm -f \"\$PUSHED\"; exit 1; }"
+            fi
+            echo "$STRANDED < \"\$PUSHED\""
+            echo 'RC=$?'
+            echo 'rm -f "$PUSHED"'
+            echo 'exit $RC'
           } > "$HOOKS/pre-push"
           chmod +x "$HOOKS/pre-push"
-          echo "pre-push guard installed for $HOOK_REPO#$HOOK_PR"
+          echo "pre-push guard installed for $HOOK_REPO#$HOOK_PR ($HOOK_MODE mode)"
 
       # DRE-2694: some required checks cannot be satisfied by ADDING a commit,
       # and this loop can only add commits. bureau-pipeline PR #176 was blocked
@@ -898,6 +969,22 @@ jobs:
           fi
           echo "inherited=true" >> "$GITHUB_OUTPUT"
 
+      # KEEL'S PACKAGE REGISTRY, FOR A REPOSITORY THAT OPTS IN (DRE-11784).
+      # agent-task.yml's step, under the setup step's own condition: a
+      # repository sets `KEEL_AGENT_READ` to `on`, and with it unset this is
+      # skipped. One line, `KEEL_INDEX_URL=<address>`, reaches `$GITHUB_ENV`,
+      # masked first; no AWS session stays in this job, and the `Fix` step's
+      # shell inherits the address only while Claude Code's subprocess scrub
+      # is off (tests/test_keel_agent_read.py). Every path exits 0.
+      - name: Sign in to Keel's package registry (opt-in)
+        if: vars.KEEL_AGENT_READ == 'on' && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        continue-on-error: true
+        env:
+          KEEL_CODEARTIFACT_DOMAIN_OWNER: ${{ vars.KEEL_CODEARTIFACT_DOMAIN_OWNER }}
+          KEEL_AWS_REGION: ${{ vars.KEEL_AWS_REGION }}
+        run: |
+          python3 .bureau-pipeline/scripts/keel_agent_read.py --duration-seconds 10800 || true
+
       # Product-specific environment setup (submodules, toolchains, test DB).
       - name: Product environment setup (optional)
         if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
@@ -910,8 +997,225 @@ jobs:
             echo "no .github/bureau/setup.sh — skipping product setup"
           fi
 
+      # DRE-10608 — a conflict round merges the base by the repo's declaration
+      # before the agent starts. On DeltaSolv PR #193 and PR #194
+      # (2026-12-13) the agent merged and resolved however it judged, and
+      # its whole-side resolutions dropped drawings. `conflict_paths.py
+      # prepare` (DRE-10607) is the deterministic merge; this step runs it
+      # AFTER the product setup, so a rebuild has the product's tools, and
+      # BEFORE anything else in the round. It answers one of `undeclared`,
+      # `current`, `stop`, `committed` or `partial`, published as the output
+      # `answer`:
+      #
+      #   committed, partial — the report is the agent's plan, at
+      #     `.bureau-pipeline/conflict-plan.md` (hidden from product git).
+      #   stop — `prepare` aborted its merge and left the branch at its head;
+      #     the report is kept at `$RUNNER_TEMP/conflict-stop-report.md`,
+      #     named by the output `report`, so whoever posts it never runs
+      #     `prepare` again.
+      #   undeclared, current — nothing changed and no plan is written.
+      #
+      # Later steps read `answer`: on `stop` the round ends at `Report the
+      # conflict stop` (DRE-10639), and every later step carries the
+      # `answer != 'stop'` conjunct. A repo with no declaration on its base
+      # is untouched (`undeclared`), and so is a branch already holding the
+      # base (`current`); the agent merges as before. On the other two
+      # answers the `Fix` prompt's step 2b reads the plan (DRE-10640):
+      #
+      #   partial — the merge is left IN PROGRESS with unmerged paths. Step
+      #     2b tells the agent to follow `.bureau-pipeline/conflict-plan.md`,
+      #     not to run `git merge` again (git refuses it while MERGE_HEAD
+      #     exists) or `git merge --abort`, and to run
+      #     `conflict_paths.py rebuild --base origin/<base>` before
+      #     committing when files remain.
+      #   committed — the merge commit sits beyond `steps.pr.outputs.head_sha`,
+      #     which is `Push rescue`'s base, so that commit is delivered even
+      #     when the agent writes a blocker and pushes nothing. That is the
+      #     part still owed, to DRE-10641.
+      #
+      # THE IDENTITY. Nothing in this job sets a git identity before `Fix`,
+      # where claude-code-action writes `claude[bot]` into the checkout from
+      # its `bot_name`/`bot_id` defaults. So the merge commit's identity is
+      # this step's own `env:` — the same one those defaults give, and the one
+      # proof-task.yml's `Set the git identity every proof run commits as`
+      # writes. Step-scoped on purpose: no `git config` is written, so the
+      # `Fix` step's identity is untouched.
+      #
+      # A crash (`prepare` exits without an answer) fails the step. `prepare`
+      # never adopts a merge it did not start, but one of its own it leaves
+      # in progress on a crash is aborted here, so the branch stays at its
+      # head either way. The rebuild inside it runs under
+      # REBUILD_LIMIT_SECONDS (540); this step pushes nothing.
+      #
+      # The escalation conjunct is every post-gate step's
+      # (tests/test_unfixable_check_escalation.py). The gate runs in fix mode
+      # only, so in a conflict round it always holds.
+      - name: Merge the base by the repo's declaration
+        id: conflict_paths
+        if: steps.pr.outputs.go == 'true' && steps.pr.outputs.mode == 'conflict' && steps.unfixable.outputs.escalate != 'true'
+        env:
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          ROUND: ${{ steps.pr.outputs.attempt }}
+          GIT_AUTHOR_NAME: claude[bot]
+          GIT_AUTHOR_EMAIL: 41898282+claude[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: claude[bot]
+          GIT_COMMITTER_EMAIL: 41898282+claude[bot]@users.noreply.github.com
+        run: |
+          set -euo pipefail
+          TMP="${RUNNER_TEMP:-/tmp}"
+          ENV_OUT="$TMP/conflict-paths.env"
+          REPORT_OUT="$TMP/conflict-paths-report.md"
+          STOP_REPORT="$TMP/conflict-stop-report.md"
+          rm -f "$ENV_OUT" "$REPORT_OUT" "$STOP_REPORT" .bureau-pipeline/conflict-plan.md
+          WAS_MERGING=false
+          git rev-parse -q --verify MERGE_HEAD > /dev/null && WAS_MERGING=true
+          RC=0
+          python3 .bureau-pipeline/scripts/conflict_paths.py prepare \
+            --base "origin/$BASE_REF" --round "$ROUND" \
+            --env-out "$ENV_OUT" --report-out "$REPORT_OUT" || RC=$?
+          ANSWER=""
+          [ -f "$ENV_OUT" ] && ANSWER=$(sed -n 's/^CONFLICT_PATHS=//p' "$ENV_OUT")
+          case "$ANSWER" in
+            undeclared|current)
+              ;;
+            committed|partial)
+              cp "$REPORT_OUT" .bureau-pipeline/conflict-plan.md
+              ;;
+            stop)
+              cp "$REPORT_OUT" "$STOP_REPORT"
+              echo "report=$STOP_REPORT" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              if [ "$WAS_MERGING" = false ] && git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+                git merge --abort || true
+              fi
+              echo "::error::conflict_paths.py prepare gave no answer (exit $RC); the branch is left at its head"
+              exit "$(( RC == 0 ? 1 : RC ))"
+              ;;
+          esac
+          echo "answer=$ANSWER" >> "$GITHUB_OUTPUT"
+          echo "conflict round $ROUND: the declared merge answered $ANSWER"
+
+      # DRE-10639 — the declared merge answered `stop`, so the round ends
+      # here. Every later step that does work carries
+      # `steps.conflict_paths.outputs.answer != 'stop'` in its `if:`: no
+      # agent starts, nothing is pushed, no attempt is announced and no card
+      # leaves Triage on an operator-decision restart. Five steps after this
+      # one stay as they were, because each only keeps this run's own reading
+      # and is already `always()`. tests/test_agent_fix_conflict_stop.py
+      # classifies every step after the merge step, so a step added later is
+      # put in one list or the other rather than left running on a stop.
+      #
+      # THIS STEP reports the stop once. `prepare` wrote the report for its
+      # cause's reader (DRE-10607) and it is posted as it is, never reworded:
+      # its first line, `✋ conflict-stop @<head8> on <base8> — <cause>:`, is
+      # what `conflict_paths.py standing` finds on the next run.
+      #
+      # ONCE. The thread is read fresh on the pool reader token, and
+      # `standing` answers whether a stop already stands for this head and
+      # the base branch's tip — `origin/<base_ref>` as the checkout fetched
+      # it, the sha `prepare` wrote as `<base8>`. Never GitHub's `baseRefOid`:
+      # that is the base as of the pull request's last sync, and a stop
+      # compared to it would be released never or on every sweep. A drawing
+      # stop stands for the head whatever the base; a rebuild or declaration
+      # stop is posted again once the base branch or the branch moves. A read
+      # that fails is read as an empty thread: a repeated comment is noise, a
+      # missing one is a stopped round nobody hears of.
+      #
+      # AS THE WORKER. The comment is posted on the worker App's token, the
+      # login `standing` is given; posted on the reader, the next run would
+      # not find it (DRE-4848: forty identical halts on portico #687).
+      #
+      # THE CARD gets one plain comment naming the pull request and the cause,
+      # with the keys `Announce fix attempt` uses. It is not moved and gets no
+      # label: the comment is the hand-off. A failed card comment is logged
+      # and never fails the step, since the pull request comment is already
+      # posted. A pull request with no card (an onboarding run's
+      # `bot/onboard-*`) gets no Linear call; its comment ends with the
+      # `fix-no-card:` line `resolve_fix_pr.sh` wrote, after a blank line,
+      # like every other comment this loop posts there.
+      #
+      # NOT COUNTED. No `🔀 Conflict resolution` marker and no `pushed no new
+      # commit` comment is written, so neither the conflict budget
+      # (fix_budget.py) nor the convergence halt (fix_convergence.py) moves.
+      - name: Report the conflict stop
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer == 'stop'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          READ_TOKEN: ${{ steps.reader.outputs.token }}
+          WORKER_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.number }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          REPORT: ${{ steps.conflict_paths.outputs.report }}
+          CARD: ${{ steps.pr.outputs.card }}
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+        run: |
+          set -euo pipefail
+          TMP="${RUNNER_TEMP:-/tmp}"
+          if [ -z "$REPORT" ] || [ ! -s "$REPORT" ]; then
+            echo "::error::the declared merge answered stop but left no report at '$REPORT'; nothing was posted"
+            exit 1
+          fi
+          FIRST=$(head -n 1 "$REPORT")
+          case "$FIRST" in
+            "✋ conflict-stop @"*" — drawings:"*)
+              CAUSE=drawings
+              WHY="both sides changed the same drawing, so nothing was merged and the designer merges it by hand"
+              ;;
+            "✋ conflict-stop @"*" — rebuild:"*)
+              CAUSE=rebuild
+              WHY="the repo's rebuild command failed, so nothing was merged"
+              ;;
+            "✋ conflict-stop @"*" — declaration:"*)
+              CAUSE=declaration
+              WHY="the repo's declaration file is broken, so nothing was merged"
+              ;;
+            *)
+              echo "::error::the stop report's first line names no cause: $FIRST"
+              exit 1
+              ;;
+          esac
+
+          LINE="NO WORK DONE: PR #$PR's conflict round stopped on the repo's declaration and started no agent — $WHY. Nothing was pushed and no round was spent (DRE-10639)."
+          echo "::notice::$LINE"
+          {
+            echo "### No work done"
+            echo
+            echo "$LINE"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          THREAD="$TMP/conflict-stop-thread.json"
+          GH_TOKEN="$READ_TOKEN" python3 .bureau-pipeline/scripts/gh_read_retry.py --out "$THREAD" \
+            gh api --paginate --slurp \
+            "repos/$REPO/issues/$PR/comments?per_page=100" \
+            || echo '[]' > "$THREAD"
+          STANDING=$(python3 .bureau-pipeline/scripts/conflict_paths.py standing \
+            --comments-file "$THREAD" --worker-login "$WORKER_LOGIN" \
+            --head "$(git rev-parse HEAD)" \
+            --base-sha "$(git rev-parse origin/"$BASE_REF")") || STANDING=no
+          if [ "$STANDING" != "no" ]; then
+            echo "the $CAUSE stop already stands on PR #$PR for this head ($STANDING) — not repeating it"
+            exit 0
+          fi
+
+          BODY="$TMP/conflict-stop-comment.md"
+          cp "$REPORT" "$BODY"
+          NO_CARD="$TMP/fix-no-card.txt"
+          if [ -z "$CARD" ] && [ -s "$NO_CARD" ]; then
+            printf '\n%s\n' "$(head -n 1 "$NO_CARD")" >> "$BODY"
+          fi
+          gh pr comment "$PR" --repo "$REPO" --body-file "$BODY"
+
+          if [ -n "$CARD" ]; then
+            MSG="✋ The conflict round on PR #$PR (https://github.com/$REPO/pull/$PR) stopped before any agent started: $WHY. Nothing was pushed. The pull request comment says what to do."
+            python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" "$MSG" \
+              || echo "::warning::the card comment on $CARD failed; the pull request comment is posted"
+          fi
+
       - name: Announce fix attempt
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -1011,7 +1315,8 @@ jobs:
         if: >-
           steps.decision.outputs.start == 'decision' &&
           steps.pr.outputs.go == 'true' &&
-          steps.unfixable.outputs.escalate != 'true'
+          steps.unfixable.outputs.escalate != 'true' &&
+          steps.conflict_paths.outputs.answer != 'stop'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
@@ -1035,7 +1340,8 @@ jobs:
           steps.decision.outputs.start == 'decision' &&
           steps.pr.outputs.go == 'true' &&
           steps.unfixable.outputs.escalate != 'true' &&
-          steps.pr.outputs.card != ''
+          steps.pr.outputs.card != '' &&
+          steps.conflict_paths.outputs.answer != 'stop'
         env:
           LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
@@ -1062,7 +1368,7 @@ jobs:
       # refuses anything it cannot attribute back to this stamp.
       - name: Open this run's fix handoff
         id: handoff
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           REPO: ${{ github.repository }}
           PR: ${{ steps.pr.outputs.number }}
@@ -1080,7 +1386,7 @@ jobs:
       # `@main` standards edit reaches the fixer on its next run, no workflow change.
       - name: Assemble fix context
         id: ctx
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         run: |
           python3 .bureau-pipeline/scripts/assemble_context.py assemble fix \
             > .bureau-pipeline/agent-context.md
@@ -1112,7 +1418,7 @@ jobs:
       # failed job.
       - name: Mint the model-home read token
         id: model_home
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -1154,7 +1460,7 @@ jobs:
       # rung, without sending an empty identifier to Linear.
       - name: Select model
         id: model
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           BUREAU_MODEL_HOME_TOKEN: ${{ steps.model_home.outputs.token }}
           # The probe authenticates with the same CLAUDE token the fixer uses.
@@ -1225,7 +1531,7 @@ jobs:
       # tests/test_untrusted_content_wiring.py pins this.
       - name: Sanitize agent-influenced prompt fields
         id: safe
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           RAW_BRANCH: ${{ steps.pr.outputs.branch }}
           RAW_ESCALATION: ${{ steps.pr.outputs.escalation }}
@@ -1252,7 +1558,7 @@ jobs:
       # hardcoded site of the login): line 1 is the critic body, line 2 the
       # Verifier body, each base64 so a multiline body stays one line.
       - name: Fetch critic verdict (qa-bot authored only)
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           # A read — the pool-selected token (DRE-4282). The verdict is still
           # filtered to the qa-bot's login; who FETCHES it is nobody's concern.
@@ -1327,12 +1633,16 @@ jobs:
       # malformed payload fails LOUD — a silently missing thread file is
       # exactly the deadlock this step exists to prevent.
       - name: Fetch fix-loop thread (blockers + operator decisions)
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           # The paginated thread read — the pool-selected token (DRE-4282);
           # the login it filters by is still the writer's.
           GH_TOKEN: ${{ steps.reader.outputs.token }}
           WORKER_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+          # The head and merge state the Resolve step read (DRE-10840): a
+          # conflict hold a push answered is read as answered only off these.
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          MERGE_STATE: ${{ steps.pr.outputs.merge_state }}
         run: |
           # The verdict step's read of this thread, a moment ago (fix #21).
           python3 .bureau-pipeline/scripts/read_once.py once "fix-thread-${{ steps.pr.outputs.number }}" -- gh api --paginate --slurp \
@@ -1342,6 +1652,8 @@ jobs:
           python3 .bureau-pipeline/scripts/fix_context.py \
             --comments-file /tmp/fix-thread-comments.json \
             --worker-login "$WORKER_LOGIN" \
+            --head-sha "$HEAD_SHA" \
+            --merge-state "$MERGE_STATE" \
             --out .bureau-pipeline/fix-thread.md
 
       # Claude Code, installed ONCE and proved, before the model step below
@@ -1362,7 +1674,7 @@ jobs:
         # Gated exactly like the model step below: a run that never reaches a
         # model must neither spend an install nor go red for one it did not
         # need.
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         uses: ./.bureau-pipeline/.github/actions/install-claude-code
 
       # The read token broker, started ONCE for the agent session in this job
@@ -1405,7 +1717,7 @@ jobs:
       #      under `always()`.
       - name: Read token broker — start it for the agent session
         id: read_broker
-        if: steps.install_claude.outcome == 'success' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.install_claude.outcome == 'success' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         run: |
           python3 .bureau-pipeline/scripts/read_token_broker.py start --state-file "$RUNNER_TEMP/read-token-broker.json"
@@ -1420,7 +1732,7 @@ jobs:
 
       - name: Fix
         id: claude
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         env:
           # DRE-2696. The fixing agent must be able to READ THE CARD it is
@@ -1599,6 +1911,10 @@ jobs:
                (STATUS: ... UNANSWERED), do NOT re-derive or repeat that
                blocker: write one line to ${{ steps.handoff.outputs.blocker }} saying the
                prior blocker still awaits the operator's answer, and stop.
+               If instead it shows the conflict-budget hold was answered by a
+               push (STATUS: ... was answered by a push), the hold is
+               released: write no blocker file for it, and go on to step 2
+               and the findings.
                If the file carries a "Near-miss operator decisions" section, a
                human DID try to answer and the pipeline did not recognise it:
                that is still not a decision (never act on it), but say so
@@ -1634,6 +1950,30 @@ jobs:
             2b. Check for a merge conflict with the pull request's own base
                branch, ${{ steps.pr.outputs.base_ref }}
                (gh pr view ${{ steps.pr.outputs.number }} --json mergeStateStatus).
+               If .bureau-pipeline/conflict-plan.md exists, the merge is
+               already in progress, started for you by the repo's
+               declaration, and the merge below is not yours to run: do NOT
+               run git merge again, and do NOT run git merge --abort, which
+               throws away the merge it built; follow that file, and never
+               resolve a file it names by taking one whole side (git checkout
+               --ours or --theirs, or checking out the base's copy, except a
+               generated lockfile, which is resolved as below). When it
+               says files remain, resolve them, then run
+               python3 .bureau-pipeline/scripts/conflict_paths.py rebuild --base origin/${{ steps.pr.outputs.base_ref }}
+               before committing, with the Bash tool's timeout set to 600000:
+               the default of 120 seconds is shorter than a rebuild may take,
+               and rebuild stops the command itself at its 540-second limit
+               and reports why.
+               If the pull request is DIRTY, there is no
+               .bureau-pipeline/conflict-plan.md, and, after git fetch origin,
+               git cat-file -e origin/${{ steps.pr.outputs.base_ref }}:.github/bureau/conflict-paths.json
+               succeeds (the base declares its drawings), do NOT merge the
+               base in this round: the merge below is not yours to run. Fix
+               the critic's findings and push them alone. The pull request
+               stays conflicted, and with that push newer than the verdict
+               the next dispatch — the sweep's, within 15 minutes — picks
+               conflict mode, which merges by the declaration. With no
+               declaration on the base, merge it by hand as below.
                If DIRTY: git fetch origin && git merge origin/${{ steps.pr.outputs.base_ref }},
                never the default branch unless it IS the base: a stacked pull
                request's base is another agent branch, and merging the default
@@ -1834,7 +2174,11 @@ jobs:
       # artifact is readable by anyone for 90 days, and utilization / resets /
       # status / overage flags are the same class of fact execution_result.py
       # already prints to these logs. The event's UNKNOWN fields are not —
-      # usage_reading.py's `raw` block is an allowlist.
+      # usage_reading.py's `raw` block is an allowlist. It also identifies the
+      # credential (DRE-12117): `account.credential_fp`, a short fingerprint
+      # of the subscription token, cannot be turned back into the token but
+      # shows when two runs used the same sign-in. The token itself is never
+      # written or printed.
       #
       # Gated like the Report, so a dispatch that could not act uploads
       # nothing. `always()` + `continue-on-error`: a reading not taken is a
@@ -1842,12 +2186,15 @@ jobs:
       # script (tests/test_workflow_expression_budget.py).
       - name: Keep the fix run's Claude usage reading
         id: usage
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         env:
           CLAUDE_EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           CARD: ${{ steps.pr.outputs.card }}
           CLAUDE_AUTH_MODE: ${{ vars.CLAUDE_AUTH_MODE }}
+          # The token the Claude step signed in with, by the same expression,
+          # read only to fingerprint it.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
           python3 .bureau-pipeline/scripts/usage_reading.py emit \
@@ -1858,7 +2205,7 @@ jobs:
             --step-summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the usage reading
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.usage.outputs.path != ''
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.usage.outputs.path != '' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1935,7 +2282,7 @@ jobs:
       # token behind a `||` and reads an expired one as unread, never as 0.
       - name: Mint fresh GitHub calls token (bot)
         id: callsbot
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -1944,7 +2291,7 @@ jobs:
 
       - name: Mint fresh GitHub calls token (selected pool app)
         id: callsworker
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -2040,6 +2387,20 @@ jobs:
           SCRUB_LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           SCRUB_LINEAR_PLANNER_KEY: ${{ secrets.LINEAR_PLANNER_KEY }}
         run: |
+          # DRE-11784: Keel's registry address, when the sign-in wrote one, and
+          # the bare token cut out of it — the text between `https://aws:`
+          # and the first `@` — because a product's install uses the token
+          # alone. Neither is a `secrets.` value, so neither has an `env:`
+          # line above; a run that did not sign in passes neither.
+          if [ -n "${KEEL_INDEX_URL:-}" ]; then
+            export SCRUB_KEEL_INDEX_URL="$KEEL_INDEX_URL"
+            case "$KEEL_INDEX_URL" in
+              https://aws:*@*)
+                KEEL_AFTER_USER="${KEEL_INDEX_URL#https://aws:}"
+                export SCRUB_KEEL_TOKEN="${KEEL_AFTER_USER%%@*}"
+                ;;
+            esac
+          fi
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
           python3 .bureau-pipeline/scripts/upload_agent_log.py \
               --secrets-env-prefix SCRUB_ \
@@ -2070,7 +2431,7 @@ jobs:
       # work out instead.
       - name: Mint fresh push token
         id: pushtoken
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -2079,7 +2440,7 @@ jobs:
 
       - name: Mint rescue retry token
         id: pushtoken2
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -2095,7 +2456,11 @@ jobs:
       # the job-start reader token, `stranded_fix.py guard` fails open on an
       # unreadable read, and on the run this step exists for that token is
       # dead, so the hook allows everything. push_rescue.py's own check is
-      # the one this push relies on.
+      # the one this push relies on. The declared-file guard (DRE-10641) is
+      # the exception: it reads only the local repository and needs no
+      # token, so this step runs it itself on the one push it would make,
+      # and a merge that kept one whole side of a declared file is neither
+      # pushed again nor saved as a patch for `deliver_rescue.py`.
       #
       # A COMMITTED FIX IS DELIVERED WHATEVER THE AGENT WROTE BESIDE IT. No
       # stop note is passed and no handoff file is read: the DRE-4883 run
@@ -2110,7 +2475,7 @@ jobs:
       # the job (push_rescue.py exits 0 on every path).
       - name: Push rescue
         id: rescue
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         env:
           # Through the environment, never argv. BOTH are the rescue's own
           # mints and there is no fallback to `steps.app` or `steps.worker`
@@ -2125,7 +2490,78 @@ jobs:
           PRE_SHA: ${{ steps.pr.outputs.head_sha }}
           BRANCH: ${{ steps.pr.outputs.branch }}
           PR: ${{ steps.pr.outputs.number }}
+          # DRE-10750: a conflict round delivers only a real merge with its
+          # base. The pre-push hook's own question, asked before this step
+          # delivers anything — a refused commit is never pushed from here,
+          # and no patch of it goes on to `deliver_rescue.py`. DRE-10810: nor
+          # is a merged result that fails the repo's declared check.
+          MODE: ${{ steps.pr.outputs.mode }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          BASE_COMMIT: ${{ steps.pushguard.outputs.base_commit }}
         run: |
+          if [ "$MODE" = "conflict" ] && git rev-parse --verify --quiet "refs/heads/$BRANCH" > /dev/null \
+             && ! python3 .bureau-pipeline/scripts/conflict_push_guard.py check \
+               --start "$PRE_SHA" --base-commit "$BASE_COMMIT" --base-ref "$BASE_REF" \
+               --refusal-file "$RUNNER_TEMP/conflict-push-refused.json" \
+               --commit "refs/heads/$BRANCH"; then
+            echo "push rescue: the conflict round's commit is not a merge with $BASE_REF — pushing nothing and writing no patch (DRE-10750)"
+            echo "refused=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # DRE-10641: the declared-file guard on the one pre-push line this
+          # step would push, from the head the run started from, so every
+          # merge commit this run made is read. It reads `refs/heads/$BRANCH`,
+          # the revision the rescue below delivers, never `HEAD`, as the two
+          # guards beside it do: the agent often stops with `HEAD` detached
+          # at the round's start, and a range read off it holds no merge. A
+          # refusal pushes nothing, writes no patch, and hands the guard's
+          # first `guard refused` line to the Report. A guard that exits
+          # non-zero with no such line died before judging the merge: it
+          # still pushes nothing, as the hook would refuse the push, but
+          # writes `guard_failed=` with the error's last line, so the Report
+          # never calls an unjudged merge one-sided. Unjudged work is not the
+          # one-sided copy a refusal withholds, so it is KEPT (DRE-3098):
+          # `push_rescue.py` runs with no credential at all, which cannot
+          # push and always writes the patch and its sidecar, and `Upload
+          # rescued work` takes them.
+          RESCUE_HEAD=$(git rev-parse --verify --quiet "refs/heads/$BRANCH" || true)
+          if [ -n "$RESCUE_HEAD" ]; then
+            GUARD_ERR="$RUNNER_TEMP/conflict-paths-guard.err"
+            if ! printf 'refs/heads/%s %s refs/heads/%s %s\n' "$BRANCH" "$RESCUE_HEAD" "$BRANCH" "$PRE_SHA" \
+                 | python3 .bureau-pipeline/scripts/conflict_paths.py guard --base "origin/$BASE_REF" 2> "$GUARD_ERR"; then
+              cat "$GUARD_ERR" >&2
+              REFUSED=$(grep -m1 '^conflict-paths: guard refused ' "$GUARD_ERR" || true)
+              if [ -n "$REFUSED" ]; then
+                echo "push rescue: the declared-file guard refused this run's merge — pushing nothing and writing no patch (DRE-10641)"
+                echo "conflict_refused=$REFUSED" >> "$GITHUB_OUTPUT"
+              else
+                FAILED=$(sed '/^[[:space:]]*$/d' "$GUARD_ERR" | tail -n1)
+                echo "push rescue: the declared-file guard failed without judging this run's merge — pushing nothing, keeping the work as a patch (DRE-10641)"
+                echo "guard_failed=${FAILED:-conflict_paths.py guard exited non-zero and wrote nothing}" >> "$GITHUB_OUTPUT"
+                PUSH_TOKEN= PUSH_TOKEN_RETRY= python3 .bureau-pipeline/scripts/push_rescue.py rescue \
+                  --card "$CARD" --repo "$REPO" --base "$PRE_SHA" \
+                  --branch "$BRANCH" --existing-pr "$PR" \
+                  --patch "$RUNNER_TEMP/rescue-$CARD.patch" \
+                  >> "$GITHUB_OUTPUT"
+              fi
+              exit 0
+            fi
+            cat "$GUARD_ERR" >&2
+          fi
+          # DRE-10810: the merge guard just allowed a real merge and deleted
+          # the refusal file. The declared check re-reads the hook's verdict
+          # for that tree, writing the full refusal record again from a
+          # remembered `fail` without running the command a second time, and
+          # checks the commit out itself when no verdict is remembered.
+          if [ "$MODE" = "conflict" ] && git rev-parse --verify --quiet "refs/heads/$BRANCH" > /dev/null \
+             && ! python3 .bureau-pipeline/scripts/conflict_round_check.py check \
+               --start "$PRE_SHA" --base-commit "$BASE_COMMIT" --base-ref "$BASE_REF" \
+               --refusal-file "$RUNNER_TEMP/conflict-push-refused.json" \
+               --commit "refs/heads/$BRANCH"; then
+            echo "push rescue: the conflict round's merged result fails this repo's declared check — pushing nothing and writing no patch (DRE-10810)"
+            echo "refused=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # --patch: where the branch's commits (and, beside them, the
           # rescue-<card>.target.json naming the branch they belong on) go
           # when GitHub refuses both credentials. The next step uploads both.
@@ -2142,7 +2578,7 @@ jobs:
       # (tests/test_unfixable_check_escalation.py); an escalated run never
       # reaches the rescue, so it never has a patch to upload either.
       - name: Upload rescued work
-        if: always() && steps.rescue.outputs.patch != '' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.rescue.outputs.patch != '' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -2184,7 +2620,7 @@ jobs:
       # so.
       - name: Mint fresh report token
         id: reporttoken
-        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'
+        if: always() && steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -2192,7 +2628,7 @@ jobs:
           private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
 
       - name: Report
-        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && always()
+        if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && always() && steps.conflict_paths.outputs.answer != 'stop'
         env:
           # The fresh mint above, falling through to the job-start token when
           # that mint produced none (a skipped or failed step's output is '',
@@ -2253,5 +2689,12 @@ jobs:
           RESCUE_PUSH_STATUS: ${{ steps.rescue.outputs.push_status }}
           RESCUE_ERROR: ${{ steps.rescue.outputs.error }}
           RESCUE_TARGET_BRANCH: ${{ steps.rescue.outputs.target_branch }}
+          # DRE-10641: the declared-file guard's first refusal line when it
+          # refused the rescue's push; unset otherwise.
+          RESCUE_CONFLICT_REFUSED: ${{ steps.rescue.outputs.conflict_refused }}
+          # DRE-10641: the last line a declared-file guard that died wrote,
+          # when it exited non-zero with no `guard refused` line; unset
+          # otherwise.
+          RESCUE_GUARD_FAILED: ${{ steps.rescue.outputs.guard_failed }}
           RUN_ID: ${{ github.run_id }}
         run: bash .bureau-pipeline/scripts/report_fix_result.sh

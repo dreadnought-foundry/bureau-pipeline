@@ -678,23 +678,35 @@ that is a different input); the receipts
 reconcile posts and counts by the worker's login; the verdict comment
 merge-gate attributes to the qa-bot; **qa-review's review check run**, which
 stays on the dispatch App for the reason in Q3 below; the harness's acting
-identities (the worker authors, the qa-bot merges). `medic.yml` is deliberately not a
-consumer: its reads ride `github.token` because the App lacks `actions:read`
-(DRE-1346), a bucket the pool cannot improve on. All pinned by
-`tests/test_readers_on_the_pool.py`.
+identities (the worker authors, the qa-bot merges). Since DRE-11450, `medic.yml`'s
+`diagnose` job reads on the pool too — its three DRE-8004 pull-request readers
+(the diagnosis verdict, the hold on an inherited red main and the receipt),
+whose writes go to Linear — and so does `linear-sync.yml`'s `conflict-sweep`
+(`GH_READ_TOKEN` for `reconcile.py --conflicts-only`; its comments stay on the
+worker, its dispatches on `github.token`). What did NOT move in medic: the
+diagnosis agent's `github_token` stays `github.token`, because the App lacks
+`actions:read` (DRE-1346), a bucket the pool cannot improve on — which is why
+medic's probe gate is a step-scoped `pool_slots` step, so the agent never sees
+a pool id or a pick output. All pinned by `tests/test_readers_on_the_pool.py`.
 
 **The main App left the read pool (DRE-4576).** Slot 1 is the identity every
 write has to come from — merges, verdicts, receipts, the agents' own `gh`
 calls — so `BUREAU_POOL_READ_ONLY: "1"` on the `Select dispatch-pool app` step
 holds it back: the ranking runs over the spares whenever one is readable, and
 slot 1 is taken only when none is. It is a last resort, never an exclusion — a
-run whose spares have all refused still gets a token. The flag is set on the
-three sites whose pick is used for reads alone (`harness.yml`, `qa-review.yml`,
-`reconcile.yml`) and on no other: `verify.yml` and `red-main-repair.yml` have
-no separate reading step, and `agent-fix.yml` and `plan.yml` re-use the reading
-pick for a write. `tests/test_dispatch_pool_read_pool.py` discovers which is
-which off the workflows and fails if a site whose pick also mints a
-write-capable identity carries the flag.
+run whose spares have all refused still gets a token. The flag is set only on
+the picks whose token is used for reads alone: the `Select dispatch-pool app`
+steps of `harness.yml`, `qa-review.yml`, `reconcile.yml`, `medic.yml` and
+`linear-sync.yml` (the last two since DRE-11450), `verify.yml`'s `Select
+read-pool app (changed-files read)` (DRE-9545) and `proof-task.yml`'s `Select
+the read-only proof identity's pool app`. It is on no other pick:
+`verify.yml`'s worker pick IS the verifier's worker token,
+`red-main-repair.yml` has no separate reading step, and `agent-fix.yml` and
+`plan.yml` re-use the reading pick for a write.
+`tests/test_dispatch_pool_read_pool.py` discovers which is which off the
+workflows, fails if a site whose pick also mints a write-capable identity
+carries the flag, and fails if a flagged workflow is missing from this
+paragraph.
 
 **Which identity a fix commit is PUSHED under is not one of those, and is not
 pinned anywhere (DRE-4412).** Whether the push authenticates with the
@@ -723,7 +735,7 @@ across the pool without touching any allowlist.
 never private keys (those stay in the workflow's per-slot mint clauses).
 Missing slots shrink the pool gracefully.
 
-**Q3 — vendor behavior.** Quota-aware: probes every slot with `PROBE_SAMPLES`
+**Q3 — vendor behavior.** Quota-aware: probes each candidate slot with `PROBE_SAMPLES`
 real calls and ranks on the `x-ratelimit-remaining` response header — the meter
 the runner is charged against (DRE-4290; the free endpoint's body is a
 different counter, and ranking on it sent every run to slot 1). Two samples,
@@ -731,7 +743,13 @@ because one token is answered from two counters and one call reads only one of
 them (DRE-4576): any refused sample puts the slot out for the run, otherwise
 the smallest reading is the one that counts. Healthy slots share the load by
 hash; a drained one is steered away from. On a read-only site the main App is
-held back from the ranking and taken only as a last resort. The 2026-06-28
+held back from the ranking and taken only as a last resort — and, since
+DRE-11450, from the probing too: the spares are probed first and slot 1 only
+when none of them is readable, so a flagged pick spends none of the worker's
+REST `core` hour on measuring (the log line reads `slot1=not-probed`). The
+choice is the one a full probe would have made in every case.
+`--with-headroom` (harness.yml) still probes every slot, because it reports
+slot 1's reading as an output. The 2026-06-28
 shared-bucket exhaustion is the incident this design answers.
 
 On RETRY and RE-RUN the slot is re-selected from live headroom, so two runs

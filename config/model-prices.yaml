@@ -73,6 +73,18 @@ prices:
     output: 20.00
     source: "https://www.anthropic.com/pricing"
     declared: 2026-09-25
+  # Added under DRE-11848 (epic DRE-11829), read on 2026-12-22 at 07:08 UTC
+  # from the "Model pricing" table of the page below, row "Claude Opus 5.6":
+  # "$4 / MTok" base input and "$20 / MTok" output — the same figures as that
+  # table's Claude Opus 5.5 row, so the adoption rule answers `adopt`. Cache
+  # hits are $0.20/MTok (0.05x). No ladder of the defaults in the code names
+  # the model: the daily adoption trials it and writes it into the home, with
+  # Opus 5.5 kept directly below (docs/opus-5-6-model-record.md).
+  claude-opus-5-6:
+    input: 4.00
+    output: 20.00
+    source: "https://platform.claude.com/docs/en/about-claude/pricing"
+    declared: 2026-12-22
   claude-opus-5:
     input: 5.00
     output: 25.00

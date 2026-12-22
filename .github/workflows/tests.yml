@@ -70,7 +70,7 @@ jobs:
   # in two. Ten parts put the heaviest predicted share at about 13 minutes.
   unit:
     name: scripts unit tests (part ${{ matrix.part }})
-    runs-on: ${{ fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
     strategy:
       # One red part must not cancel the others: a canceled part hides its
       # own failures behind somebody else's.
@@ -159,6 +159,15 @@ jobs:
           python-version: "3.12"
           requirements: |
             requirements-dev.txt
+      # pytest's temp folder in memory where the runner has one (DRE-10850),
+      # through the shared action (DRE-10849) by its local path: this repo is
+      # its own canary. It exports PYTEST_DEBUG_TEMPROOT for the later steps
+      # and adds no pytest argument; on a runner with no usable /dev/shm it
+      # changes nothing, and it never fails the job. Its one log line,
+      # `pytest-temp: …`, is what the card's measurement quotes.
+      # `tests/test_tests_workflow_pytest_temp.py` holds it before pytest.
+      - name: Keep pytest's temp folder in memory
+        uses: ./.github/actions/pytest-temp-in-memory
       # The files this part runs, and the record `unit-result` checks. Its
       # own step, so a part that cannot be chosen fails here, by name, rather
       # than handing pytest an empty list — which would run everything.
@@ -262,7 +271,7 @@ jobs:
     if: >-
       always() && github.event_name == 'schedule' &&
       (needs.unit.result == 'success' || needs.unit.result == 'failure')
-    runs-on: ${{ fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -429,7 +438,7 @@ jobs:
     name: scripts unit tests
     needs: [unit]
     if: always()
-    runs-on: ${{ fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -590,7 +599,7 @@ jobs:
     # executes and the run concludes `skipped`, which the merge gate's
     # GREEN_CONCLUSIONS admits (the harness.yml pattern).
     if: github.event_name != 'pull_request' || github.actor != 'dependabot[bot]'
-    runs-on: ${{ fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -638,6 +647,10 @@ jobs:
           python-version: "3.12"
           requirements: |
             requirements-dev.txt
+      # As in `unit` (DRE-10850): only on a run whose pytest step runs.
+      - name: Keep pytest's temp folder in memory
+        if: steps.actsreg.outputs.touched == 'true'
+        uses: ./.github/actions/pytest-temp-in-memory
       # Scoped to the console's repository and nothing else. NOT the job's own
       # GITHUB_TOKEN: that one is scoped to this repository, 404s on
       # agent-bureau, and would report "unread" for a reason nobody could act
@@ -696,7 +709,7 @@ jobs:
   # must be readable.
   linear-reads-check:
     name: linear reads check
-    runs-on: ${{ fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -729,7 +742,7 @@ jobs:
     name: TDD commit discipline
     # push runs (main) have no PR commit list to judge — PR events only.
     if: github.event_name == 'pull_request'
-    runs-on: ${{ fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

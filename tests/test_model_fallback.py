@@ -944,5 +944,48 @@ class CodeDefaultsTest(unittest.TestCase):
         self.assertEqual(doc["agents"], defaults["agents"])
 
 
+class Opus56IsLeftToTheAdoptionTest(unittest.TestCase):
+    """Claude Opus 5.6 is priced and given a level, and no ladder of the
+    defaults in the code names it (DRE-11848). The daily adoption offers only
+    a model the pipeline has never been configured with: a ladder naming it
+    here would read it as adopted already, and the adoption would never trial
+    it nor write it into the home. DRE-11856 moves the defaults afterwards."""
+
+    OPUS56 = "claude-opus-5-6"
+
+    def test_no_ladder_of_the_defaults_names_it_and_it_is_not_a_known_model(self):
+        why = ("the daily adoption switches to claude-opus-5-6 and writes it into "
+               "the home; a ladder of the defaults in the code naming it first "
+               "makes model_adoption._known_ids read it as adopted already, so "
+               "the adoption never trials it (DRE-11848; DRE-11856 moves the "
+               "defaults after the proof)")
+        for name, rungs in mf.code_defaults()["ladders"].items():
+            with self.subTest(ladder=name):
+                self.assertNotIn(self.OPUS56, rung_ids(rungs), why)
+        self.assertNotIn(self.OPUS56, mf.KNOWN_MODELS, why)
+
+    def test_the_adoption_reads_it_as_a_candidate_on_the_committed_files(self):
+        import model_adoption as ma
+
+        # The committed catalog snapshot, config and prices — no fixture.
+        catalog = ma.load_catalog_file(ROOT / "models.json")
+        config = mf._normalize_config(
+            yaml.safe_load((ROOT / "config" / "models.yaml").read_text()))
+        prices = ma.load_prices(ROOT / "config" / "model-prices.yaml")
+        decisions = {d["candidate"]: d for d in ma.classify_catalog(catalog, config, prices)}
+        self.assertIn(self.OPUS56, decisions,
+                      "the adoption must read claude-opus-5-6 as a candidate, "
+                      "not as a model already adopted")
+        decision = decisions[self.OPUS56]
+        # Its declared price is Opus 5.5's on both sides, so the rule adopts it
+        # (it would be `ask`, `priced above`, on a dearer read).
+        self.assertEqual(decision["rule"], ma.RULE_ADOPT, decision["reason"])
+        self.assertTrue(decision["replaces"])
+        for rung in decision["replaces"]:
+            with self.subTest(ladder=rung["ladder"]):
+                self.assertEqual(ma.family(rung["model"]), ma.family(self.OPUS56))
+                self.assertNotEqual(rung["model"], self.OPUS56)
+
+
 if __name__ == "__main__":
     unittest.main()

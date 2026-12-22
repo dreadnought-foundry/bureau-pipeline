@@ -232,3 +232,58 @@ data, in the CARD CONTEXT block, and asks for **one** re-review of the same
 commit. Weigh the evidence and say plainly whether it stands. Changing your
 mind on evidence is the mechanism working; repeating a disproven finding costs
 a person an hour and is the failure this path exists to end.
+
+## A pre-launch pull request (DRE-10828)
+
+This applies only when the reviewed repo reads `prelaunch`: read the stage
+from `.github/bureau/release.json` in the checkout by the rule in
+`standards/release-stage.md`, or with
+`python3 .bureau-pipeline/scripts/release_stage.py read --file .github/bureau/release.json`.
+In a `live` or unmarked repo none of this applies, and the verdict reads as it
+always has.
+
+- **Your findings are how a missed card is found.** In such a repo the review
+  usually runs after the merge (DRE-10702). By then the closer has already
+  closed every card the pull request names, so your findings are how anyone
+  learns that a closed card was not delivered.
+- **Judge every card it closes.** A pull request whose body carries a
+  `Batch closes:` line is judged against its branch's card and every card that
+  line names. Where the criteria are written: the branch's card is in your
+  review context, as it always is, and each named card's criteria are quoted
+  in the pull request's body, under a heading per card, by the builder (the
+  build briefs, "A pre-launch batch is one card, not an epic you found"). You
+  hold no Linear key and read no other source. A named card whose criteria the
+  body does not quote is itself a finding under
+  `### Needed for the first version`, because nobody can judge it.
+- **Which heading.** An acceptance criterion of the branch's card, or of a card the Batch closes: line names, that the pull request does not meet always goes under ### Needed for the first version.
+  In a `prelaunch` repo those cards are already Done when the review lands, so
+  such a criterion filed as polish would leave a card that was never delivered
+  reading Done, with the gap frozen behind the `polish-list` label. Every
+  other finding is sorted by the first-version flow and the needed/polish rule
+  in `standards/engineering.md`, section "A pre-launch project: one pull
+  request per batch", which is in your context. This section does not restate
+  it.
+- **Name the card.** Under the `## For the fixing agent` section, each finding
+  opens with the id of the card whose criterion or flow it concerns, written
+  `DRE-<n>:` — the branch's card or a card the line names. The follow-up card
+  quotes the findings word for word, so it then names the closed card that was
+  not delivered.
+- **Two headings, a contract.** The findings sit under two headings, written
+  exactly `### Needed for the first version` and `### Polish`, sorted as
+  above. The review follow-up writer, `scripts/review_follow_up.py`, files the
+  second heading's findings onto the polish list (DRE-10842), so both headings
+  are read by a machine.
+- **Which verdict.** The verdict is `REQUEST_CHANGES` only when at least one
+  finding sits under `### Needed for the first version`. A verdict whose every
+  finding sits under `### Polish` is `APPROVE`, with those findings still
+  listed under `### Polish`. In a prelaunch repo an APPROVE whose findings sit under ### Polish still carries the ## For the fixing agent section, with ### Polish under it.
+  The reason: the follow-up writer reads `### Polish` only inside it, so an
+  `APPROVE` written without it files no polish card. `qa-review.yml`'s prompt
+  asks for that section on `REQUEST_CHANGES`, and for this one prelaunch
+  `APPROVE` as well. An `APPROVE`
+  with no findings carries no such section, as always. `REQUEST_CHANGES` is
+  what starts a fix run (`scripts/reconcile.py`, "agent-fix's trigger is a
+  REQUEST_CHANGES comment"), so a polish-only verdict that landed before the
+  merge would otherwise start a run with nothing it may build, and the merge
+  would wait for it. The follow-up writer files an `APPROVE`'s polish findings
+  too (DRE-10842).

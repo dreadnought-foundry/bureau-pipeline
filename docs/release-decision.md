@@ -99,14 +99,20 @@ A hold and a no-op are the train working, so both are `inactive` — reported, n
 | `ci-red` | — nobody's hand clears it |
 | `ci-absent` | — nobody's hand clears it |
 | `walk-bound` | `gh workflow run release-train.yml --repo <owner>/<name> -f surface=<surface>` |
+| `repeat-failure` | `gh workflow run release-train.yml --repo <owner>/<name> -f surface=<surface>` |
 | `deferred` | `deferred: the line <surface>'s own script printed — this record's reason carries it verbatim, and it names the person the deployment is owed to` |
 | `release` | — nobody's hand clears it |
 | `released` | — nobody's hand clears it |
-| `script-failed` | `<the surface's declared rollback>` |
+| `script-failed` | `if the release left <surface> changed: <the surface's declared rollback> — the surface script's last lines in this run's log say what state it left` |
 | `no-tag` | `<the surface's declared rollback>` |
 | `tag-not-annotated` | `<the surface's declared rollback>` |
 | `tag-elsewhere` | `<the surface's declared rollback>` |
 | `unreadable` | — nobody's hand clears it |
+| `rollback` | — nobody's hand clears it |
+| `rolled-back` | — nobody's hand clears it |
+| `rollback-failed` | `the rollback script refused, and this record's reason quotes its STOP: line — settle what that line names first (an override it names is a person's decision, which the train never makes), then run <the surface's declared rollback> from a terminal with it` |
+| `rollback-target` | — nobody's hand clears it |
+| `no-rollback-script` | — nobody's hand clears it |
 
 The brake is the repository variable `RELEASE_HOLD`, which resolves against the caller repo AND the organization — which of the two is set is invisible from the decision, so the one string names both routes (`standards/release-train.md`).
 

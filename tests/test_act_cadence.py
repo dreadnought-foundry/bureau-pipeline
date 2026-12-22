@@ -82,7 +82,26 @@ _PROGRESS = "progress"
 # DRE-4717 named the second one: a roll-up's split is recorded once, when the
 # parent's children are sent to be planned, and nothing times what follows — a
 # planner run per child and then the CEO's green light on each.
-_TERMINAL_PROGRESS = frozenset({"release-live", "roll-up-activated"})
+#
+# DRE-10717 named the third: the comment that names the follow-up card a merged
+# pull request's review findings were filed as. The card waits in Intake for
+# the groomer and the CEO, and nothing on the pull request speaks after it.
+#
+# DRE-10719 named the fourth and fifth: the note a prelaunch merge that did
+# not wait for review leaves, and the announcement of a merged stage change.
+# Each is the last thing the gate says on a merged head — the review that
+# follows a prelaunch merge is timed by its own act, `review-run`.
+#
+# DRE-10718 named the sixth: the comment red-main repair leaves on a merged pull
+# request it named as a merge that broke main. The repair card carries the
+# work, and nothing on the named pull request speaks after it.
+#
+# DRE-10842 named the seventh: the comment that names a polish card the follow-up
+# writer filed alone. The card waits frozen on the polish list, and nothing on
+# the pull request speaks after it.
+_TERMINAL_PROGRESS = frozenset({"release-live", "roll-up-activated", "review-follow-up",
+                                "prelaunch-merge", "stage-change",
+                                "red-main-breaker", "polish-follow-up"})
 
 # A dispatched act whose run reports back through acts of its own, so nothing
 # is owed after THIS receipt and the console must read it as parked, never
@@ -185,8 +204,16 @@ class TestEveryActDeclaresItsCadence:
         sweep's infra approval step posts on a delete question card, the
         started deploy and the hold; and ninety since DRE-10442 added the
         success reading's two comments on DRE-9946, the day comment and the
-        verdict."""
-        assert len(pipeline_act.acts()) == 90
+        verdict; ninety-one since DRE-10708 added the note of a review that
+        could not run, re-sent once its cause cleared; and ninety-two since
+        DRE-10717 added the comment that names the follow-up card a merged
+        pull request's review findings are filed as; and ninety-four since
+        DRE-10719 added the note of a prelaunch merge that did not wait for
+        review and the announcement of a merged stage change; and ninety-five
+        since DRE-10718 added the comment on a merge that broke main; and
+        ninety-six since DRE-10842 added the comment that names a polish card
+        filed alone."""
+        assert len(pipeline_act.acts()) == 96
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():

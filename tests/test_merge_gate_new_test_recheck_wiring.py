@@ -36,6 +36,7 @@ Three halves:
 import hashlib
 import json
 import os
+import re
 import subprocess  # nosec B404 — fixed argv, our own workflow body
 import sys
 import tempfile
@@ -51,6 +52,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import merge_gate  # noqa: E402
 import order_sensitive_refresh as osr  # noqa: E402
+import stacked_prs  # noqa: E402
 import step_shell  # noqa: E402
 import verdict_content  # noqa: E402
 
@@ -322,10 +324,20 @@ if args[:2] == ["pr", "merge"]:
     emit("merged")
 
 if args[0] == "api":
+    if any("/contents/.github/bureau/conflict-paths.json" in a for a in args):
+        # DRE-10897: the merge gate's drawing reader asks for the declaration
+        # before each server-side merge; this repo declares none.
+        sys.stderr.write("gh: Not Found (HTTP 404)\n")
+        raise SystemExit(1)
     if opt("--jq") == ".default_branch":
         # DRE-8503: condition B reads the repository's default branch.
         emit("main")
     method = opt("--method") or opt("-X") or "GET"
+    if args[1:2] == ["graphql"]:
+        # DRE-10779: condition S's candidate listing — nothing else is filed.
+        emit({"data": {"repository": {"pullRequest": {"headRefName": ""},
+              "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                               "nodes": []}}}})
     path = next(a for a in args if a.startswith("repos/"))
     if path.endswith("/update-branch"):
         emit({"message": "Updating pull request branch."})
@@ -611,15 +623,38 @@ def todays_calls(*, base_advance):
         ["api", f"repos/{REPO}", "--jq", ".default_branch"],
         ["run", "list", "--repo", REPO, "--workflow", "self-agent-fix.yml",
          "--limit", "20", "--json", "status,databaseId,displayTitle,createdAt"],
-        ["api", "--paginate", f"repos/{REPO}/pulls?state=open&per_page=100",
-         "--jq", ".[] | {number, head_sha: .head.sha}"],
+        # Condition S's candidate listing, GraphQL since DRE-10779.
+        ["api", "graphql", "-f", f"query={stacked_prs.LISTING_QUERY}",
+         "-f", f"owner={REPO.partition('/')[0]}",
+         "-f", f"name={REPO.partition('/')[2]}", "-F", f"pr={PR}"],
         ["api", "--paginate", "--slurp", f"repos/{REPO}/rules/branches/main"],
+        # The stage look a merge makes since DRE-10733, so condition R can
+        # hold an approved pull request: `release_stage.py read`'s own two
+        # reads, the default branch and its release.json.
+        ["api", f"repos/{REPO}", "--jq", ".default_branch"],
+        ["api", f"repos/{REPO}/contents/.github/bureau/release.json?ref=main"],
     ]
     if base_advance:
         calls.append(["api", f"repos/{REPO}/compare/{MERGE_BASE}...main"])
-    calls.append(["pr", "merge", str(PR), "--merge", "--delete-branch",
-                  "--match-head-commit", HEAD])
+    # The drawing reader's declaration read before the merge (DRE-10897): a
+    # 404 here, so nothing more is read.
+    calls.append(["api", f"repos/{REPO}/contents/.github/bureau/conflict-paths.json?ref=main"])
+    # No --delete-branch since DRE-10780.
+    calls.append(["pr", "merge", str(PR), "--merge", "--match-head-commit", HEAD])
     return calls
+
+
+def is_branch_cleanup_call(call) -> bool:
+    """A gh call scripts/branch_cleanup.py makes after the merge (DRE-10780):
+    the listing of the pull requests based on the merged branch, their
+    retarget and its confirming read, and the branch's delete."""
+    path = next((a for a in call if a.startswith("repos/")), "")
+    return ("/pulls?state=open&base=" in path or "/git/refs/heads/" in path
+            or (call[:1] == ["api"] and "-f" in call
+                and any(a.startswith("base=") for a in call))
+            or (call[:1] == ["api"] and re.search(r"/pulls/\d+$", path)
+                and "--jq" in call
+                and call[call.index("--jq") + 1] == ".base.ref"))
 
 
 class SwitchOffCostsNothingTest(unittest.TestCase):
@@ -629,9 +664,16 @@ class SwitchOffCostsNothingTest(unittest.TestCase):
 
     def assert_today(self, result, *, base_advance):
         self.assertEqual(result.proc.returncode, 0, result.explain())
-        self.assertEqual(result.calls,
-                         todays_calls(base_advance=base_advance),
+        # Through the merge, today's calls exactly. After it, only the
+        # branch cleanup's own (DRE-10780, tests/test_branch_cleanup.py),
+        # which reads the pull requests based on the merged branch and
+        # deletes it.
+        expected = todays_calls(base_advance=base_advance)
+        self.assertEqual(result.calls[:len(expected)], expected,
                          result.explain())
+        after = result.calls[len(expected):]
+        self.assertEqual([c for c in after if not is_branch_cleanup_call(c)],
+                         [], result.explain())
         self.assertEqual(result.until_reads, [])
         self.assertEqual(result.listing_reads, [])
         self.assertEqual(result.since_run_reads, [])
@@ -892,7 +934,13 @@ class TheNewTestRefreshTest(unittest.TestCase):
     def test_the_rule_is_read_by_key_whatever_prefix_carries(self):
         """A decision whose third line carries a prefix is handled exactly as
         the real one, whose `prefix=` is empty."""
-        stub = ("import sys\nprint('decision=refresh')\n"
+        # The stub answers the gate's current-main switch read too (DRE-10712)
+        # — off, as the real module answers this declaration — so the run
+        # reaches the decision under test.
+        stub = ("import sys\n"
+                "if sys.argv[1:2] == ['current-main']:\n"
+                "    print('current_main=off'); sys.exit(0)\n"
+                "print('decision=refresh')\n"
                 "print('reason=main added tests/test_x.py, which names "
                 "scripts/x_module.py, changed by this pull request')\n"
                 f"print('prefix={VERSIONS}')\nprint('rule=new-tests')\n")

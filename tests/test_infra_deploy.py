@@ -104,6 +104,12 @@ def change_set(*changes, stack="ConsoleStack", cs_id="arn:cs/root"):
 ADD = {"Action": "Add", "LogicalResourceId": "NewQueue", "ResourceType": "AWS::SQS::Queue"}
 REMOVE = {"Action": "Remove", "LogicalResourceId": "LegacyQueue",
           "ResourceType": "AWS::SQS::Queue"}
+TASKDEF_REPLACED = {"Action": "Modify", "Replacement": "True",
+                    "LogicalResourceId": "ConsoleTaskDefinition",
+                    "ResourceType": "AWS::ECS::TaskDefinition"}
+CDK_METADATA_REPLACED = {"Action": "Modify", "Replacement": "Conditional",
+                         "LogicalResourceId": "CDKMetadata",
+                         "ResourceType": "AWS::CDK::Metadata"}
 
 
 class Caller:
@@ -429,7 +435,8 @@ class TestProceed:
         assert questions.asked == []
         assert questions.closed == [(KEY, SURFACE, "console-v1.1.0", None)]
         said = decisions(lines)
-        assert any(line.startswith(f"infra-deploy: [{SURFACE}] proceed") for line in said)
+        assert f"infra-deploy: [{SURFACE}] proceed — 1 change(s) at {caller.c2[:7]}, none " \
+               "deletes or replaces anything — applying" in said
         assert said[-1] == f"infra-deploy: [{SURFACE}] released console-v1.1.0"
 
     def test_the_three_records_are_written_once_each_in_the_train_s_order(
@@ -476,6 +483,38 @@ class TestProceed:
         assert decisions(lines)[-1] == f"infra-deploy: [{SURFACE}] released console-v1.1.0"
         assert desk.on(card)[-1] == "Released as console-v1.1.0"
         assert questions.closed == [(KEY, SURFACE, "console-v1.1.0", None)]
+
+
+    def test_a_release_whose_only_replacements_are_task_definitions_asks_nothing(
+            self, caller, desk, records, questions, runs):
+        """DRE-10948: a new task-definition revision deploys on its own."""
+        caller.plans(change_set(TASKDEF_REPLACED, ADD))
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0
+        assert [c[0] for c in caller.calls()] == ["--plan", "--apply"]
+        assert questions.asked == []
+        said = decisions(lines)
+        assert said[-1] == f"infra-deploy: [{SURFACE}] released console-v1.1.0"
+        # The record names the replacement that went ahead, never "none replaces".
+        assert f"infra-deploy: [{SURFACE}] proceed — 2 change(s) at {caller.c2[:7]}, none " \
+               "deletes anything, 1 routine replacement allowed: " \
+               "ConsoleStack/ConsoleTaskDefinition (AWS::ECS::TaskDefinition) — applying" in said
+        assert not any("replaces anything" in line for line in said)
+
+    def test_a_release_whose_only_replacement_is_cdk_metadata_asks_nothing(
+            self, caller, desk, records, questions, runs):
+        """DRE-11244: CDK's own metadata record, replaced `Conditional` as in
+        DRE-11243, deploys on its own and the proceed names it as routine."""
+        caller.plans(change_set(CDK_METADATA_REPLACED, ADD))
+        lines: list = []
+        assert deploy(caller, lines=lines) == 0
+        assert [c[0] for c in caller.calls()] == ["--plan", "--apply"]
+        assert questions.asked == []
+        said = decisions(lines)
+        assert said[-1] == f"infra-deploy: [{SURFACE}] released console-v1.1.0"
+        assert f"infra-deploy: [{SURFACE}] proceed — 2 change(s) at {caller.c2[:7]}, none " \
+               "deletes anything, 1 routine replacement allowed: " \
+               "ConsoleStack/CDKMetadata (AWS::CDK::Metadata) — applying" in said
 
 
 # --------------------------------------------------------------------------- #
@@ -885,9 +924,16 @@ def _on(doc):
 
 
 def _deploy_job(doc):
+    """`deploy`, found by name: since DRE-11236 the one other job is `chip`."""
     jobs = doc["jobs"]
-    assert len(jobs) == 1, list(jobs)
-    return next(iter(jobs.values()))
+    assert set(jobs) == {"chip", "deploy"}, list(jobs)
+    return jobs["deploy"]
+
+
+def _chip_job(doc):
+    jobs = doc["jobs"]
+    assert set(jobs) == {"chip", "deploy"}, list(jobs)
+    return jobs["chip"]
 
 
 class TestTheWorkflow:
@@ -984,6 +1030,131 @@ class TestTheWorkflow:
             assert "ACTIONS_ID_TOKEN_REQUEST_TOKEN" not in blob
         env = _deploy_job(_workflow())["env"]
         assert not any(k.startswith("ACTIONS_ID_TOKEN") for k in env)
+
+
+class TestTheChipJob:
+    """DRE-11236: a LIGHT job ahead of `deploy` reads the surface's chip from
+    release.json, so `deploy` can ask for an Intel machine, and an unknown
+    value stops the run before `deploy` starts or the role is assumed."""
+
+    def _steps(self):
+        return _chip_job(_workflow())["steps"]
+
+    def _arch_step(self):
+        found = [s for s in self._steps() if "release_train.py" in (s.get("run") or "")]
+        assert len(found) == 1
+        return found[0]
+
+    def test_deploy_needs_chip(self):
+        needs = _deploy_job(_workflow())["needs"]
+        assert needs in ("chip", ["chip"]), needs
+        assert "needs" not in _chip_job(_workflow())
+
+    def test_deploy_reads_the_chip_job_s_output_where_it_runs(self):
+        assert "needs.chip.outputs.arch == 'x64'" in _deploy_job(_workflow())["runs-on"]
+
+    def test_chip_has_no_environment_and_no_secrets(self):
+        chip = _chip_job(_workflow())
+        assert "environment" not in chip
+        assert "secrets." not in json.dumps(chip)
+        assert "permissions" not in chip
+
+    def test_chip_checks_out_the_pipeline_and_the_caller_at_the_commit(self):
+        checkouts = [s for s in self._steps()
+                     if (s.get("uses") or "").startswith("actions/checkout@")]
+        internal = [s for s in checkouts
+                    if (s.get("with") or {}).get("path") == ".bureau-pipeline"]
+        assert len(internal) == 1
+        assert internal[0]["with"]["repository"] == "dreadnought-foundry/bureau-pipeline"
+        assert internal[0]["with"]["ref"] == "${{ inputs.pipeline_ref || 'main' }}"
+        caller = [s for s in checkouts if (s.get("with") or {}).get("ref") == "${{ inputs.sha }}"]
+        assert len(caller) == 1 and "path" not in caller[0]["with"]
+        arch_at = self._steps().index(self._arch_step())
+        assert all(self._steps().index(s) < arch_at for s in checkouts)
+
+    def test_chip_runs_the_arch_subcommand_naming_the_surface_through_env(self):
+        step = self._arch_step()
+        assert step["id"] == "chip"
+        assert step["env"]["SURFACE"] == "${{ inputs.surface }}"
+        run = step["run"]
+        assert "${{" not in run and "inputs.surface" not in run
+        assert re.search(r'release_train\.py \\\n\s+--repo "\$GITHUB_REPOSITORY" '
+                         r'arch --surface "\$SURFACE"', run), run
+        assert re.search(r"grep -E '\^arch=' .*>> \"\$GITHUB_OUTPUT\"", run), run
+        assert "continue-on-error" not in step
+        assert _chip_job(_workflow())["outputs"] == {"arch": "${{ steps.chip.outputs.arch }}"}
+
+    def test_the_workflow_call_contract_does_not_change(self):
+        """No product's stub changes: same inputs, same secrets."""
+        call = _on(_workflow())["workflow_call"]
+        assert set(call["inputs"]) == {"pipeline_ref", "sha", "surface", "role_arn",
+                                       "aws_region"}
+        assert set(call["secrets"]) == {"LINEAR_API_KEY", "LINEAR_RELEASE_KEY",
+                                        "BUREAU_APP_ID", "BUREAU_APP_PRIVATE_KEY"}
+
+
+#: The line the `chip` job prints for an x64 surface (the train's plan prints
+#: the same one, `tests/test_release_train.py`).
+_INTEL_LINE = ("[app] needs an Intel machine: its job asks for Blacksmith's when the "
+               "organization's switch names blacksmith and RunsOn's otherwise; where "
+               "that service is not installed, the job waits for a machine and does "
+               "not start")
+
+
+def _arch_cli(tmp_path, capsys, surfaces, surface="app"):
+    path = tmp_path / "release.json"
+    path.write_text(json.dumps({"surfaces": surfaces}))
+    code = release_train.main(["--repo", "dreadnought-foundry/demo",
+                               "--file", str(path), "arch", "--surface", surface])
+    out, err = capsys.readouterr()
+    return code, out.splitlines(), err
+
+
+def _surface_entry(**over):
+    entry = {"tag_series": ["app/v*"], "paths": [], "script": "infra/release.sh",
+             "rollback": "make rollback", "spacing_minutes": 0, "auto": True,
+             "identity": "app-release", "infra": {"script": "infra/deploy.sh"}}
+    entry.update(over)
+    return entry
+
+
+class TestTheArchSubcommand:
+    def test_an_x64_surface_prints_its_chip_and_the_intel_line(self, tmp_path, capsys):
+        code, out, _ = _arch_cli(tmp_path, capsys, {"app": _surface_entry(arch="x64")})
+        assert code == 0
+        assert "arch=x64" in out
+        assert f"{release_train.TAG}: {_INTEL_LINE}" in out
+
+    @pytest.mark.parametrize("over, printed", [({}, "arch="), ({"arch": "arm64"}, "arch=arm64")],
+                             ids=["no-arch", "arm64"])
+    def test_any_other_accepted_chip_prints_it_and_no_intel_line(self, tmp_path, capsys,
+                                                                 over, printed):
+        code, out, _ = _arch_cli(tmp_path, capsys, {"app": _surface_entry(**over)})
+        assert code == 0
+        assert [line for line in out if line.startswith("arch=")] == [printed]
+        assert not any("needs an Intel machine" in line for line in out)
+
+    @pytest.mark.parametrize("value", ["amd64", "intel", 64])
+    def test_an_unknown_chip_is_refused_naming_the_surface_and_the_value(
+            self, tmp_path, capsys, value):
+        code, out, err = _arch_cli(tmp_path, capsys, {"app": _surface_entry(arch=value)})
+        assert code == 1
+        assert "app.arch" in err and repr(value) in err, err
+        # The output line is there, and the refused value never reaches it.
+        assert [line for line in out if line.startswith("arch=")] == ["arch="]
+
+    def test_only_the_named_surface_s_chip_is_read(self, tmp_path, capsys):
+        code, out, _ = _arch_cli(tmp_path, capsys, {
+            "app": _surface_entry(arch="x64"), "web": _surface_entry(arch="amd64")})
+        assert code == 0 and "arch=x64" in out
+
+    def test_an_undeclared_surface_is_left_to_the_gate(self, tmp_path, capsys):
+        """`Pass the train's gates` refuses a surface release.json does not
+        declare, in its own words; the chip job does not race it."""
+        code, out, err = _arch_cli(tmp_path, capsys, {"web": _surface_entry()})
+        assert code == 0
+        assert [line for line in out if line.startswith("arch=")] == ["arch="]
+        assert "declares no surface 'app'" in "\n".join(out) + err
 
 
 # --------------------------------------------------------------------------- #
@@ -1760,8 +1931,78 @@ class TestTheStandardOwesMore:
                 "nothing, and the comment passes on the script's words.") in six
         assert "DRE-10489" in six
 
-    def test_section_5_states_the_canary_sentence(self):
+    def test_section_5_reads_the_stub_s_ref_from_the_channel_file(self):
         five = _section(5)
-        assert re.search(r"a repository on the canary channel writes the ref its other "
-                         r"stubs ride in both `uses:` and `pipeline_ref`, as agent-bureau "
-                         r"rides `@main` \(`docs/self-hosting\.md`\)", five, re.I), five
+        assert ("A repository whose other stubs ride a ref other than `stable` writes that "
+                "ref in both `uses:` and `pipeline_ref`. The ref a repository rides is its "
+                "`expected_ref` in agent-bureau's `config/pipeline-channel.json`, never a ref "
+                "this page names.") in five, five
+        assert "agent-bureau rides" not in five
+        assert "`@main`" not in five
+
+    def test_section_6_names_the_console_s_three_operator_lines(self):
+        six = _section(6)
+        assert ("The section names agent-bureau's three such lines today, all printed by the "
+                "console's plan mode (DRE-10489): a release that changes the console's network "
+                "or database (`NetworkStack` or `BureauConsoleData`), which goes out alone in "
+                "a window chosen for it (DRE-7474); a release that changes more stacks than "
+                "one deploy can apply and restore within the hour; and a release the train's "
+                "CloudFormation read says changes a stack while CloudFormation makes no change "
+                "set for it.") in six, six
+        assert "The one such line today" not in six
+
+    def test_no_page_says_agent_bureau_rides_main(self):
+        # DRE-10502's premise: agent-bureau's `expected_ref` is `stable`. A page
+        # that still puts it on `@main`, or calls it the canary, would teach a
+        # stub writer the wrong ref. The check is a shape, not a list of
+        # spellings: no sentence that names agent-bureau as a repo (not as the
+        # owner of `agent-bureau's config/pipeline-channel.json`) may also say
+        # `@main` or canary, in any case, across line breaks and `#` comments.
+        root = Path(__file__).resolve().parent.parent
+        pages = ["docs/self-hosting.md", "docs/parts-check-stub.md", "README.md",
+                 ".github/actions/setup-node-cached/action.yml",
+                 ".github/actions/setup-python-cached/action.yml",
+                 ".github/actions/tdd-commit-check/action.yml"]
+        pages += sorted(str(p.relative_to(root)) for p in (root / "standards").glob("*.md"))
+        assert "standards/architecture.md" in pages and "standards/README.md" in pages
+        found = []
+        for page in pages:
+            flat = " ".join((root / page).read_text().replace("#", " ").split())
+            for sentence in _sentences_naming_agent_bureau_on_main(flat):
+                found.append((page, sentence[:160]))
+        assert not found, found
+        doc = " ".join((root / "docs/self-hosting.md").read_text().split())
+        assert "**bureau-pipeline itself rides `@main`**" in doc
+        assert "`expected_ref` in agent-bureau's `config/pipeline-channel.json`" in doc
+
+    def test_the_rides_main_guard_catches_every_wording_found_so_far(self):
+        # Each wording below shipped on a page here, and a list of exact
+        # phrases missed four of them (DRE-10502 review round 2). The guard
+        # must catch each one, and must not catch the corrected sentence.
+        stale = [
+            "# .github/workflows/ci.yml — CANARY REPOS ONLY (agent-bureau, bureau-pipeline)",
+            "**Canary**: **agent-bureau is the designated canary and stays on `@main`** "
+            "(no `pipeline_ref`), so every merge here soaks.",
+            "only `agent-bureau` and `bureau-pipeline` ride\n  `@main`, as the canary.",
+            "- **agent-bureau and bureau-pipeline itself ride `@main`** — the canary channel.",
+            "Only bureau-pipeline rides @main, as does agent-bureau.",
+        ]
+        for text in stale:
+            flat = " ".join(text.replace("#", " ").split())
+            assert list(_sentences_naming_agent_bureau_on_main(flat)), text
+        fixed = ("never this repo's live `main` — bureau-pipeline itself rides `@main` as the "
+                 "canary channel, and every other repo rides the `expected_ref` agent-bureau's "
+                 "`config/pipeline-channel.json` gives it.")
+        assert not list(_sentences_naming_agent_bureau_on_main(fixed))
+
+
+def _sentences_naming_agent_bureau_on_main(flat):
+    """The sentences of `flat` that name agent-bureau as a repo and also say
+    `@main` or canary. A clause break (`.`, `;`, `?`, `!`, or a spaced dash)
+    ends a sentence, so one sentence about bureau-pipeline's canary and the
+    next about agent-bureau's channel file do not join."""
+    repo = re.compile(r"agent-bureau(?![\'’]s|/|-)", re.I)
+    claim = re.compile(r"@main|canary", re.I)
+    for sentence in re.split(r"(?<=[.;!?])\s+|\s[—–]\s", flat):
+        if repo.search(sentence.replace("`", "")) and claim.search(sentence):
+            yield sentence

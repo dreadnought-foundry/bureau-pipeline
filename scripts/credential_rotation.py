@@ -67,6 +67,19 @@ import model_fallback  # noqa: E402 — after the path insert, by design
 ROTATION_TAG = "credential-rotation"
 LOG_MARK = f"{ROTATION_TAG}:"
 
+#: The line that says a REVIEW was cut off because its Claude token was
+#: renewed under it (DRE-9865), printed on a line of its own. Three places
+#: write it: `scripts/post_verdict.sh` below the pull request's neutral
+#: receipt, qa-review.yml's red-line step into the failed run's log, and
+#: `reviewer_environment.renewed_mid_review_note` into the medic's card note
+#: (DRE-10862). `reviewer_down`, which reads it off the receipt and the note,
+#: and `medic_classify`, which reads it off the log, both take it from here.
+#: Defined here because this module imports none of those three readers, and
+#: `reviewer_down` imports the other two, so neither of them could own it.
+#: It deliberately does not open with `LOG_MARK`, the mark the medic's
+#: re-run rule reads.
+RENEWED_MID_REVIEW_LINE = "review-ended: token-renewed-mid-review"
+
 _STATUS = "401"
 _REVOKED = "revoked"
 _EXPIRED = "expired"

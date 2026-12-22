@@ -153,6 +153,7 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import batch_cards  # noqa: E402 — DRE-10829: the one parser of a `Batch closes:` line (DRE-10831)
 import blocker_class  # noqa: E402 — DRE-6448: ONE reader of an open blocker and its class
 import blocker_resolve  # noqa: E402 — DRE-6448: the class's action, behind one call
 import break_glass  # noqa: E402 — ONE source for the sanctioned gate bypass (DRE-2737)
@@ -193,6 +194,11 @@ import groom_lookups  # noqa: E402 — DRE-9214: the one reader of `gh api -i`'s
 # `standing_decisions`) — a second reading of his markers would be a second
 # answer to "did he exclude this card", waiting to disagree with the first.
 import groom_schedule_gate  # noqa: E402 — the standing card's variable name
+# DRE-11319: the fast path's open-pull-request read uses the groomer's own
+# per-owner token names and reach check (`groom_context.owner_tokens`) and its
+# own rule for "this pull request is FOR the card" (`groom_verify._pr_is_for`).
+import groom_context  # noqa: E402
+import groom_verify  # noqa: E402
 import groomer  # noqa: E402
 import head_desync  # noqa: E402 — DRE-6217: a pull request GitHub left behind its branch
 import hold  # noqa: E402 — DRE-6173: ONE writer of the hold's label and its stamp; DRE-6182: its one reader
@@ -205,10 +211,16 @@ from lane_contract import QUEUE_LANE, QUEUE_LANES  # noqa: E402,F401 — re-expo
 import limit_death_record  # noqa: E402 — DRE-5837: a limit death Linear would not let the medic mark
 import limit_recovery  # noqa: E402 — DRE-3171: re-enter the stage a limit death left
 import linear_ops  # noqa: E402
+import linear_teams  # noqa: E402 — the teams the batch-line read asks for (DRE-7162)
 # DRE-2340: ONE implementation of the verdict binding — the sweep must read
 # a verdict exactly the way the gate does (DRE-1998 had to fix an
 # independent copy once already).
 import merge_gate  # noqa: E402
+# DRE-10713: the merge slot's pure readers (the waiting note's head) and the
+# current-main switch's one reading, so the sweep hands the slot on in a repo
+# that tests one pull request at a time against `main`.
+import merge_slot  # noqa: E402
+import order_sensitive_refresh  # noqa: E402
 # DRE-3236: ONE reading of "what did this merge touch" — the merged card's
 # dependents and its parent, off the query the merge-sweep gate already makes.
 # The event-driven passes are scoped to exactly that, never re-derived here.
@@ -227,6 +239,7 @@ import plan_footprint  # noqa: E402 — ONE parse of a card's `**Files:**` line 
 # DRE-3664).
 import plan_run  # noqa: E402
 import plan_restart  # noqa: E402 — DRE-9486: the one receipt for a restarted plan run
+import polish_list  # noqa: E402 — DRE-10831: the one reader of a project's polish list
 # DRE-2825/2826: ONE writer for an act's receipt. Every notice this sweep posts
 # for one of the ten acts declared in config/pipeline-acts.json goes through
 # receipt(), which returns the body BYTE-IDENTICALLY and appends the trailer.
@@ -261,6 +274,8 @@ import review_rerun  # noqa: E402
 # DRE-6181: the question a spent review budget asks, built from the evidence
 # the sweep holds and never from a model call (DRE-6189).
 import review_cap_question  # noqa: E402
+# DRE-10708: a review that could not run, re-sent once its cause clears.
+import review_resend  # noqa: E402
 # DRE-2676: ONE source for "what is a dependency" — the formal `blocks`
 # relations are the gate, the description's declaring lines are evidence, and a
 # claim the board does not corroborate is a defect in the card.
@@ -271,6 +286,7 @@ import promotion_wait  # noqa: E402
 # DRE-6225: ONE reader of the `PROOF:` title — a proof card receives no person
 # marker, so `hand_built` reads it as a person's card by its title.
 import proof_and_demo  # noqa: E402
+import stable_wait  # noqa: E402 — DRE-10856: a card's declared wait for the channel
 # DRE-2291: ONE source for the head-bound review check's name — the sweep
 # must read the same record qa-review.yml writes.
 from publish_review_check import CHECK_NAME as HEAD_REVIEW_CHECK_NAME  # noqa: E402
@@ -279,8 +295,13 @@ from publish_review_check import CHECK_NAME as HEAD_REVIEW_CHECK_NAME  # noqa: E
 # its cards under, how the workflow and the failing commit read back off one,
 # and the whole four-way decision. This file is the wrapper: it supplies the
 # board snapshot and the `gh` reads and makes the two writes.
+import release_stage  # noqa: E402 — DRE-10831: a repo's stage, the one reader of the mark
 import repair_card  # noqa: E402
 import runner_service  # noqa: E402 — DRE-8817: never re-run back onto the service a job failed on
+# DRE-10898: the one reader of "would a server-side merge merge a declared
+# drawing both sides changed?" — asked before the stale-merge-ref refresh's
+# update-branch, and by the conflict pass of a BEHIND, red agent pull request.
+import server_merge_check  # noqa: E402
 # DRE-4492: ONE reading of "the second critic promised a re-review and nothing
 # ran it" — the grace window, the credential it reads a round under and every
 # line it says live there, pure. This file is the wrapper: it supplies the
@@ -490,6 +511,16 @@ REVIEW_NUDGE_DRAFT_KEY = "review-nudge-draft"
 # approved-but-red sweep's re-run count (`canceled_check.RERUN_TAG`) is never
 # read here. Spelled so it matches none of the four keys above.
 REVIEW_NUDGE_CAP_RERUN_KEY = "review-nudge-cap-rerun"
+# A draft the pipeline's own build opened and no build run owns any more is
+# marked ready by the sweep, and the critic started on it (DRE-11613): a build
+# that dies after opening its draft is otherwise finished by nobody, because the
+# critic, the fix loop and the gate all leave a draft alone and the run's own
+# re-run is skipped as a duplicate while the pull request is open. Said once on
+# the card under `orphan-draft-ready #<pr>`. Spelled `_KEY`, not `_TAG`, so
+# pipeline_act does not read it as a declared act (it ships as an
+# `unconverted` row of config/pipeline-acts.json until the console gives it
+# one), and with no `@<head> (` so review_nudges_spent never counts it.
+ORPHAN_DRAFT_READY_KEY = "orphan-draft-ready"
 #: The Verify stub whose runs the cap reads at the head (DRE-9191).
 VERIFY_WORKFLOW = "verify.yml"
 #: A Verify run that ended with no verdict is re-run once per head, long
@@ -1104,6 +1135,57 @@ _sandbox_reading: list[tuple[str, str]] = []
 SANDBOX_READ_TOKEN = "GH_SIBLING_READ_TOKEN"
 #: Who made the read, as the unread line names it.
 SANDBOX_READ_IDENTITY = f"the sweep's {SANDBOX_READ_TOKEN}"
+
+
+@contextlib.contextmanager
+def read_as(token: str):
+    """`GH_READ_TOKEN` is `token` for the reads inside, and as it was after:
+    `gh_read` takes its token from the environment at each call, so a
+    sibling read keeps the seam's retry (DRE-9468). An empty `token` is
+    refused: `gh_read` reads it as none and falls back to `GH_TOKEN`, the
+    write-capable identity. One context manager for every read that goes
+    out as the sibling reader — `proof_dispatch._read_as` is this one."""
+    if not token:
+        raise ValueError("no token to read as")
+    before = os.environ.get("GH_READ_TOKEN")
+    os.environ["GH_READ_TOKEN"] = token
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("GH_READ_TOKEN", None)
+        else:
+            os.environ["GH_READ_TOKEN"] = before
+
+
+class SiblingReaderMissing(ReconcileReadError):
+    """A read of another repository with `GH_SIBLING_READ_TOKEN` empty — the
+    mint refused, or a pass (`--promote-only`) whose step holds no such
+    token. Nothing is read: the sweep's own reader covers this repository
+    alone and is never swapped in for the sibling's (DRE-9468)."""
+
+
+def _stable_wait_own() -> bool:
+    """True on bureau-pipeline's own sweep, whose reader covers the repo a
+    `Waits for stable:` line is read on (DRE-10856)."""
+    return REPO.lower() == stable_wait.REPO
+
+
+def _stable_wait_read(args) -> str:
+    """The `gh` reader `stable_wait.gate` reads bureau-pipeline with
+    (DRE-10856): the sweep's own `gh_read` on bureau-pipeline itself, and
+    from any other repo the same seam as `GH_SIBLING_READ_TOKEN` for the
+    length of the read — raising `SiblingReaderMissing`, unread, when that
+    token is empty."""
+    if _stable_wait_own():
+        return gh_read(*args)
+    token = os.environ.get(SANDBOX_READ_TOKEN, "")
+    if not token:
+        raise SiblingReaderMissing(
+            f"{SANDBOX_READ_TOKEN} is empty, so {stable_wait.REPO} is not read "
+            "from this repository — the sweep's own reader cannot see it")
+    with read_as(token):
+        return gh_read(*args)
 
 
 def _declaration_runner(argv: list, env: dict) -> tuple:
@@ -2037,11 +2119,13 @@ def drain_retiring_lanes() -> None:
 # process — which is what a test run is — never inherits the first one's board.
 _swept_cards: list[dict] | None = None
 
-# ONE open-pull-request listing per sweep for the crashed-review region
-# (DRE-3435), the board snapshot's GitHub-side twin. `recover_crashed_reviews`
-# walks it per head and re-dispatches; `report_fleet_reviewer_outage` counts
-# could-not-run outcomes across it — the same thirty pull requests, asked two
-# questions. Filled and read ONLY through `_open_pr_listing()` below, and reset
+# ONE memoised listing of the newest thirty open pull requests per sweep
+# (DRE-3435), the board snapshot's GitHub-side twin. `report_fleet_reviewer_outage`
+# counts could-not-run outcomes across it, beside the sweep's other readers.
+# `recover_crashed_reviews` read it too until DRE-10708, which gave the recovery
+# its own listing of EVERY open pull request (`_every_open_pr`) so an older
+# head is never left without its retry and re-send; the two snapshots answer
+# different questions. Filled and read ONLY through `_open_pr_listing()` below, and reset
 # here for the same reason `_swept_cards` is: in production a sweep is a
 # process, in a test run one process is hundreds of sweeps.
 _pr_listing: list[dict] | None = None
@@ -2081,6 +2165,12 @@ _blocker_card_gaps: dict[str, str] = {}
 # What the strict epic gate released for each waiting epic it last cleared
 # this pass (DRE-7831), blocker → how the return pass's receipt names it.
 _waiting_releases: dict[str, dict[str, str]] = {}
+
+# What the promotion gate (`release_at_build_done=True`) last HELD each epic on
+# this pass (DRE-11776), blocker → its lane: the blockers a start path names,
+# never the ones the same gate released at build-done. Reset with the epic
+# record.
+_promotion_holds: dict[str, dict[str, str]] = {}
 
 # This repo's epics the promotion phase read in Backlog, less the ones it
 # closed — the set `return_waiting_epics` is handed (DRE-6653) — and the epics
@@ -2333,10 +2423,15 @@ def reset_sweep_cards() -> None:
     _blocker_cards.clear()
     _blocker_card_gaps.clear()
     _waiting_releases.clear()
+    _promotion_holds.clear()
     _backlog_epics.clear()
     _returned_epics.clear()
     _cycles.clear()
     _inverse_topup_refused.clear()
+    # DRE-10898: the conflict round's dispatch ledger and the drawing
+    # reader's answers are this pass's — the next one reads and may dispatch again.
+    _conflict_dispatched.clear()
+    _server_merge_answers.clear()
     linear_ops.reset_pass_cache()
 
 
@@ -4828,6 +4923,24 @@ _URGENT_HISTORY_QUERY = """query($ids: [ID!], $after: String) {
       createdAt fromPriority toPriority toState { name } } }
   } pageInfo { hasNextPage endCursor } } }"""
 
+#: Every open card whose description carries a `Batch closes:` line
+#: (DRE-10831): not Done, Canceled or Duplicate, in every team
+#: `config/linear-teams.json` names, sent as `$teams` at call time (DRE-7162).
+#: Read fresh, once per pass with an eligible card, never off the board
+#: snapshot — another repo's batch card is being built in that repo's work
+#: lanes, which this sweep's board does not hold. `containsIgnoreCase` cannot
+#: anchor, so each description is still read only through `batch_cards.parse`.
+#: The line on a card is the card-quality section's (DRE-10830, not yet on
+#: `main`): until a card carries one, this read finds nothing and holds nothing.
+_URGENT_BATCH_LINES_QUERY = """query($after: String, $teams: [String!]!) {
+  issues(first: 100, after: $after, filter: {
+    team: {key: {in: $teams}},
+    state: {type: {nin: ["completed", "canceled"]}},
+    description: {containsIgnoreCase: "Batch closes:"}
+  }) { nodes {
+    identifier description state { type } labels { nodes { name } }
+  } pageInfo { hasNextPage endCursor } } }"""
+
 _URGENT_RECEIPTS_QUERY = """query($since: DateTimeOrDuration!, $after: String) {
   comments(first: 100, after: $after, filter: {
     body: {contains: "%s:"}, createdAt: {gt: $since}
@@ -5102,6 +5215,269 @@ def _recent_urgent_moves(now: datetime) -> set[str]:
     }
 
 
+# --- a card a person is already building is left in Intake (DRE-11319) ------
+#
+# On 2026-12-17 the fast path moved DRE-11311 out of Intake ten minutes after
+# its level was confirmed, while a session was building it by hand as DeltaSolv
+# pull request #542, and the fleet opened DeltaSolv #544 for the same card.
+# Intake is where people keep a card they are building, and the fast path is
+# the one thing that takes a card out of it on its own. So for a confirmed bug
+# and an Urgent card alike, it leaves a card in Intake when either holds:
+#
+#   * it carries HAND_BUILT_LABEL — read off the board snapshot the pass
+#     already holds, beside the epic and sent-back checks, for no request;
+#   * an open pull request in ANY repository of config/repo-map.json names
+#     it: its head branch is `agent/DRE-<n>-…`, or its description closes the
+#     card (`groom_verify._pr_is_for`, the groomer's own rule).
+#
+# WHY EVERY OWNER. An Intake card carries no `repo:` label and every repo's
+# sweep reads the same Intake (`report_intake_depth`), so a sweep that searched
+# only its own REPO would miss a pull request in another owner and move the
+# card — the incident itself. Each owner is searched on its OWN read-only
+# token, which the Sweep step holds under `groom_context.token_env(owner,
+# base=OPEN_PR_TOKEN_BASE)`, never on GH_TOKEN (the sweep's write token),
+# GH_READ_TOKEN (this repository alone) or GH_SIBLING_READ_TOKEN (this
+# organization alone). Each token's installation is asked what it can see first
+# (`groom_context.owner_tokens`), because a search of an owner the token cannot
+# see answers from public repositories: an empty "nothing found".
+#
+# A READ IT COULD NOT MAKE LEAVES THE CARD, AND THE RUN STAYS GREEN. An owner
+# with no token, a token that cannot reach it, or a search that fails moves no
+# card this pass: the cards the pass would have moved stay in Intake, on the
+# DEGRADED ledger and never on `_read_failures`: every repo's sweep runs every
+# fifteen minutes, and one owner's failed mint must not turn them all red over
+# a card that is already safe where it is. Such a card takes the groomer's
+# route meanwhile, and the fast path moves it on the first pass that reads
+# every owner. Its note says the sweep could not check, under UNREAD_NOTE —
+# never that a person is building it, and never under LEFT_FOR_PERSON_NOTE,
+# so the note naming the pull request that really holds it can still land.
+#
+# COST. GitHub allows 30 searches a minute on a token, and URGENT_SWEEP_CAP
+# bounds the moves, not the eligible list, so the read goes only as far down
+# the ordered list as the pass could move: a card is read when it would take
+# a slot, or is a P0/P1 that moves past the count. A card left for a person
+# takes no slot, so the next card is read in its place; a card never reached
+# is neither read nor noted. Once one owner is unread no card can move, so no
+# further search is made. The reach check is once per pass, on the first card
+# read; a pass that reads no card asks nothing. Two searches per card per
+# owner, so three cards read is six searches on each owner's token.
+
+#: The env-name base of the Sweep step's per-owner read-only tokens —
+#: `GH_OPEN_PR_TOKEN_DREADNOUGHT_FOUNDRY`, `GH_OPEN_PR_TOKEN_EVERYBITE`, … —
+#: through `groom_context.token_env`, the one place such a name is derived.
+#: tests/test_reconcile_open_pr_tokens.py holds reconcile.yml to it.
+OPEN_PR_TOKEN_BASE = "GH_OPEN_PR_TOKEN"
+
+#: The fixed phrase that keys the card's ONE note, for ever, across every
+#: repo's sweep — as `_HAND_BUILT_REVIEW_NOTE` keys its move. The note never
+#: carries `URGENT_FAST_PATH_OPENER`: that opener is the move receipt, which
+#: `_is_urgent_receipt` counts toward URGENT_MAX_ATTEMPTS and
+#: `_URGENT_RECEIPTS_QUERY` toward the fleet-wide URGENT_SWEEP_CAP, and this
+#: note is for a move that never happened.
+LEFT_FOR_PERSON_NOTE = "left in Intake for the person building it"
+
+#: The fixed phrase that keys the note a card gets when an owner could not be
+#: read — its own key, so a pass that could not look never takes the place of
+#: the note that names the pull request actually holding the card. Like that
+#: note, it never carries `URGENT_FAST_PATH_OPENER`.
+UNREAD_NOTE = "left in Intake because the sweep could not check every repository"
+
+#: The workflow step that hands the per-owner tokens, named in a blind
+#: owner's reason (`groom_context.owner_tokens`).
+OPEN_PR_TOKEN_STEP = "Sweep step"
+
+
+def _open_pr_name(item: dict) -> str:
+    """`owner/repo#number` for a search result."""
+    parts = groom_verify._PR_URL.match(item.get("html_url") or "")
+    if not parts:
+        return item.get("html_url") or "an open pull request"
+    owner, repo, number = parts.groups()
+    return f"{owner}/{repo}#{number}"
+
+
+def _open_pr_for(run, owner: str, identifier: str, token: str,
+                 heads: dict[str, str]) -> str | None:
+    """The first open pull request of `owner` that is FOR `identifier`, as
+    `owner/repo#number`, or None. Two searches, on `owner`'s own token: the
+    card's id in the text, and the `agent/<card>-` head branch. Each hit is
+    confirmed by `groom_verify._pr_is_for` — a closing line in its
+    description, or the card's own branch, read off the pull request when
+    the search result does not carry it. Raises whatever a read raises."""
+    for query in (f'"{identifier}" is:pr is:open user:{owner}',
+                  f"head:agent/{identifier}- is:pr is:open user:{owner}"):
+        for item in groom_verify._search(run, query, token):
+            if (item.get("state") or "open") != "open":
+                continue
+            if groom_verify._pr_is_for(identifier, item):
+                return _open_pr_name(item)
+            url = item.get("html_url") or ""
+            parts = groom_verify._PR_URL.match(url)
+            if not parts:
+                continue
+            if url not in heads:
+                pr_owner, repo, number = parts.groups()
+                doc = groom_context._api(
+                    run, [f"repos/{pr_owner}/{repo}/pulls/{number}"],
+                    "the pull request", token=token)
+                heads[url] = ((doc.get("head") or {}).get("ref")) or ""
+            if groom_verify._pr_is_for(identifier, item, branch=heads[url]):
+                return _open_pr_name(item)
+    return None
+
+
+class OpenPrReader:
+    """Whether an open pull request in any owner of config/repo-map.json is
+    FOR a card (DRE-11319), read one card at a time so the sweep reads only
+    the cards it could move.
+
+    Each owner is searched on its own token, `token_env(owner,
+    base=OPEN_PR_TOKEN_BASE)`, once `groom_context.owner_tokens` has shown
+    that token reaches it — one reach check per token, made on the first
+    card read, never at construction. `unread` maps each owner that could not
+    be read — no token, no reach, a failed search — to the reason; such an
+    owner is never searched on any other token. Once `unread` is non-empty no
+    card can move this pass, so `held` makes no further request."""
+
+    def __init__(self):
+        self.unread: dict[str, str] = {}
+        self._run = groom_context._gh_json
+        self._owners: list[str] | None = None
+        self._tokens: dict[str, str] = {}
+        self._heads: dict[str, str] = {}
+
+    def _reach(self) -> None:
+        if self._owners is not None:
+            return
+        self._owners = []
+        try:
+            owners = groom_context.fleet_owners()
+        except Exception as e:  # noqa: BLE001 — an unread roster leaves every card
+            self.unread["config/repo-map.json"] = (
+                f"the fleet's owners could not be read: {e}")
+            return
+        self._owners = list(owners)
+        self._tokens, blind = groom_context.owner_tokens(
+            self._run, self._owners, base=OPEN_PR_TOKEN_BASE,
+            step=OPEN_PR_TOKEN_STEP)
+        self.unread.update(blind)
+
+    def held(self, identifier: str) -> str | None:
+        """`owner/repo#number` of the first open pull request for
+        `identifier`, or None — None too when an owner is unread, which the
+        caller reads off `unread`."""
+        self._reach()
+        for owner in self._owners:
+            if self.unread:
+                return None
+            try:
+                hit = _open_pr_for(self._run, owner, identifier,
+                                   self._tokens[owner], self._heads)
+            except Exception as e:  # noqa: BLE001 — one owner is one named gap
+                self.unread[owner] = f"its search failed: {e}"
+                return None
+            if hit:
+                return hit
+        return None
+
+
+def urgent_open_pr_reader() -> OpenPrReader:
+    """A fresh `OpenPrReader` for one pass — the seam tests/conftest.py
+    replaces with one that reads every owner and finds nothing."""
+    return OpenPrReader()
+
+
+def left_for_person_note(identifier: str, reason: str) -> str:
+    """The card's one note — the first reason it was left, in plain words. It
+    opens with the card, never with `URGENT_FAST_PATH_OPENER`."""
+    return (
+        f"{identifier} is {LEFT_FOR_PERSON_NOTE}: {reason}. The sweep moves a "
+        "bug with a confirmed P0, P1 or P2, or a card raised to Urgent, from "
+        "Intake to Planning on its own, and it leaves a card alone while it "
+        f"carries the `{HAND_BUILT_LABEL}` label or an open pull request in "
+        "any of the fleet's repositories names it — and while any of those "
+        "repositories could not be read. Once neither holds and every one was "
+        "read, the next sweep treats the card as it treats any other "
+        "(DRE-11319)."
+    )
+
+
+def unread_note(identifier: str, owners: str) -> str:
+    """The note a card gets when the sweep could not check every owner. It
+    says what the sweep does not know — never that a person is building the
+    card — and opens with the card, never with `URGENT_FAST_PATH_OPENER`."""
+    return (
+        f"{identifier} is {UNREAD_NOTE}: the open pull requests of {owners} "
+        "could not be read, so whether one names this card is unknown, and the "
+        "sweep never moves a card on a read that did not look everywhere. The "
+        "sweep moves a bug with a confirmed P0, P1 or P2, or a card raised to "
+        "Urgent, from Intake to Planning on its own unless a person is already "
+        f"building it — it carries the `{HAND_BUILT_LABEL}` label, or an open "
+        "pull request names it. The next sweep that reads every repository "
+        "decides the card again (DRE-11319)."
+    )
+
+
+def _post_once(card: dict, phrase: str, note: str) -> None:
+    """Post `note` on `card` unless a comment carrying `phrase` is already
+    there — in the board's comment window or a fresh read of the card's
+    comments (`linear_ops.comment_bodies`, as `move_hand_built_to_review`
+    reads them). Nothing is posted when that read fails, because whether it
+    was already said is then unknown."""
+    ident = card["identifier"]
+    if any(phrase in body for body in card_comment_bodies(card)):
+        return
+    try:
+        said = linear_ops.comment_bodies(ident)
+    except linear_ops.LinearRateLimited:
+        raise  # the run's own exit code (DRE-2923)
+    except linear_ops.LinearError as e:
+        _degrade("urgent-fast-path", f"{ident}'s comments", e,
+                 then="no note posted; the card is still left in Intake")
+        return
+    if any(phrase in body for body in said):
+        return
+    try:
+        linear_ops.cmd_comment(ident, note)
+    except linear_ops.LinearRateLimited:
+        raise
+    except linear_ops.LinearError as e:
+        _write_failures.append(f"{ident} left in Intake: the note: {e}")
+        print(f"ERROR: {URGENT_FAST_PATH_OPENER}: {ident}'s note could not be "
+              f"posted: {e}", file=sys.stderr)
+
+
+def _leave_for_person(card: dict, reason: str) -> None:
+    """Say on the run log, every pass, that `card` is left in Intake for the
+    person building it and why; and say it on the card ONCE, for ever.
+
+    The note is keyed on LEFT_FOR_PERSON_NOTE (`_post_once`)."""
+    ident = card["identifier"]
+    print(f"{URGENT_FAST_PATH_OPENER}: {ident} is {LEFT_FOR_PERSON_NOTE} — "
+          f"{reason}; not moved")
+    _post_once(card, LEFT_FOR_PERSON_NOTE, left_for_person_note(ident, reason))
+
+
+def _leave_unread(card: dict, unread: dict[str, str]) -> None:
+    """Say on the run log, every pass, that `card` is left in Intake because
+    an owner could not be read; and say it on the card ONCE, keyed on
+    UNREAD_NOTE — never as a person building it."""
+    ident = card["identifier"]
+    owners = "; ".join(f"{owner} ({why})" for owner, why in sorted(unread.items()))
+    print(f"{URGENT_FAST_PATH_OPENER}: {ident} is {UNREAD_NOTE} — the open pull "
+          f"requests of {owners} could not be read, and a card is never moved "
+          "on a read that did not look everywhere; not moved")
+    _post_once(card, UNREAD_NOTE, unread_note(ident, ", ".join(sorted(unread))))
+
+
+def _hand_built_label(card: dict) -> bool:
+    """The card carries HAND_BUILT_LABEL itself — the CEO's mark, read off
+    the snapshot. Not `hand_built`, which reads every person mark."""
+    return HAND_BUILT_LABEL.lower() in {
+        (lbl.get("name") or "").lower()
+        for lbl in (card.get("labels") or {}).get("nodes", [])}
+
+
 def _card_number(identifier: str) -> int:
     tail = identifier.rsplit("-", 1)[-1]
     return int(tail) if tail.isdigit() else 0
@@ -5204,6 +5580,20 @@ def advance_urgent_intake() -> set[str]:
             print(f"{tag}: {ident} was sent back from Green Light and parked "
                   "here — it waits for a person, never the fast path")
             continue
+        if polish_list.labeled((card.get("labels") or {}).get("nodes")):
+            # On its project's polish list (DRE-10831): never moved by the fast
+            # path, in any stage — no stage is read here, so every repo's
+            # sweep gives the same answer. Off the snapshot, for no request,
+            # before the history read; the groomer still reads it each morning.
+            print(f"{tag}: {ident} polish-list — on its project's polish list; "
+                  "the fast path never moves a polish card, and a person "
+                  "removes the label to send it by Urgent")
+            continue
+        if _hand_built_label(card):
+            # A person is building it (DRE-11319): read off the snapshot, for
+            # no request, before the history read.
+            _leave_for_person(card, f"it carries the `{HAND_BUILT_LABEL}` label")
+            continue
         receipts = [
             _moment(node.get("createdAt"))
             for node in linear_ops.window_nodes(card.get("comments"))
@@ -5290,8 +5680,48 @@ def advance_urgent_intake() -> set[str]:
 
     recent = _recent_urgent_moves(datetime.now(UTC))
     eligible = [e for e in eligible if e[1] not in recent]
-    budget = max(0, URGENT_SWEEP_CAP - len(recent))
     by_ident = {card["identifier"]: card for card in candidates}
+    budget = max(0, URGENT_SWEEP_CAP - len(recent))
+
+    # A card a batch absorbed rides in its batch's pull request (DRE-10831):
+    # held when an open card of the SAME `repo:` names it on its `Batch
+    # closes:` line. One fresh read per pass across every configured team,
+    # made only here — never off the snapshot, and never a stage read: a
+    # batch line is written only in a `prelaunch` project, so every repo's
+    # sweep holds the card alike. It waits for the exclusions and the recent
+    # moves above, so it is not spent on a pass that can move nothing: none
+    # when every card was excluded or moved lately, and none when the
+    # fleet's count is spent and no confirmed bug may go past it (each such
+    # card waits for the next sweep, which asks again). A failed read raises,
+    # as the reads above do. Decided before any receipt, so a held card
+    # spends no slot.
+    if eligible and (budget > 0 or any(e[1] in levels for e in eligible)):
+        riding: dict[tuple[str, str], str] = {}
+        for node in linear_ops.gql_paged(
+                _URGENT_BATCH_LINES_QUERY, {"teams": linear_teams.team_keys()}):
+            if ((node.get("state") or {}).get("type")) in ("completed", "canceled"):
+                continue
+            batch_repo = card_repo(node)
+            if batch_repo is None:
+                continue
+            for named in batch_cards.parse(node.get("description")).ids:
+                if named != node.get("identifier"):
+                    riding.setdefault((named, batch_repo), node.get("identifier"))
+        kept_eligible = []
+        for entry in eligible:
+            ident = entry[1]
+            repo = card_repo(by_ident[ident])
+            batch = riding.get((ident, repo)) if repo is not None else None
+            if batch:
+                print(f"{tag}: {ident} rides in {batch} — named on its Batch "
+                      "closes: line; left in Intake for the batch's pull "
+                      "request to close")
+                continue
+            kept_eligible.append(entry)
+        if not kept_eligible:
+            print(f"{tag}: every eligible card rides in a batch — nothing to move")
+            return moved
+        eligible = kept_eligible
     # A confirmed P0 or P1 skips the per-sweep count (DRE-10069): it takes a
     # slot while one is left, as any card does, and is moved past the count
     # once none is. Every rule above has already decided it, and the live
@@ -5302,16 +5732,43 @@ def advance_urgent_intake() -> set[str]:
     taking: list[tuple[datetime, str]] = []
     waiting: list[tuple[datetime, str]] = []
     past: set[str] = set()  # of `taking` — moved past the count
+    # A card a person is already building is left where they put it
+    # (DRE-11319), read only for a card this pass would move — GitHub's
+    # search limit is per minute, and the cap bounds the moves, not this
+    # list. A card left for a person takes no slot, so the next is read in
+    # its place. Once an owner is unread nothing moves; a card that would
+    # have taken a slot is left and holds it, so the walk still ends.
+    reader: OpenPrReader | None = None
+    said_unread: set[str] = set()  # owners already on the DEGRADED ledger
+    held_slots = 0  # slots held by cards left on an unread owner
     for entry in eligible:
-        if len(taking) - len(past) < budget:
-            taking.append(entry)
-        elif entry[1] in skips:
-            taking.append(entry)
-            past.add(entry[1])
-        else:
+        ident = entry[1]
+        in_slot = len(taking) - len(past) + held_slots < budget
+        if not in_slot and ident not in skips:
             waiting.append(entry)
-            if entry[1] in kept:
-                print(bug_skip_kept_line(entry[1], *kept[entry[1]]))
+            if ident in kept:
+                print(bug_skip_kept_line(ident, *kept[ident]))
+            continue
+        if reader is None:
+            reader = urgent_open_pr_reader()
+        held = reader.held(ident)
+        for owner in sorted(set(reader.unread) - said_unread):
+            _degrade("urgent-fast-path", f"open pull requests of {owner}",
+                     reader.unread[owner],
+                     then="no card is moved this pass; read again next sweep")
+            said_unread.add(owner)
+        if held:
+            _leave_for_person(by_ident[ident],
+                              f"an open pull request already names it, {held}")
+            continue
+        if reader.unread:
+            _leave_unread(by_ident[ident], reader.unread)
+            if in_slot:
+                held_slots += 1
+            continue
+        taking.append(entry)
+        if not in_slot:
+            past.add(ident)
     posted = 0  # receipts this sweep posted, each one counted in the window
     for raised, ident in taking:
         # The receipt is a claim the cap counts, so a card the door's fleet
@@ -5883,7 +6340,9 @@ def pr_for(identifier: str) -> dict | None:
     # without it verdict_bound has nothing to compare and the carry never
     # fires, so the In Review sweep would re-review every carried head.
     # isDraft: the review lane nudges no draft (DRE-6423).
-    fields = "number,url,headRefName,state,comments,headRefOid,baseRefName,isDraft"
+    # author: a draft the worker bot opened and no run owns is marked ready
+    # (DRE-11613); a person's draft is left alone.
+    fields = "number,url,headRefName,state,comments,headRefOid,baseRefName,isDraft,author"
 
     def newest_match(out: str) -> dict | None:
         return card_pr.newest([
@@ -6321,6 +6780,21 @@ def critic_comment_bodies(pr: dict) -> list[str]:
     return [c.get("body") or "" for c in critic_comments(pr)]
 
 
+def newest_critic_verdict_approves(pr: dict) -> bool:
+    """Is the critic's NEWEST verdict on this pull request an APPROVE?
+
+    qa-bot-authored comments only (critic_comments, DRE-1998): a forged
+    APPROVE does not count, and a forged trailing non-APPROVE does not mask a
+    genuine one. One reading, shared by `fix_approved_but_red`, which
+    dispatches on it, and `refresh_stale_merge_refs`, which orders by it
+    (DRE-10707) — two copies are how two readers come to disagree about one
+    thread. It reads the comments the pull request carries, so a caller
+    whose listing may be cut short reads the thread whole first.
+    """
+    verdicts = critic_comment_bodies(pr)
+    return bool(verdicts) and "VERDICT: APPROVE" in verdicts[-1]
+
+
 def has_verdict(
     pr: dict,
     head_content_id: str | None = None,
@@ -6505,6 +6979,242 @@ def _review_nudge_draft_index(bodies: list[str], head: str) -> int:
     return -1
 
 
+# ── A draft nobody owns (DRE-11613) ──────────────────────────────────────────
+# The build agent opens its pull request as a draft at its "pushed, CI running"
+# step. A run that dies after that leaves a draft everything else reads as a
+# person's work in progress: the critic and the fix loop skip it (DRE-5801),
+# the gate never merges it, the run's own re-run is skipped as a duplicate
+# because the pull request is open (`dedupe_dispatch.py gate`), and this sweep
+# said only once that it is a draft (DRE-6423). DeltaSolv DRE-11200's #629 sat
+# so until a person marked it ready; agent-bureau DRE-11134's #5171 sat five
+# days In Review with a medic `fix-path` receipt nobody could act on.
+#
+# So the review-lane branch asks first whether the draft is an ORPHAN, and if
+# it is, marks it ready — what `push_rescue.py` already does for a dead run
+# that opened no pull request — and starts the critic. Every condition fails
+# closed: anything unread leaves the draft to today's one note.
+
+#: What `blocker_branch_pr.pr_body(..., legacy=True)` opens its second
+#: paragraph with: the held-branch draft that waits on a person's decision in
+#: Green Light, where marking it ready IS that decision.
+HELD_BRANCH_DRAFT_OPENING = "OPENED AS A DRAFT BY THE SWEEP"
+
+#: The pull request's body and every `ConvertToDraftEvent`'s actor, in one read.
+#: A pull request converted to draft more than a page's worth of times is not
+#: read as whole (`hasNextPage`), and so is never an orphan.
+_DRAFT_TIMELINE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      body
+      timelineItems(itemTypes: [CONVERT_TO_DRAFT_EVENT], first: 100) {
+        pageInfo { hasNextPage }
+        nodes { ... on ConvertToDraftEvent { actor { login } } }
+      }
+    }
+  }
+}
+"""
+
+
+def is_worker_pool_login(login: str | None) -> bool:
+    """Is this GitHub login one of the pipeline's worker bots
+    (`WORKER_BOT_POOL_LOGINS`)? gh reports an App author as `app/<slug>`, the
+    REST shape adds `[bot]` and GraphQL neither — normalised the way
+    `is_dependabot_pr` normalises dependabot's. An empty login (a deleted
+    account, an unread author) is nobody's bot."""
+    bare = (login or "").removeprefix("app/").removesuffix("[bot]")
+    return bool(bare) and bare in WORKER_BOT_POOL_LOGINS
+
+
+def held_branch_draft(body: str | None) -> bool:
+    """Is this the legacy held-branch draft `blocker_branch_pr.py` opens? Read
+    off the body's second paragraph, where that writer puts its opening."""
+    paragraphs = re.split(r"\n[ \t]*\n", (body or "").replace("\r\n", "\n"))
+    return (len(paragraphs) > 1
+            and paragraphs[1].lstrip().startswith(HELD_BRANCH_DRAFT_OPENING))
+
+
+def orphan_draft_already_picked_up(card: dict, number: int | None) -> bool:
+    """Does the card already carry this pull request's `orphan-draft-ready
+    #<number>` line? Read off the comments the sweep already holds, the way
+    `review_nudge_draft_standing` reads its own note, with the number read
+    whole so #62's line is not #629's. It caps the pick-up at once per pull
+    request: anything that puts the pull request back into draft afterwards,
+    a bot included, gets the one draft note instead of a fresh ready mark and
+    critic start every sweep."""
+    if number is None:
+        return False
+    line = re.compile(rf"{re.escape(ORPHAN_DRAFT_READY_KEY)} #{int(number)}(?!\d)")
+    return any(line.search(body) for body in card_comment_bodies(card))
+
+
+def _draft_body_and_converters(number: int) -> tuple[str, list[str | None]]:
+    """The pull request's body and the login of every actor that converted it
+    to draft (None for an actor GitHub no longer names). Raises
+    ReconcileReadError when the answer cannot be read whole."""
+    owner, _, name = REPO.partition("/")
+    out = gh_read("api", "graphql", "-f", f"query={_DRAFT_TIMELINE_QUERY}",
+                  "-f", f"owner={owner}", "-f", f"name={name}",
+                  "-F", f"number={number}")
+    try:
+        data = json.loads(out or "{}")
+        if data.get("errors"):
+            raise ReconcileReadError(f"PR #{number}'s timeline read answered errors")
+        pull = data["data"]["repository"]["pullRequest"]
+        items = pull["timelineItems"]
+        if (items.get("pageInfo") or {}).get("hasNextPage"):
+            raise ReconcileReadError(
+                f"PR #{number}'s draft conversions run past one page")
+        nodes = items.get("nodes") or []
+        if not isinstance(nodes, list):
+            raise TypeError(f"nodes is {type(nodes).__name__}, not a list")
+        actors = [((node or {}).get("actor") or {}).get("login") for node in nodes]
+        body = pull.get("body") or ""
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        # Every read of the answer sits inside this one guard: a connection
+        # GitHub answered null, or any other shape, refuses this card rather
+        # than ending the sweep for every card.
+        raise ReconcileReadError(
+            f"PR #{number}'s timeline answered an unreadable shape ({e})") from e
+    return body, actors
+
+
+def orphan_draft_refusal(card: dict, pr: dict) -> str:
+    """Why this pull request is NOT an orphaned draft, or '' when it is.
+
+    An orphan only when ALL of these hold (DRE-11613): it is open, a draft, on
+    the card's own `agent/<CARD>-…` branch; a worker bot wrote it; no build run
+    for the card is queued or in progress, read the way the dead-run branch
+    reads it (`agent_run_alive`), and read at all; the card carries neither
+    `needs-human` nor an open `🔬 proof-waiting` hold, nor this pull request's
+    own `orphan-draft-ready` line, so a draft is picked up once and a second
+    trip to draft keeps the ordinary note; no person converted it to draft;
+    and it is not the sweep's held-branch draft. The cheap tests go
+    first, so a person's draft costs no request. Every read that fails is a
+    refusal, and is recorded on `_read_failures`."""
+    ident = card["identifier"]
+    number = pr.get("number")
+    head_ref = pr.get("headRefName") or ""
+    if (pr.get("state") or "").upper() != "OPEN" or not pr.get("isDraft"):
+        return "it is not an open draft"
+    if not (card_branch(head_ref) and card_pr.matches_card(head_ref, ident)):
+        return f"its branch {head_ref!r} is not the card's own agent/{ident}-… branch"
+    login = (pr.get("author") or {}).get("login")
+    if not is_worker_pool_login(login):
+        return f"its author ({login or 'unread'}) is not one of the pipeline's worker bots"
+    labels = {(lbl.get("name") or "").lower()
+              for lbl in (card.get("labels") or {}).get("nodes", [])}
+    if HOLD_LABEL in labels:
+        return f"the card carries '{HOLD_LABEL}'"
+    if orphan_draft_already_picked_up(card, number):
+        return (f"the sweep already marked it ready once ({ORPHAN_DRAFT_READY_KEY} "
+                f"#{number}), so its trip back to draft is left to a person")
+    try:
+        holds = _proof_open_holds(card)
+    except ReconcileReadError as e:
+        _read_failures.append(f"{ident} orphan-draft holds: {e}")
+        return f"the card's holds could not be read ({e})"
+    if holds:
+        return f"the card has an open {PROOF_WAITING_TAG} hold"
+    # agent_run_alive reads an unreadable run status as "ask the receipts"; an
+    # unreadable status is recorded on _read_failures, and is a refusal here.
+    reads_before = len(_read_failures)
+    try:
+        alive = agent_run_alive(ident)
+    except Exception as e:  # noqa: BLE001 — an unread card is not a dead run
+        _read_failures.append(f"{ident} orphan-draft liveness: {e}")
+        return f"whether a build run is alive could not be read ({e})"
+    if alive:
+        return "a build run for the card is still queued or in progress"
+    if len(_read_failures) > reads_before:
+        return "whether a build run is alive could not be read from GitHub"
+    refusal = build_run_refusal(ident)
+    if refusal:
+        return refusal
+    try:
+        body, converters = _draft_body_and_converters(number)
+    except ReconcileReadError as e:
+        _read_failures.append(f"{ident} orphan-draft timeline: {e}")
+        return f"its timeline could not be read ({e})"
+    people = [who for who in converters if not is_worker_pool_login(who)]
+    if people:
+        return f"a person ({people[0] or 'an unnamed account'}) converted it to draft"
+    if held_branch_draft(body):
+        return ("it is the sweep's held-branch draft, waiting on a person's "
+                "decision in Green Light")
+    return ""
+
+
+def _gh_write(*args: str) -> tuple[int, str]:
+    """One gh write on the sweep's own App token (GH_TOKEN): its exit code and
+    the head of its stderr. Never raises; the caller records a refusal."""
+    p = subprocess.run(  # nosec B603 B607 — fixed-arg gh call, shell=False
+        ["gh", *args], capture_output=True, text=True, check=False,
+    )
+    return p.returncode, p.stderr.strip()[:400]
+
+
+def mark_pr_ready(number: int) -> bool:
+    """Mark the draft ready for review, and read `isDraft` back. True only on
+    a read-back of `false`; a refused write, an unread read-back or a pull
+    request still a draft is recorded on `_write_failures`, so the sweep goes
+    red and the next one tries again."""
+    rc, err = _gh_write("pr", "ready", str(number), "--repo", REPO)
+    if rc != 0:
+        failure = f"orphan draft: marking PR #{number} ready failed rc={rc}: {err}"
+    else:
+        try:
+            out = gh_read("pr", "view", str(number), "--repo", REPO, "--json", "isDraft")
+            still = json.loads(out or "{}").get("isDraft")
+        except (ReconcileReadError, ValueError, AttributeError) as e:
+            still = f"unread ({e})"
+        if still is False:
+            return True
+        failure = (f"orphan draft: PR #{number} was marked ready but reads back "
+                   f"isDraft={still!r} — not confirmed")
+    _write_failures.append(failure)
+    print(f"ERROR: {failure}", file=sys.stderr)
+    return False
+
+
+def pick_up_orphan_draft(card: dict, pr: dict) -> bool:
+    """DRE-11613: True when this draft was an orphan and the sweep acted on it
+    — marked it ready, started the critic and said so in one card line — or
+    tried to, and recorded the refusal for the next sweep. False when it is
+    not an orphan, and today's one `review-nudge-draft` note is the caller's.
+    """
+    ident = card["identifier"]
+    number = pr["number"]
+    why = orphan_draft_refusal(card, pr)
+    if why:
+        print(f"orphan-draft: {ident} PR #{number} is left as a draft — {why}")
+        return False
+    if not mark_pr_ready(number):
+        return True
+    # GitHub's ready_for_review event is not relied on: a product repo's
+    # review stub may not list it. The critic's per-pull-request concurrency
+    # group collapses a second start into one review.
+    started = _nudge(review_workflow(), number)
+    run_id = dedupe_dispatch.heartbeat_run_id(card_comment_bodies(card))
+    if run_id:
+        ended = (f"the build run that opened this draft has ended "
+                 f"(https://github.com/{REPO}/actions/runs/{run_id})")
+    else:
+        ended = ("no build run could be read off the card as the one that "
+                 "opened this draft")
+    critic = ("the critic was started" if started else
+              "starting the critic failed, so the sweep's review nudge re-triggers it")
+    linear_ops.cmd_comment(
+        ident,
+        f"🧹 Reconcile: {ORPHAN_DRAFT_READY_KEY} #{number} — {ended} and no run "
+        f"owns it, so it was marked ready for review and {critic}.",
+    )
+    print(f"orphan-draft: {ident} PR #{number} marked ready; critic "
+          f"{'started' if started else 'NOT started'}")
+    return True
+
+
 def review_nudge_draft_standing(card: dict, head: str) -> bool:
     """A draft notice for `head` stands on the card newer than its newest
     review or gate receipt for that head, so the draft is already said
@@ -6554,10 +7264,20 @@ def stacked_base_hold(pr: dict) -> str | None:
     head's budget on one: no gate nudge, no receipt, no cap, no park. A
     stack can wait on its parent for hours, and three sweeps at the cap
     would otherwise ask the CEO a review-cap question that is not his. Once
-    the base moves — GitHub retargets the child when the parent merges with
-    --delete-branch, and the head does not move — the note names a base the
-    pull request no longer has, and the nudge resumes at the head's unspent
-    budget. The UNKNOWN hold is not this one: a re-read can answer it."""
+    the base moves — when the parent merges, the merge gate retargets the
+    child onto the parent's own base before it deletes the parent's branch,
+    deletes the branch only once GitHub confirms the retarget, and the head
+    does not move (DRE-10780, scripts/branch_cleanup.py) — the note names a
+    base the pull request no longer has, and the nudge resumes at the head's
+    unspent budget. When the retarget failed, the branch is kept: the pull
+    request stays based on it and held, the review lane still spends nothing
+    on it because a re-trigger cannot retarget it, and the gate's
+    `⛓️ retarget-failed:` comment on its card says so and names the base to
+    change it to; once a person changes the base, the nudge resumes as for
+    any retargeted stack. The one case no note reports is a listing of
+    dependents that failed three times: no dependent is known, so the branch
+    stays and only the gate's log line names the failed read. The UNKNOWN
+    hold is not this one: a re-read can answer it."""
     line = gate_hold_note_line(pr)
     head = pr.get("headRefOid") or ""
     found = _GATE_HOLD_NOTE_RE.search(line or "")
@@ -6567,6 +7287,104 @@ def stacked_base_hold(pr: dict) -> str | None:
     if not base or base != pr.get("baseRefName"):
         return None
     return base
+
+
+#: What the gate's closed-form stack note opens with, after its ⏸️ badge
+#: (DRE-10779, `merge_gate.stack_mark`): a head-bound hold on a branch that
+#: carries work the critic rejected on a pull request closed without merging.
+REJECTED_CARRY_NOTE_MARKER = "Merge gate: held @"
+
+#: The closed-form marker whole, with the ` — <reason>` the note appends
+#: (scripts/evaluate_and_merge.sh). `<#list>` is written as `stacked_on=`
+#: writes it: `#348`, or `#348, #350`.
+_REJECTED_CARRY_NOTE_RE = re.compile(
+    re.escape(REJECTED_CARRY_NOTE_MARKER)
+    + r"(?P<sha>[0-9a-f]{40}) for (?P<named>#\d+(?:, #\d+)*) until the "
+    r"rejected commits are fixed or dropped(?: — .*)?")
+
+#: How the note's reason names a rejected pull request closed without merging
+#: (`merge_gate`'s rejected group, DRE-10779). The `<#list>` also carries the
+#: open pull requests held for their unapproved work (DRE-4103), and one of
+#: those closing says nothing about the rejection.
+_REJECTED_CLOSED_RE = re.compile(r"#(\d+) \(closed without merging\)")
+
+
+def carried_pr_state(number: int) -> str:
+    """GitHub's state for a pull request a closed-form stack note names —
+    `OPEN`, `CLOSED` (closed without merging) or `MERGED` (DRE-10802). Raises
+    ReconcileReadError when the read fails."""
+    return json.loads(gh_read(
+        "pr", "view", str(number), "--repo", REPO, "--json", "state",
+    )).get("state") or ""
+
+
+def _named_pr_still_closed(numbers: list[int]) -> bool:
+    """Is any pull request the note names as closed without merging still
+    closed, read live (DRE-10802)? One that reads CLOSED settles it. A read
+    that fails is said in one line and counts as no answer: unread is not
+    closed (standards/console-honesty.md rule 1)."""
+    for number in numbers:
+        try:
+            state = carried_pr_state(number)
+        except (ReconcileReadError, ValueError, AttributeError) as e:
+            print(f"review-nudge: the state of #{number}, named by the gate's "
+                  f"rejected-carry note, could not be read ({e}) — not read "
+                  "as the hold this pass")
+            continue
+        if state == "CLOSED":
+            return True
+    return False
+
+
+def rejected_carry_hold(pr: dict) -> str | None:
+    """The first line of the gate's newest closed-form stack note, when it is
+    bound to the pull request's head and a pull request it names is still
+    closed without merging — or None (DRE-10802).
+
+    The gate holds a branch that carries work the critic rejected on a pull
+    request closed without merging (DRE-10779), and only a new head clears
+    that hold: the branch made to carry the closed pull request's final head,
+    or rebuilt without its commits. A gate re-trigger on the same head reads
+    the same commits and holds again, so the review lane spends none on it and
+    holds the card for the operator on the first sweep that sees it. Read off
+    the comments the sweep already holds, qa-bot only and anchored on the
+    first line, as `gate_hold_note_line` reads, so a person quoting the note
+    is not it. The open form, `Merge gate: held for <#list> until approved`,
+    is not this hold: it clears as the open pull request's review goes on.
+
+    The note alone does not prove the hold still stands. A pull request it
+    names can be reopened, or reopened and merged, and the gate then holds
+    in the open form or not at all — but `gate_note.post_once` writes nothing
+    under a marker that already stands, so after a reopen the closed form
+    can stay the newest stack note on the thread. So a note bound to the
+    head is corroborated, the `stacked_base_hold` way: each pull request the
+    note names as closed without merging is read live, and the hold stands
+    only while one of them is `CLOSED`. The `<#list>` also names the open
+    pull requests held for their unapproved work (DRE-4103); one of those
+    closing is not the rejection standing, so it is not read. A note whose
+    reason names none of the list as closed without merging has every
+    number read, so an unreadable reason never lifts a real hold. All open
+    or merged, the gate has downgraded or lifted it, and the nudge resumes.
+    A read that fails is not taken as the hold either: the nudge goes on,
+    and the gate it re-triggers reads the stack itself. Nothing is read for
+    a note that is not bound to the head."""
+    head = pr.get("headRefOid") or ""
+    for comment in reversed(pr.get("comments") or []):
+        body = comment.get("body") or ""
+        if not is_qa_bot_comment(comment):
+            continue
+        if not merge_gate.opens_with_marker(body, REJECTED_CARRY_NOTE_MARKER):
+            continue
+        line = merge_gate.first_line(body)
+        found = _REJECTED_CARRY_NOTE_RE.fullmatch(
+            line[line.index(REJECTED_CARRY_NOTE_MARKER):])
+        if not (found and head and found.group("sha") == head):
+            return None
+        named = [int(n) for n in re.findall(r"#(\d+)", found.group("named"))]
+        closed = {int(n) for n in _REJECTED_CLOSED_RE.findall(line)}
+        rejected = [n for n in named if n in closed] or named
+        return line if _named_pr_still_closed(rejected) else None
+    return None
 
 
 def critic_token(pr: dict) -> str | None:
@@ -6673,7 +7491,7 @@ def waiting_proof_off_pr(card: dict, pr: dict | None) -> str | None:
 
 def hand_review_nudge_to_person(
     card: dict, pr: dict, tag: str, critic: str, verifier: str,
-    rerun_jobs: tuple = (),
+    rerun_jobs: tuple = (), carried_note: str | None = None,
 ) -> None:
     """REVIEW_NUDGE_CAP is spent on this head: dispatch nothing, hold the card
     In Review for the operator, and ask (DRE-5231, DRE-6181, DRE-6841,
@@ -6730,6 +7548,24 @@ def hand_review_nudge_to_person(
     the sweep already re-ran at the head, the jobs re-run this pass and that
     Verify run (DRE-9529); the question's Finding says so. Empty, the
     question is as it was.
+
+    `carried_note` is the first line of the gate's stack note holding this
+    head for a closed pull request's rejected work (`rejected_carry_hold`,
+    DRE-10802). The loop comes here with it on the FIRST sweep that sees it,
+    no re-trigger spent, and the held-card path passes it too, so a hold
+    finished on a later sweep asks the same question. With it the hold is
+    the same — the stamp, the label, the card kept In Review, once per head
+    under the same key — and the question and blocker are
+    `review_cap_question`'s rejected-carry variant: the branch is rebuilt as
+    the note says — merged up to the closed pull request's final head, which
+    the fix agent does on an Operator decision, or rebuilt without its
+    commits, which is a person's push — and the new head is what lifts the
+    hold. Its Finding counts the re-trigger receipts already on the card for
+    the head, the review's and the gate's together: none on the first pass,
+    more when the head was nudged before the lane read the gate's note. A
+    hold whose question or blocker is already posted is finished in the
+    variant that half says, whatever note is on the thread now, so the card
+    and the pull request never disagree.
     """
     if proof_record_owned_by_proof_run(card, pr, tag, critic):
         return
@@ -6745,7 +7581,13 @@ def hand_review_nudge_to_person(
         print(f"review-nudge: {ident} PR #{number} came back with no head sha — "
               "leaving the park to the next sweep")
         return
-    if REVIEW_NUDGE_CAP <= 0:
+    if carried_note:
+        print(
+            f"review-nudge: {ident} PR #{number} is held by the gate at {head} "
+            "for a closed pull request's rejected work — no re-trigger spent "
+            "this pass; handing to a person"
+        )
+    elif REVIEW_NUDGE_CAP <= 0:
         print(
             "review-nudge: REVIEW_NUDGE_CAP is 0 — the cap is off; "
             f"{ident} PR #{number} gets no re-trigger and goes to a person"
@@ -6755,11 +7597,12 @@ def hand_review_nudge_to_person(
             f"review-nudge: {ident} PR #{number} spent {REVIEW_NUDGE_CAP} "
             f"{tag} re-triggers on {head} — handing to a person"
         )
-    asked = any(
-        is_worker_bot_comment(c)
+    blockers = [
+        c.get("body") or "" for c in pr.get("comments") or []
+        if is_worker_bot_comment(c)
         and f"{REVIEW_NUDGE_CAP_KEY} @{head}" in (c.get("body") or "")
-        for c in pr.get("comments") or []
-    )
+    ]
+    asked = bool(blockers)
     labeled = any(
         (lbl.get("name") or "").lower() == HOLD_LABEL
         for lbl in (card.get("labels") or {}).get("nodes") or []
@@ -6775,7 +7618,13 @@ def hand_review_nudge_to_person(
     if not labeled:
         hold.apply(ident, "review-cap-spent", head, "reconcile.py")
     notice = f"🚨 {REVIEW_NUDGE_CAP_KEY} PR #{number} @{head}:"
-    told = any(notice in body for body in card_comment_bodies(card))
+    questions = [body for body in card_comment_bodies(card) if notice in body]
+    told = bool(questions)
+    if told or asked:
+        # The half already posted says which question this hold asks; the
+        # other half says the same (DRE-10802).
+        carried_note = review_cap_question.rejected_carry_note_in(
+            (questions or blockers)[0])
     if not (told and asked):
         key = _review_nudge_key(tag, head)
         receipts = [
@@ -6793,15 +7642,29 @@ def hand_review_nudge_to_person(
         )
         if rerun_jobs:
             evidence["rerun_jobs"] = tuple(rerun_jobs)
+        # Both budgets' receipts on the head: a head nudged for its review
+        # before a verdict was bound spent re-triggers too (DRE-10802).
+        both = (_review_nudge_key(REVIEW_NUDGE_KEY, head),
+                _review_nudge_key(GATE_NUDGE_KEY, head))
+        carried = dict(card=ident, pr_number=number, head=head, critic=critic,
+                       verifier=verifier, carried_note=carried_note,
+                       spent=sum(
+                           1 for node in linear_ops.window_nodes(
+                               card.get("comments"))
+                           if any(k in (node.get("body") or "") for k in both)))
         if told:
             print(f"review-nudge: {ident} already asked on the card for {head}")
         else:
             review_question = (
+                review_cap_question.compose_rejected_carry(**carried)
+                if carried_note else
                 review_cap_question.compose_proof_record(**evidence) if record
                 else review_cap_question.compose(**evidence))
             linear_ops.cmd_comment(ident, review_question)
         if not asked:
             review_blocker = (
+                review_cap_question.pr_blocker_rejected_carry(**carried)
+                if carried_note else
                 review_cap_question.pr_blocker_proof_record(**evidence)
                 if record else review_cap_question.pr_blocker(**evidence))
             if not _post_pr_note(number, review_blocker):
@@ -8730,6 +9593,7 @@ def epic_blockers_unmet(epic_identifier: str, *, release_at_build_done: bool = T
             released[blocker] = f"is a proof of built-out epic {parent}"
         _waiting_releases[epic_identifier] = released
         return False
+    _promotion_holds.pop(epic_identifier, None)
     # Every blocker is asked, not just the first: each is one read per pass at
     # most, and the log then names every one that holds.
     unbuilt = {blocker: _not_built_out(blocker, states[blocker]) for blocker in held}
@@ -8754,6 +9618,8 @@ def epic_blockers_unmet(epic_identifier: str, *, release_at_build_done: bool = T
             f"relation on {blocker} ({states[blocker]}) — {why}"
         )
     if holds:
+        # What it held, and only that, is what a start path names (DRE-11776).
+        _promotion_holds[epic_identifier] = {blocker: states[blocker] for blocker in holds}
         return True
     for blocker in held:
         if blocker in proofs:
@@ -8953,7 +9819,9 @@ def _released_by(states: dict[str, str], released: dict[str, str] | None = None,
 _EPIC_HOLD_OPENER = "⏸️ epic-waits:"
 _EPIC_HOLD_ACT = "epic-waits-on-blocker"
 #: The blockers the hold names: `… on its formal blocker(s) <id> (<state>), …. It is planned …`.
-_EPIC_HOLD_BLOCKERS = re.compile(r"formal blocker\(s\) (.*?)\. It is planned")
+#: The sweep's own hold on an approved epic it did not start reads `… It is
+#: started …` (DRE-11776).
+_EPIC_HOLD_BLOCKERS = re.compile(r"formal blocker\(s\) (.*?)\. It is (?:planned|started)")
 _CARD_ID = re.compile(r"\b[A-Z][A-Z0-9]*-\d+\b")
 #: The marker a hold carries when the planner named the blockers it could not
 #: plan past (DRE-10019, DRE-10020): `(planner-named: <ID>[, <ID>…])`.
@@ -10129,6 +10997,19 @@ def promote_ready(
     this pass could not read leaves the card in Queued for the next sweep;
     a release that has not happened on this repo leaves it in Queued too,
     said once on the card as `🧾 promotion-wait: observe-after-release`.
+
+    And a polish card waits while its project is pre-launch (DRE-10831). A
+    card wearing `polish_list.LABEL` while this repo's effective stage reads
+    `prelaunch` is left in Queued: one `promotion: <card> polish-list — `
+    line, nothing posted on the card (the label is its own explanation), and
+    never recorded as refused or held — a declared wait, as `observe-after`
+    is, which can rightly last weeks. The stage is read ONCE per pass, before
+    the loop, the way the merge gate reads it (`release_stage.read_repo`, the
+    default branch's head, on the sweep's own token), and only on a pass
+    holding one of this repo's labeled cards. A stage that cannot be read
+    reads `live` by the reader's own rule, so such a pass promotes a polish
+    card as any other. The freeze ends when the CEO marks the project `live`
+    or a person removes the label.
     """
     global _queued_cards
     # The clock is the pure half (DRE-4207); imported here because this pass is
@@ -10262,6 +11143,19 @@ def promote_ready(
         # The same set, less what just closed, for the full sweep's return
         # pass (DRE-6653): an epic waiting on a blocker is one of these.
         _backlog_epics.update(backlog_epics - closed)
+    # The polish freeze (DRE-10831): this repo's stage, read ONCE for the
+    # pass and never per card — and only when one of this repo's candidates
+    # wears the label, since no other card's promotion depends on it. A read
+    # that failed is `live` by the reader's own rule, so it holds nothing.
+    polish_stage = None
+    if any(card_repo(c) == REPO_SLUG
+           and polish_list.labeled((c.get("labels") or {}).get("nodes"))
+           for c in candidates):
+        polish_stage = release_stage.read_repo(REPO).stage
+
+    def polish_frozen(card: dict) -> bool:
+        return polish_list.frozen((card.get("labels") or {}).get("nodes"), polish_stage)
+
     # The skip (DRE-10069), asked of this repo's cards alone: another repo's
     # card is that repo's sweep's to count. A card in `kept` is said where
     # the cap holds it, below.
@@ -10300,6 +11194,12 @@ def promote_ready(
         if card_repo(card) != REPO_SLUG:
             continue  # deliberately silent: another repo's card, see above
         labels = [lbl["name"].lower() for lbl in card["labels"]["nodes"]]
+        # The polish freeze (DRE-10831): a declared wait, never a refusal —
+        # no `stand(...)`, no receipt on the card, and no slot taken.
+        if polish_frozen(card):
+            print(f"promotion: {card['identifier']} polish-list — "
+                  f"{polish_list.reason(REPO)}")
+            continue
         # The comments come free with the candidates query (DRE-2929), and two
         # gates below read them — the epic test and the verdict. One
         # comprehension, hoisted to the first of them.
@@ -10334,6 +11234,7 @@ def promote_ready(
                 unconsidered = [
                     c for c in candidates[index:]
                     if card_repo(c) == REPO_SLUG
+                    and not polish_frozen(c)
                     and not takes_no_slot(card_comment_bodies(c))
                     and open_agent_blocker(c) is None
                     and c["identifier"] not in skips
@@ -10935,6 +11836,32 @@ def promote_ready(
                       "held on it")
                 if reading.told is not None:
                     _surface_once(ident, reading.told[0], "\n\n".join(reading.told))
+        # The card's own `Waits for stable:` line (DRE-10856), asked of every
+        # card here, before the live re-check and the sign-in probe: a card
+        # that waits for bureau-pipeline's `stable` to carry a named merge
+        # stays in Queued, told once as `🧾 promotion-wait: waits-for-stable`.
+        # A declared wait, never `stand()`-ed. `scripts/stable_wait.py`.
+        # From any other repo it is read as the sibling reader, and a read
+        # that failed is recorded as the `Observe after:` wait records one.
+        stable = stable_wait.gate(card, run=_stable_wait_read,
+                                  issue=linear_ops.get_issue, say=_surface_once,
+                                  own=_stable_wait_own())
+        if not stable.promote:
+            print(stable.log)
+            if isinstance(stable.error, ReconcileRateLimited):
+                _degrade("waits-for-stable", card["identifier"], stable.error,
+                         then="left in Queued; the next sweep reads it again",
+                         state="rate-limited")
+            elif isinstance(stable.error, SiblingReaderMissing):
+                _degrade("waits-for-stable", card["identifier"], stable.error,
+                         then="left in Queued; a sweep that holds the sibling "
+                              "reader reads it")
+            elif stable.error is not None:
+                _read_failures.append(
+                    f"waits-for-stable on {card['identifier']}: {stable.error}")
+            continue
+        if stable.log is not None:
+            print(stable.log)
         # THE LIVE RE-CHECK (Stage 2 items 32 and 37, review C2/C3). When any
         # input to this promotion came from the read door — the candidate, or
         # the board the WIP budget was counted on — the card's whole predicate
@@ -11489,6 +12416,89 @@ def _redispatch_epic_start(ident: str, waited: float) -> None:
           f"re-dispatched the activate run at {REPO}")
 
 
+class _EpicRelationsUnread(Exception):
+    """An approved epic's own `blockedBy` relations could not be read; the
+    message says why (`epic_record_gap`)."""
+
+
+def epic_start_blockers(ident: str) -> dict[str, str] | None:
+    """Whether approved epic `ident`'s OWN blockers are met before a start
+    path moves it to In Progress (DRE-11776): None when they are, else the
+    open formal blockers that hold it, `{blocker: lane}` — empty when what
+    holds it is no relation of its own (a prose defect, a relation page not
+    read to the end), which the gate's `epic-gate:` line names.
+
+    The answer is the epic gate's, `epic_blockers_unmet(ident,
+    release_at_build_done=True)`, the rule the children's promotion already
+    applies to the same epic: a blocker that is Done, Canceled or Duplicate is
+    met, and so is an In Progress blocker epic that is built out or the proof
+    of an epic that is. Asking it here keeps both start paths from starting
+    an epic whose children the gate would then hold — a plan run spent and
+    nothing built (DRE-11776's 16 moves).
+
+    The blockers named are the ones the gate HELD (`_promotion_holds`), never
+    every open relation: a built-out blocker epic, or the proof of a built-out
+    epic, beside one that holds was released by the same gate, and naming it
+    would send the reader to finished work.
+
+    The relations come off the pass's epic record (`_fetch_epic_relations`),
+    and a record that cannot be read raises `_EpicRelationsUnread`: unknown is
+    not met, and the caller records the read failure.
+    """
+    relations = _fetch_epic_relations(ident)
+    if relations is None:
+        raise _EpicRelationsUnread(epic_record_gap(ident))
+    _promotion_holds.pop(ident, None)
+    if not epic_blockers_unmet(ident, release_at_build_done=True):
+        return None
+    return dict(sorted((_promotion_holds.get(ident) or {}).items()))
+
+
+def _named_blockers(blockers: dict[str, str]) -> str:
+    """`DRE-1 (Queued), DRE-2 (Intake)` — each open blocker and its lane."""
+    return ", ".join(f"{blocker} ({lane})" for blocker, lane in sorted(blockers.items()))
+
+
+def _say_epic_start_held(ident: str, blockers: dict[str, str]) -> None:
+    """Say ONCE on the card why approved epic `ident` was not started: one
+    `⏸️ epic-waits:` receipt under `epic-waits-on-blocker` naming each open
+    blocker and its lane (DRE-11776).
+
+    Not posted again while a standing hold naming the same blockers is on the
+    card (`_standing_hold`): the hold stands while the epic has moved to no
+    lane but the queue since, so an epic that still waits in Green Light is
+    told once. A different set of blockers is a new fact and is said. A hold
+    with no formal blocker to name is not posted — the gate's own line, and
+    the prose defect's own notice, say what holds it. A thread that cannot be
+    read posts nothing and is a read failure; a refused post is a write
+    failure. Neither stops the pass."""
+    if not blockers:
+        return
+    record = epic_records([ident]).get(ident) or {}
+    try:
+        standing = _standing_hold(ident, record)
+    except Exception as e:  # noqa: BLE001 — unknown is not "never said"
+        _read_failures.append(f"epic start {ident}: its thread: {e}")
+        print(f"ERROR: {ident}'s thread could not be read to tell whether its "
+              f"epic-waits hold stands ({e}) — no receipt posted", file=sys.stderr)
+        return
+    if standing is not None and standing == set(blockers):
+        return
+    body = (
+        f"{_EPIC_HOLD_OPENER} {ident} waits in {epic_cap.GREEN_LIGHT} on its formal "
+        f"blocker(s) {_named_blockers(blockers)}. It is started once none of them "
+        "holds it: each is Done, Canceled or Duplicate, an In Progress epic that "
+        "is built out, or the proof of an epic that is Done or built out. Until "
+        f"then the sweep does not move it to {epic_cap.IN_PROGRESS}, so no plan "
+        "run is spent on it; nothing is asked of anyone."
+    )
+    try:
+        linear_ops.cmd_comment(ident, pipeline_act.receipt(_EPIC_HOLD_ACT, body))
+    except Exception as e:  # noqa: BLE001 — reporting never stops the pass
+        _write_failures.append(f"{ident} epic-waits receipt: {e}")
+        print(f"ERROR: {ident}'s epic-waits receipt did not post: {e}", file=sys.stderr)
+
+
 def start_queued_epics(close_pass: bool = False) -> None:
     """Start the next waiting epics while the cap has room.
 
@@ -11501,13 +12511,22 @@ def start_queued_epics(close_pass: bool = False) -> None:
     again an epic a race started past the cap.
 
     The line is read first, so a pass with nobody waiting never counts the
-    fleet. Then the first `free` epics of the line, in its order, never
-    re-derived: each is re-read and must still be waiting, is moved, and the
+    fleet. Then the line, in its order, never re-derived, until `free` epics
+    are started: each is re-read and must still be waiting, is moved, and the
     move is confirmed before the receipt is posted. Anything else stops the
     pass — another sweep got there first, and the next pass re-reads; the
     next in line is never taken instead. The label stays on: the activate
     route removes it, and `tend_epic_queue` reads it as the start not taken.
     An In Progress epic is never moved here, whatever the count.
+
+    One exception to "never taken instead" (DRE-11776): after the re-read,
+    the epic's OWN blockers are asked (`epic_start_blockers`, the epic
+    gate's rule). An epic one of them still holds is not moved — its
+    children would be held anyway, and the move would spend a plan run for
+    nothing — so it waits where it is, its line names the blockers, its card
+    is told once (`_say_epic_start_held`), and the next in line is asked in
+    its place. Relations that cannot be read start nothing: a read failure,
+    and the pass stops.
 
     While the automatic start's switch is live (DRE-10075) a free slot is
     not enough: the admission limit must have room too, read once a pass
@@ -11562,7 +12581,10 @@ def start_queued_epics(close_pass: bool = False) -> None:
         print(f"epic-start: the admission limit has no room — {gate[1]}; "
               "nothing started")
         return
-    for place, queued in enumerate(waiting[:free], start=1):
+    started = 0
+    for place, queued in enumerate(waiting, start=1):
+        if started >= free:
+            break
         ident = queued.get("identifier") or ""
         try:
             fresh = linear_ops.get_issue(ident, fresh=True)
@@ -11575,6 +12597,21 @@ def start_queued_epics(close_pass: bool = False) -> None:
             print(f"epic-start: {ident} is no longer waiting ({lane}) — another "
                   "sweep got there first; stopped this pass")
             return
+        # Its own blockers first (DRE-11776): an epic the gate would hold
+        # waits where it is, and the next in line is asked in its place.
+        try:
+            blockers = epic_start_blockers(ident)
+        except _EpicRelationsUnread as e:
+            _read_failures.append(f"epic start {ident}: its blockedBy relations: {e}")
+            print(f"ERROR: start_queued_epics: {ident}'s blockedBy relations could "
+                  f"not be read ({e}) — not started; stopped this pass", file=sys.stderr)
+            return
+        if blockers is not None:
+            print(f"epic-start: {ident} waits on its blocker "
+                  f"{_named_blockers(blockers) or '(see its epic-gate line)'} — not "
+                  "started; the next in line is asked")
+            _say_epic_start_held(ident, blockers)
+            continue
         try:
             linear_ops.cmd_advance(ident, epic_cap.IN_PROGRESS, epic_cap.GREEN_LIGHT)
             if card_state(ident) != epic_cap.IN_PROGRESS:
@@ -11582,6 +12619,7 @@ def start_queued_epics(close_pass: bool = False) -> None:
                       "this pass")
                 return
             in_motion += 1
+            started += 1
             linear_ops.cmd_comment(ident, pipeline_act.receipt(
                 epic_cap.STARTED_ACT, epic_cap.started_receipt(place, in_motion, cap)))
         except Exception as e:  # noqa: BLE001 — one epic's write stops the pass, not the sweep
@@ -11881,6 +12919,7 @@ def _start_auto_epics() -> None:
     decisions = _shadow_decisions(green, count, admission_cap, fleet=fleet)
     cap, before = fleet["cap"], len(fleet["in_motion"])
     answers = []
+    on_blocker = 0
     for ident, decision in decisions:
         if decision.answer == auto_start.START:
             started = answers.count(auto_start.START)
@@ -11894,6 +12933,25 @@ def _start_auto_epics() -> None:
                 # each start already, and this holds whatever a read got wrong.
                 decision = auto_start.at_cap(cap)
             else:
+                # Its own blockers first (DRE-11776): none of the five
+                # conditions reads one, and the epic gate would hold every
+                # child of an epic one still holds.
+                try:
+                    blockers = epic_start_blockers(ident)
+                except _EpicRelationsUnread as e:
+                    _read_failures.append(
+                        f"automatic epic start {ident}: its blockedBy relations: {e}")
+                    print(f"ERROR: start_auto_epics: {ident}'s blockedBy relations "
+                          f"could not be read ({e}) — not started; stopped this pass",
+                          file=sys.stderr)
+                    return
+                if blockers is not None:
+                    on_blocker += 1
+                    print(f"{auto_start.TAG} {ident} waits on its blocker "
+                          f"{_named_blockers(blockers) or '(see its epic-gate line)'} "
+                          "— left waiting, not started")
+                    _say_epic_start_held(ident, blockers)
+                    continue
                 try:
                     _auto_start_one(ident, decision, before + started + 1, cap)
                 except _AutoStartStopped:
@@ -11901,8 +12959,9 @@ def _start_auto_epics() -> None:
         answers.append(decision.answer)
         print(auto_start.live_line(ident, decision))
     started = answers.count(auto_start.START)
-    print(f"{auto_start.TAG} live — {len(answers)} decided, {started} started, "
-          f"{answers.count(auto_start.QUEUE)} queued, "
+    waits = f"{on_blocker} waiting on a blocker, " if on_blocker else ""
+    print(f"{auto_start.TAG} live — {len(answers) + on_blocker} decided, {started} "
+          f"started, {answers.count(auto_start.QUEUE)} queued, {waits}"
           f"{answers.count(auto_start.CEO)} left for the CEO; "
           f"{before + started} of {cap} in motion")
 
@@ -11929,6 +12988,15 @@ def start_auto_epics() -> None:
     admission gate again. An epic decided `queue` or `ceo` is not written to.
     A decision read that fails prints one line naming it and starts nothing:
     it is not a write failure and does not turn the sweep red.
+
+    Before an epic decided `start` is moved, its OWN blockers are asked
+    (`epic_start_blockers`, DRE-11776), which none of the five conditions
+    reads. An epic one of them still holds is not written to beyond one
+    `⏸️ epic-waits:` receipt (`_say_epic_start_held`): its line reads
+    `auto-start: DRE-N waits on its blocker <id> (<lane>) — left waiting, not
+    started`, and the summary counts it as `<b> waiting on a blocker`, never
+    as started. Relations that cannot be read are a read failure and stop the
+    pass, the way a failed fresh re-read does.
 
     A confirmed P0 or P1 bug (`auto_start.BUG_SKIP`, DRE-10068) is started
     past the fleet's cap: the cap is not checked again for it, its receipt is
@@ -12104,21 +13172,137 @@ def fix_lane_state() -> FixLane | None:
     return FixLane(by_pr, unattributed)
 
 
+def _draft_conflict_waiting(pr: dict) -> bool:
+    """True when `pr` is a conflicted DRAFT whose waiting line already stands
+    (DRE-10791), so a dispatch would end at `resolve_fix_pr.sh` step 6b with
+    no work. Asked of `fix_budget.draft_conflict_note_standing(...)`, the
+    reader step 6b asks before it posts, over the worker pool's comments
+    (the line is posted from whichever slot the run held). A draft with no
+    line yet is still dispatched once, because that run is what posts it:
+    a blanket draft skip would silence the one thing the card says."""
+    return bool(pr.get("isDraft")) and fix_budget.draft_conflict_note_standing(
+        pr.get("comments") or [], is_worker_pool_comment)
+
+
+#: The pull requests this pass has dispatched to the conflict round
+#: (DRE-10898). Pass-wide, never per `FixLane`: the conflict pass and the
+#: stale-merge-ref refresh each read their own lane, and a run dispatched
+#: seconds earlier is still queued with no job name, so the second lane
+#: cannot attribute it and would queue a second fix agent on one branch.
+#: Emptied by `reset_sweep_cards()` at the top of every pass.
+_conflict_dispatched: set[int] = set()
+
+
 def _dispatch_conflict_fix(pr: dict, lane: FixLane) -> None:
-    """Dispatch the fix agent for one DIRTY agent PR (human-park + per-PR
-    busy gated)."""
+    """Dispatch the fix agent for one agent PR the conflict round owns — a
+    DIRTY one, or one the drawing reader declined a server-side merge of
+    (DRE-10898) — human-park + per-PR busy gated, and a waiting draft
+    skipped (DRE-10791). The dispatch line names the state the PR reads.
+    At most once per PR per pass, whichever phase asks (`_conflict_dispatched`)."""
+    if _draft_conflict_waiting(pr):
+        print(
+            f"conflict sweep: PR #{pr['number']} is a draft whose conflict "
+            "round waits until it is marked ready — its waiting line stands, "
+            "so not dispatching (DRE-10791)"
+        )
+        return
     if fix_dispatch_blocked(pr):
         return  # human-parked card (DRE-2024) — the loop is over
     reason = lane.defer_reason(pr["number"])
     if reason:
         print(reason)
         return
+    if pr["number"] in _conflict_dispatched:
+        print(
+            f"conflict sweep: PR #{pr['number']} was already dispatched to the "
+            "conflict round this pass — not dispatching a second agent onto one branch"
+        )
+        return
     if fix_agent_absent_hold(pr):
         return  # no fix agent in this repo — a person is told once (DRE-4378)
-    print(f"conflict: PR #{pr['number']} ({pr['headRefName']}) DIRTY — dispatching fix agent")
+    state = pr.get("mergeStateStatus") or "DIRTY"
+    print(f"conflict: PR #{pr['number']} ({pr['headRefName']}) {state} — dispatching fix agent")
     gh_dispatch("workflow", "run", fix_workflow(), "--repo", REPO,
                 "-f", f"pr_number={pr['number']}")
     lane.record_dispatch(pr["number"])
+    _conflict_dispatched.add(pr["number"])
+
+
+#: The check conclusions (or status-context states) that read red on
+#: `statusCheckRollup`, upper-cased (DRE-10898). Written once, here:
+#: hygiene's `RED` is this set, read off this module.
+ROLLUP_RED = frozenset({"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED",
+                        "STARTUP_FAILURE", "ERROR"})
+
+
+def _rollup_red(pr: dict) -> bool:
+    """True when a check on the PR's `statusCheckRollup` reads red."""
+    return any(
+        isinstance(c, dict)
+        and (c.get("conclusion") or c.get("state") or "").upper() in ROLLUP_RED
+        for c in pr.get("statusCheckRollup") or []
+    )
+
+
+def _server_merge_read(endpoint: str):
+    """`server_merge_check.decide`'s `read`, through the sweep's read seam
+    (DRE-10898): `gh_read`, so the reads ride the read token and its retry.
+    An HTTP 404 is `NotFound` — a base with no declaration answers `clear`
+    after one read — and every other failure, or an answer that is not
+    JSON, is `Unreadable`, which the reader answers `unknown`."""
+    try:
+        out = gh_read("api", endpoint)
+    except ReconcileReadError as e:
+        if "HTTP 404" in str(e):
+            raise server_merge_check.NotFound(str(e)) from None
+        raise server_merge_check.Unreadable(str(e)) from None
+    try:
+        return json.loads(out)
+    except ValueError as e:
+        raise server_merge_check.Unreadable(
+            f"gh api {endpoint} did not answer JSON ({e})") from None
+
+
+#: The drawing reader's answers this pass, by (repo, base, head sha)
+#: (DRE-10898): the conflict pass and the stale-merge-ref refresh can ask
+#: about the same pull request in one pass, and the answer costs up to three
+#: reads. Emptied by `reset_sweep_cards()` at the top of every pass, so the
+#: next pass reads again.
+_server_merge_answers: dict[tuple[str, str, str], object] = {}
+
+
+def _server_merge_answer(pr: dict):
+    """Would GitHub's server-side merge of this PR's base merge a declared
+    drawing both sides changed? `server_merge_check`'s answer (DRE-10895),
+    read once per pass for one (base, head)."""
+    key = (REPO, pr["baseRefName"], pr["headRefOid"])
+    if key not in _server_merge_answers:
+        _server_merge_answers[key] = server_merge_check.decide(
+            REPO, pr["baseRefName"], pr["headRefOid"], _server_merge_read)
+    return _server_merge_answers[key]
+
+
+def _server_merge_unknown_line(number, answer, then: str) -> str:
+    return (f"{server_merge_check.LOG_PREFIX} PR #{number} — whether a declared "
+            f"drawing changed on both sides could not be read ({answer.reason}); "
+            f"{then}, and the next sweep reads again")
+
+
+class _LazyFixLane:
+    """`fix_lane_state()`, read at most once per pass and only when a pull
+    request is declined (DRE-10898): the stale-merge-ref refresh dispatches
+    the conflict round only then, and a pass that declines nothing reads no
+    Actions listing."""
+
+    def __init__(self) -> None:
+        self._read = False
+        self._lane: FixLane | None = None
+
+    def get(self) -> FixLane | None:
+        if not self._read:
+            self._read = True
+            self._lane = fix_lane_state()
+        return self._lane
 
 
 def unstick_conflicts() -> None:
@@ -12140,6 +13324,15 @@ def unstick_conflicts() -> None:
     resolves, then acted on — at most one dispatch per PR per invocation.
     Still UNKNOWN at the cap: log loudly and leave it to the cron backstop.
 
+    A DIRTY draft whose waiting line stands is skipped (DRE-10791). The fix
+    run refuses a conflict round on a draft and says so once; before this,
+    the sweep went on dispatching it every pass, about 96 runs a day that
+    did nothing, each holding a CONFLICT_FIX_CAP slot a real conflict could
+    have used. Both reads carry `isDraft` for it. The listing's comments are
+    GitHub's first page, so on a very long thread the line can be out of
+    sight and the draft is dispatched as before: the run reads the whole
+    thread and posts nothing.
+
     The busy guard is PER PR (DRE-2908). It used to ask "is any Agent Fix run
     queued or in progress?" — workflow-wide — while the dispatch below is per
     PR number, so a fix run on PR A blocked the sweep from ever reaching
@@ -12149,6 +13342,13 @@ def unstick_conflicts() -> None:
     because the lane happened to clear. Every agent in that trace behaved
     correctly; the wrong loop answered. What did NOT change is what an
     unreadable read means — still BUSY, still the whole sweep.
+
+    A BEHIND agent PR with a red check is asked the drawing reader
+    (DRE-10898, `_conflict_pass_server_merge`). Hygiene's branch refresh was
+    the one thing that moved such a PR, and it now declines a server-side
+    merge of a declared drawing both sides changed and may not dispatch the
+    fix loop — so this pass starts the conflict round for it. A DIRTY PR
+    makes no new read.
     """
     # Unreadable answers BUSY (gh_actions_read): the App token 403s on this
     # API, and the old `or "[]"` turned that into "nothing running" — the
@@ -12164,8 +13364,11 @@ def unstick_conflicts() -> None:
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         # headRefOid + comments since DRE-4378: the no-fix-agent hold is said
         # once per (pull request, head sha) and counted off this same thread,
-        # the way every other receipt in this sweep is.
-        "--json", "number,headRefName,headRefOid,mergeStateStatus,comments",
+        # the way every other receipt in this sweep is. baseRefName +
+        # statusCheckRollup since DRE-10898: a BEHIND, red one is asked the
+        # drawing reader.
+        "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft,comments,"
+                  "baseRefName,statusCheckRollup",
     ) or "[]")
     pending = []  # agent PRs whose mergeable GitHub hasn't computed yet
     for pr in prs:
@@ -12176,6 +13379,8 @@ def unstick_conflicts() -> None:
             pending.append(pr)
         elif status == "DIRTY":
             _dispatch_conflict_fix(pr, lane)
+        elif status == "BEHIND" and _rollup_red(pr):
+            _conflict_pass_server_merge(pr, lane)
     for attempt in range(1, CONFLICT_POLL_TRIES + 1):
         if not pending:
             return
@@ -12189,7 +13394,7 @@ def unstick_conflicts() -> None:
         for pr in pending:
             fresh = json.loads(_gh_as_reader(
                 "pr", "view", str(pr["number"]), "--repo", REPO,
-                "--json", "number,headRefName,headRefOid,mergeStateStatus,comments",
+                "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft,comments",
             ) or "{}")
             status = fresh.get("mergeStateStatus")
             if status == "DIRTY":
@@ -12208,6 +13413,25 @@ def unstick_conflicts() -> None:
         )
 
 
+def _conflict_pass_server_merge(pr: dict, lane: FixLane) -> None:
+    """A BEHIND, red agent PR (DRE-10898): when the drawing reader declines
+    a server-side merge of its base — a declared drawing changed on both
+    sides, or a compare at GitHub's 300-file cap — the conflict round merges
+    it by the declaration, in a checkout, so dispatch it as a DIRTY one is,
+    under the same rules. The fix loop's step 6 picks conflict mode for it
+    (DRE-10896). `clear` dispatches nothing, as before; `unknown` says so and
+    is read again next pass."""
+    if not pr.get("baseRefName") or not pr.get("headRefOid"):
+        return
+    answer = _server_merge_answer(pr)
+    if answer.kind == server_merge_check.DECLINED:
+        print(server_merge_check.log_line(pr["number"], answer))
+        _dispatch_conflict_fix(pr, lane)
+    elif answer.kind == server_merge_check.UNKNOWN:
+        print(_server_merge_unknown_line(pr["number"], answer,
+                                         "no conflict round is dispatched"))
+
+
 #: Lifetime refreshes per pull request, and the operator's off switch
 #: (DRE-3144). `0` disables the rule fleet-wide without a deploy: a branch
 #: refreshed onto three different `main` commits and still red is not waiting
@@ -12216,8 +13440,16 @@ STALE_MERGE_REFRESH_CAP = int(os.environ.get("STALE_MERGE_REFRESH_CAP", "3"))
 #: Per-sweep pacing, the CRASHED_REVIEW_SWEEP_CAP shape and the same DRE-2049
 #: reasoning: every refresh is a full CI run and possibly a critic run, so an
 #: unpaced sweep after a bad `main` would burst-drain the Actions and LLM
-#: quotas. Oldest PR first; the tail waits for the next ~15-min sweep.
+#: quotas. Approved pull requests first, oldest first within each group
+#: (DRE-10707); the tail waits for the next ~15-min sweep.
 STALE_MERGE_REFRESH_SWEEP_CAP = 3
+#: Per-pass READ bound (DRE-10707): how many open pull requests that clear
+#: the cheap skips a pass decides — a compare and a page of check runs each,
+#: plus a whole-thread read for one gh cut short. Taken approved first, then
+#: oldest first (`_stale_merge_ref_read_order`), so what it leaves for a later
+#: pass is the newest unapproved tail. 100 decided pull requests cost about
+#: 200 reads of the read token's 5,000 an hour, whatever the open count.
+STALE_MERGE_REFRESH_EVALUATE_CAP = 100
 #: An ALIAS, deliberately. The literal lives once, in the module the act
 #: registry declares as this act's emitter and reads the constant off
 #: (pipeline_act._TAG_CONSTANT); a second spelling here would be a second
@@ -12636,6 +13868,39 @@ def refresh_stale_merge_refs() -> None:
     on the fixing commit has not finished, so the decision would read
     `unevaluated` there anyway. The cron sweep is where `main` is green.
 
+    WHICH PULL REQUESTS, AND IN WHAT ORDER (DRE-10707). On 2026-12-14
+    DeltaSolv had 22 approved pull requests red on a failure its `main` had
+    already fixed, and a person re-ran them one at a time. The refresh used
+    to list only the newest 30 open pull requests and to spend its three
+    refreshes a pass oldest first, approved or not. It now lists EVERY open
+    pull request (`_every_open_pr`, first page of comments only) and takes
+    the cheap skips over the whole listing at no read. What a pass READS
+    does not grow with the open count: it decides at most
+    `STALE_MERGE_REFRESH_EVALUATE_CAP` of the rest, taken approved first,
+    then oldest first (`_stale_merge_ref_read_order`), and says in one line
+    how many it left — the newest unapproved ones. Only a pull request taken
+    has a thread gh cut short read whole, so the approval and the marker
+    past gh's first page are seen; one whose whole thread could not be read
+    is skipped with one line. Each decided pull request costs one compare
+    and one page of its head's check runs, plus the by-name reads, made only
+    for a head with a failing check while `main` has moved and shared per
+    `main` tip — about 200 reads a pass at the bound, on the read token
+    whose budget is 5,000 an hour. A rate-limited read degrades the pull
+    requests after it, and the next sweep reads them again.
+
+    The eligible ones are refreshed approved first (`_stale_merge_ref_order`),
+    oldest first within each group; approval decides the order only, never
+    whether one qualifies. The park gate (`fix_dispatch_blocked`) is read on
+    the refresh's own line, so its Linear spend is one request per pull
+    request about to be refreshed — at most `STALE_MERGE_REFRESH_SWEEP_CAP`
+    plus one per parked card passed over, never one per open pull request.
+    `card_parked_for_human` fails SAFE, so a Linear bucket spent on the
+    whole listing would have read every card as parked and refreshed none.
+
+    The pull request gets a ONE-LINE note (`stale_merge_ref.pr_note`) opening
+    with the marker, then the act's trailer; the card keeps the whole
+    `receipt_detail` body, because the console reads the card.
+
     The write is a LOUD `PUT …/update-branch` carrying `expected_head_sha`, so
     a concurrent push is a 422 rather than an update of a head we never read,
     and it runs under the sweep's DEFAULT `GH_TOKEN` — never
@@ -12646,9 +13911,18 @@ def refresh_stale_merge_refs() -> None:
     update fires no workflows at all (DRE-2037's lesson, from the other side).
     A failed PUT posts NO receipt and lands in `_write_failures` (DRE-1254).
 
+    Before the PUT, the drawing reader (DRE-10898, `_refresh_one_merge_ref`):
+    `update-branch` is a server-side merge, so a PR whose base and head both
+    changed a declared drawing — or whose compare is at GitHub's 300-file
+    cap — is not refreshed but sent to the conflict round, and spends none
+    of the pass's refreshes. The slot holder's skip above comes first, so
+    the reader runs only on a PR that passed every skip and answered
+    `refresh`.
+
     DIRTY PRs belong to `unstick_conflicts` — `update-branch` cannot resolve a
     conflict (DRE-2416) — drafts and non-`agent/` branches are not ours, and a
-    human-parked card is nobody's to touch (DRE-2024). An unreadable read is
+    human-parked card is nobody's to touch (DRE-2024): it is passed over and
+    the next eligible pull request takes its slot. An unreadable read is
     UNEVALUATED, recorded and skipped, never guessed at (DRE-2034) — and
     WHICH ledger it is recorded on is decided by the fault, the same way
     `card_branches` decides it (DRE-4278/DRE-4214). A rate-limit refusal that
@@ -12663,34 +13937,75 @@ def refresh_stale_merge_refs() -> None:
             "off switch; no pull request is read and none is refreshed"
         )
         return
-    try:
-        prs = json.loads(_gh_as_reader(
-            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
-            "--json", "number,headRefName,headRefOid,baseRefName,"
-            "mergeStateStatus,isDraft,comments",
-        ) or "[]")
-    except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
-        _write_failures.append(f"stale-merge-ref: PR listing failed: {e}")
-        print(f"ERROR: stale-merge-ref: PR listing failed: {e}", file=sys.stderr)
-        return
+    # The merge slot's holder (DRE-10713), read once, before the listing, and
+    # only where the current-main switch is on: the holder's head must not
+    # move while its tests against `main` run, and a holder nobody could read
+    # might be any of them.
+    slot_holder = None
+    if current_main_on():
+        answer = merge_slot_holder()
+        if answer.get("holder") == "unreadable":
+            print(
+                "stale-merge-ref: the merge slot's holder could not be read — "
+                "no pull request is refreshed this pass"
+            )
+            return
+        if answer.get("holder") != "none":
+            slot_holder = int(answer["holder"])
+    # Threads are NOT read whole here: only the pull requests this pass will
+    # decide pay that read, below (DRE-10707).
+    prs = _every_open_pr("stale-merge-ref", whole_threads=False)
+    if prs is None:
+        return  # recorded on the rail by the listing itself
+
+    # Every cheap skip comes BEFORE any read: a PR this rule may not act on
+    # must not cost a whole-thread read, a compare and the check-run payloads
+    # to find that out. And none of them reaches the approved-first sort
+    # below (DRE-10707).
+    candidates = [
+        pr for pr in prs
+        if card_branch(pr.get("headRefName")) and not pr.get("isDraft")
+        # DIRTY: unstick_conflicts owns it; update-branch cannot help.
+        and pr.get("mergeStateStatus") != "DIRTY"
+        and pr.get("headRefOid") and pr.get("baseRefName")
+    ]
+    # The slot's holder, among the skips and before any read (DRE-10713), so
+    # it never takes one of the pass's reads or refreshes.
+    if slot_holder is not None:
+        for pr in candidates:
+            if pr.get("number") == slot_holder:
+                print(f"stale-merge-ref: PR #{slot_holder} holds the merge "
+                      "slot — not refreshed")
+        candidates = [pr for pr in candidates if pr.get("number") != slot_holder]
+    # The per-pass READ bound (DRE-10707): what a pass reads does not grow
+    # with the open count. Taken approved first, then oldest first, and only
+    # the pull requests taken have a cut-short thread read whole.
+    candidates = _stale_merge_ref_read_order(candidates)
+    taken = candidates[:STALE_MERGE_REFRESH_EVALUATE_CAP]
+    past_bound = len(candidates) - len(taken)
+    if past_bound > 0:
+        print(
+            f"stale-merge-ref: {past_bound} open pull request(s) past the "
+            f"per-pass read bound ({STALE_MERGE_REFRESH_EVALUATE_CAP}) were not "
+            "decided this pass — the bound takes approved first, then oldest "
+            "first, so these are the newest unapproved ones (DRE-10707)"
+        )
+    _read_whole_threads(taken, step="stale-merge-ref")
 
     reads = _MergeRefReads("stale-merge-ref")
-    eligible = []  # (pr, decision) — refreshed paced below, oldest PR first
-    for pr in prs:
+    eligible = []  # (pr, decision) — refreshed paced below, approved first
+    for pr in taken:
         number = pr.get("number")
         try:
-            # Every skip below comes BEFORE the API reads: a PR this rule
-            # may not act on must not cost a compare and the check-run
-            # payloads to find that out.
-            if not card_branch(pr.get("headRefName")) or pr.get("isDraft"):
+            if pr.get(THREAD_UNREADABLE):
+                # The approval read and the marker read below are both reads
+                # of the thread, and the whole-thread read has already put it
+                # on the rail.
+                print(
+                    f"stale-merge-ref: PR #{number} — its full comment thread "
+                    "could not be read; not refreshed"
+                )
                 continue
-            if pr.get("mergeStateStatus") == "DIRTY":
-                continue  # unstick_conflicts owns it; update-branch cannot help
-            head, base = pr.get("headRefOid") or "", pr.get("baseRefName") or ""
-            if not head or not base:
-                continue
-            if fix_dispatch_blocked(pr):
-                continue  # human-parked card (DRE-2024)
             decision = reads.decide(pr)
             if decision is None:
                 continue  # the compare named no merge base; said above
@@ -12729,31 +14044,124 @@ def refresh_stale_merge_refs() -> None:
             _write_failures.append(f"stale-merge-ref on PR #{number}: {e}")
             print(f"ERROR: stale-merge-ref on PR #{number}: {e}", file=sys.stderr)
 
-    eligible.sort(key=lambda item: item[0]["number"])  # oldest first
-    for pr, decision in eligible[:STALE_MERGE_REFRESH_SWEEP_CAP]:
+    eligible = _stale_merge_ref_order(eligible)
+    # The park gate is read on the refresh's own line (DRE-10707): one Linear
+    # request per pull request about to be refreshed, never one per open pull
+    # request — `card_parked_for_human` fails SAFE, so a Linear bucket spent
+    # on the whole listing would read every card as parked and refresh
+    # nothing. A human-parked card (DRE-2024) is passed over and the next
+    # eligible pull request takes its slot.
+    #
+    # A pull request the drawing reader declines (DRE-10898) spends none of
+    # the pass's refreshes: it posts no receipt, so the per-head cap never
+    # retires it, and counted it would take a slot every pass for as long as
+    # its drawings stand — three approved ones would stop every refresh in
+    # the repo. It is still walked, and never counted among the deferred.
+    lane = _LazyFixLane()
+    refreshed = walked = 0
+    for pr, decision in eligible:
+        if refreshed >= STALE_MERGE_REFRESH_SWEEP_CAP:
+            break
+        walked += 1
         try:
-            _refresh_one_merge_ref(pr, decision)
+            if fix_dispatch_blocked(pr):
+                continue  # human-parked card (DRE-2024); said by the gate
+            counted = _refresh_one_merge_ref(pr, decision, lane)
         except Exception as e:  # noqa: BLE001 — one PR must not cost the rest
+            counted = True  # an exception counts, as it always has
             _write_failures.append(f"stale-merge-ref on PR #{pr['number']}: {e}")
             print(
                 f"ERROR: stale-merge-ref on PR #{pr['number']}: {e}",
                 file=sys.stderr,
             )
-    deferred = len(eligible) - STALE_MERGE_REFRESH_SWEEP_CAP
+        if counted:
+            refreshed += 1
+    deferred = len(eligible) - walked
     if deferred > 0:
         print(
             f"stale-merge-ref: {deferred} eligible PR(s) deferred past the "
             f"per-sweep cap ({STALE_MERGE_REFRESH_SWEEP_CAP}) — the next sweep "
-            "picks them up oldest-first (DRE-2049)"
+            "picks them up approved first, then oldest first (DRE-2049, "
+            "DRE-10707)"
         )
 
 
-def _refresh_one_merge_ref(pr: dict, decision) -> None:
-    """The write, then the two receipts. In that order and no other: a
-    receipt for a refresh that never happened is the DRE-1254 false-receipt
-    class, and `gh api` exits non-zero on anything but the 202 that says
-    GitHub accepted the update."""
+def _pr_number(pr: dict) -> int:
+    """A pull request's number for ordering; one gh did not answer sorts first
+    and is skipped by the guards like any other unreadable row."""
+    number = pr.get("number")
+    return number if isinstance(number, int) and not isinstance(number, bool) else 0
+
+
+def _stale_merge_ref_order(eligible: list) -> list:
+    """The refresh's pacing order (DRE-10707): pull requests whose newest
+    critic verdict is an APPROVE first (`newest_critic_verdict_approves`, the
+    reading `fix_approved_but_red` makes), then the rest, oldest first within
+    each group. It orders only `(pr, decision)` pairs that passed every skip
+    and answered `refresh`. Approval decides the order and never whether a
+    pull request qualifies: an unapproved one red only on `main`'s fault
+    deserves the refresh too."""
+    return sorted(
+        eligible,
+        key=lambda item: (not newest_critic_verdict_approves(item[0]),
+                          _pr_number(item[0])),
+    )
+
+
+def _stale_merge_ref_read_order(prs: list) -> list:
+    """The order the per-pass READ bound is taken in (DRE-10707), before any
+    read: approved pull requests first, then the rest, oldest first within
+    each group. Approval is read off the listing's first page of comments,
+    so a thread gh cut short at that page (`GH_LIST_COMMENT_PAGE`) may hold
+    an APPROVE past it and is taken with the approved ones — its whole
+    thread is read only once it is taken. `_stale_merge_ref_order` orders
+    the refreshes afterwards, off the whole thread."""
+    return sorted(
+        prs,
+        key=lambda pr: (
+            not (len(pr.get("comments") or []) >= GH_LIST_COMMENT_PAGE
+                 or newest_critic_verdict_approves(pr)),
+            _pr_number(pr),
+        ),
+    )
+
+
+def _refresh_one_merge_ref(pr: dict, decision,
+                           lane: _LazyFixLane | None = None) -> bool:
+    """The drawing reader, then the write, then the two receipts. In that
+    order and no other: a receipt for a refresh that never happened is the
+    DRE-1254 false-receipt class, and `gh api` exits non-zero on anything but
+    the 202 that says GitHub accepted the update.
+
+    The reader first (DRE-10898): `update-branch` merges the base in on
+    GitHub's servers, line by line, which is the loss `conflict_paths.py`
+    exists to prevent for a declared drawing both sides changed. On
+    `declined`, whichever its cause, the PR gets its `server-merge:` line, no
+    PUT, no receipt and no write failure, and the conflict round is started
+    through `_dispatch_conflict_fix` with the fix lane read once a pass
+    (`lane`). On `unknown`, one line and nothing else; the next sweep reads
+    again. On `clear`, the refresh exactly as before.
+
+    Returns whether the PR counts against the pass's refreshes: False only
+    on `declined`."""
     number, head = pr["number"], pr["headRefOid"]
+    answer = _server_merge_answer(pr)
+    if answer.kind == server_merge_check.DECLINED:
+        print(server_merge_check.log_line(number, answer))
+        fix_lane = (lane or _LazyFixLane()).get()
+        if fix_lane is None:
+            print(
+                f"stale-merge-ref: PR #{number} — the Agent Fix run listing was "
+                "unreadable, so no conflict round was dispatched; the next "
+                "sweep asks again"
+            )
+        else:
+            _dispatch_conflict_fix(pr, fix_lane)
+        return False
+    if answer.kind == server_merge_check.UNKNOWN:
+        print(_server_merge_unknown_line(number, answer,
+                                         "the merge ref is not refreshed"))
+        return True
     print(
         f"stale-merge-ref: PR #{number} {head[:8]} — {decision.reason}; "
         f"refreshing the merge ref onto `main` {decision.main_sha[:8]}"
@@ -12775,12 +14183,12 @@ def _refresh_one_merge_ref(pr: dict, decision) -> None:
         )
         _write_failures.append(err)
         print(f"ERROR: {err}", file=sys.stderr)
-        return
+        return True
     spent = sum(
         1 for c in pr.get("comments") or []
         if is_worker_bot_comment(c) and STALE_MERGE_REF_TAG in (c.get("body") or "")
     )
-    body = pipeline_act.receipt("merge-ref-refreshed", stale_merge_ref.receipt_detail(
+    card_body = pipeline_act.receipt("merge-ref-refreshed", stale_merge_ref.receipt_detail(
         pr_number=number,
         head_sha=head,
         main_sha=decision.main_sha,
@@ -12790,12 +14198,16 @@ def _refresh_one_merge_ref(pr: dict, decision) -> None:
         cap=STALE_MERGE_REFRESH_CAP,
         evidence=decision.evidence,
     ))
-    # The PR carries the idempotency key the next sweep reads back; the card
-    # carries the same body because the console reads the card.
-    _post_pr_note(number, body)
+    # The PR carries the idempotency key the next sweep reads back, on the
+    # first line of a one-line note (DRE-10707); the card carries the whole
+    # body because the console reads the card.
+    note = pipeline_act.receipt("merge-ref-refreshed", stale_merge_ref.pr_note(
+        main_sha=decision.main_sha, inherited=decision.inherited))
+    _post_pr_note(number, note)
     card = branch_card(pr["headRefName"])
     if card:
-        linear_ops.cmd_comment(card, body)
+        linear_ops.cmd_comment(card, card_body)
+    return True
 
 
 #: The re-push's commit message — the string the loop's own commits carry, so
@@ -14889,8 +16301,7 @@ def fix_approved_but_red() -> None:
         # qa-bot-authored comments only (DRE-1998): a forged APPROVE must
         # not spawn agent-fix dispatches, and a forged trailing non-APPROVE
         # must not mask a genuine one.
-        verdicts = critic_comment_bodies(pr)
-        if not verdicts or "VERDICT: APPROVE" not in verdicts[-1]:
+        if not newest_critic_verdict_approves(pr):
             continue
         sha = pr["headRefOid"]
         runs = _head_check_runs(sha)
@@ -15509,6 +16920,293 @@ def regate_green_unmerged() -> None:
             _post_pr_note(number, f"{opener} PR #{number} "
                                   f"sent back to the merge gate — {why}.")
     print(f"regate: {candidates} candidate(s), {dispatched} dispatched")
+
+
+# ── The merge slot's hand-off (DRE-10713) ───────────────────────────────────
+# A repo that switches on `"require_current_main": true` merges one pull
+# request at a time: the merge gate claims a per-repo slot
+# (`scripts/merge_slot.py`, DRE-10711), refreshes the holder onto `main`,
+# waits for its checks and merges it. A pull request the gate decided to merge
+# while another held the slot gets one waiting note for its head and stops
+# (DRE-10712). Nothing about that note wakes it again — so the sweep does,
+# here: a free slot goes to the pull request that should have it next, and a
+# fresh holder whose checks finished goes back to the gate, so a lost
+# CI-completion wake never leaves the slot sat on.
+#
+# Neither pass judges whether a pull request may merge: the gate already did
+# when it posted the waiting note or claimed the slot, and the run dispatched
+# here decides again under whatever rule the repo's stage sets. So neither
+# reads a critic verdict, a Verifier verdict or a stage, and the branch set is
+# the gate's own (`pipeline_owns`), never `card_branch`'s `agent/` alone.
+
+#: The scoped reason the gate's wake carries after each merge, clash hold and
+#: release (`repository_dispatch` of type `reconcile`, DRE-10712), read off
+#: `SWEEP_REASON` by `sweep_scope`. reconcile.yml puts that pass in its own
+#: concurrency group by the same word.
+MERGE_SLOT_REASON = "merge-slot"
+
+#: The switch's file, read in the product checkout the sweep runs in.
+MERGE_RECHECK_DECLARATION = order_sensitive_refresh.DECLARATION_PATH
+
+#: The slot's one reader, run beside this file (`.bureau-pipeline/scripts/`
+#: in a product repo's sweep).
+MERGE_SLOT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "merge_slot.py")
+
+#: A workflow run on the holder's head in any of these is still going.
+_MERGE_SLOT_FINISHED = "completed"
+
+
+def current_main_on() -> bool:
+    """Whether this repo switches the current-main rule on: its checkout's
+    `.github/bureau/merge-recheck.json` holds `"require_current_main": true`
+    (`order_sensitive_refresh.current_main_on`, the wiring's own reading).
+    Absent, `false`, a value that is not a boolean, or a file that cannot be
+    read are all off — and off reads no slot at all."""
+    try:
+        with open(MERGE_RECHECK_DECLARATION, encoding="utf-8") as fh:
+            declaration = json.load(fh)
+    except FileNotFoundError:
+        declaration = order_sensitive_refresh.NO_DECLARATION
+    except (OSError, ValueError):
+        declaration = order_sensitive_refresh.UNREADABLE
+    return order_sensitive_refresh.current_main_on(declaration) is True
+
+
+def merge_slot_holder() -> dict:
+    """`merge_slot.py holder --repo <REPO>`, read once: its `key=value` lines
+    as a dict. `holder` is `none`, `unreadable` or the holder's number; a
+    held answer carries `head`, `claimed`, `generation`, and `stale` when
+    stale or `staleness` when that could not be read. A run that fails, or
+    answers anything else, is `{"holder": "unreadable"}` — never a free slot.
+
+    It reads under the sweep's read token when the job set one, as every
+    other read of the sweep does (`_gh_as_reader`)."""
+    read_token = os.environ.get("GH_READ_TOKEN")
+    try:
+        done = subprocess.run(  # nosec B603 — fixed argv, shell=False
+            [sys.executable, MERGE_SLOT_SCRIPT, "holder", "--repo", REPO],
+            capture_output=True, text=True, check=False, timeout=300,
+            env={**os.environ, "GH_TOKEN": read_token} if read_token else None,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"holder": "unreadable"}
+    answer: dict = {}
+    for line in (done.stdout or "").splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() and key.strip() not in answer:
+            answer[key.strip()] = value.strip()
+    holder = answer.get("holder", "")
+    if done.returncode != 0 or not (holder in ("none", "unreadable")
+                                    or holder.isdigit()):
+        return {"holder": "unreadable"}
+    return answer
+
+
+def _merge_slot_says(answer: dict) -> str:
+    """The holder answer as the summary line reads it."""
+    holder = answer.get("holder")
+    if holder in ("none", "unreadable"):
+        return f"holder={holder}"
+    if answer.get("stale"):
+        return f"holder=#{holder} stale ({answer['stale']})"
+    if answer.get("staleness"):
+        return f"holder=#{holder} staleness unreadable"
+    return f"holder=#{holder} fresh"
+
+
+def _merge_slot_handoff_opener(head: str, tip: str) -> str:
+    return f"🔁 {REGATE_KEY} @{head} for the merge slot at main {tip}:"
+
+
+def _merge_slot_holder_opener(head: str) -> str:
+    return f"🔁 {REGATE_KEY} @{head} for the merge slot holder:"
+
+
+def _worker_line_opens(pr: dict, *openers: str) -> bool:
+    """A worker-pool comment on the thread opens with one of `openers`."""
+    for c in pr.get("comments") or []:
+        if not is_worker_pool_comment(c):
+            continue
+        line = merge_gate.first_line(c.get("body") or "")
+        if any(line.startswith(opener) for opener in openers):
+            return True
+    return False
+
+
+def waiting_since(pr: dict) -> str | None:
+    """When the gate's earliest waiting note for the pull request's CURRENT
+    head was posted, or None when it carries none. A note for an older head
+    is not counted — that head is gone, and the gate never decided about
+    this one. Only the qa-bot's notes count (`is_qa_bot_comment`)."""
+    head = pr.get("headRefOid") or ""
+    found = [
+        c.get("createdAt") or ""
+        for c in pr.get("comments") or []
+        if is_qa_bot_comment(c)
+        and merge_slot.waiting_head(merge_gate.first_line(c.get("body") or "")) == head
+    ]
+    found = [at for at in found if at]
+    return min(found) if found else None
+
+
+def _merge_slot_waiters(prs: list[dict]) -> list[tuple[dict, str]]:
+    """`(pr, waiting since)` for every open pull request waiting for the
+    slot at its current head, in hand-off order: a `repair/` one first —
+    a red `main`'s fix must not wait while every build is red — then the
+    one that has waited longest, then the lower number."""
+    waiters = []
+    for pr in prs:
+        if (not pipeline_owns(pr.get("headRefName")) or pr.get("isDraft")
+                or pr.get(THREAD_UNREADABLE) or not pr.get("headRefOid")):
+            continue
+        since = waiting_since(pr)
+        if since:
+            waiters.append((pr, since))
+    return sorted(waiters, key=lambda item: (
+        not (item[0].get("headRefName") or "").startswith("repair/"),
+        item[1], _pr_number(item[0])))
+
+
+def _branch_tip(base: str, tips: dict) -> str | None:
+    """The tip of `base`, read once a pass; None when it cannot be read."""
+    if base not in tips:
+        try:
+            ref = json.loads(gh_read(
+                "api", f"repos/{REPO}/git/ref/heads/{base}") or "{}")
+            tip = ((ref.get("object") or {}).get("sha") or ""
+                   if isinstance(ref, dict) else "")
+        except (ReconcileReadError, ValueError):
+            tip = ""
+        tips[base] = tip or None
+    return tips[base]
+
+
+def _hand_off(answer: dict) -> tuple[int | None, str]:
+    """The slot is free or stale: send the gate exactly one waiting pull
+    request. Returns `(waiting count or None when unread, dispatched)`."""
+    prs = _every_open_pr("merge-slot")
+    if prs is None:
+        return None, "none — the open pull requests could not be read"
+    waiters = _merge_slot_waiters(prs)
+    if answer.get("holder") == "none":
+        slot = "the merge slot is free"
+    else:
+        slot = (f"the merge slot's holder #{answer['holder']} is stale "
+                f"({answer.get('stale')})")
+    tips: dict = {}
+    for pr, since in waiters:
+        number, head = pr["number"], pr["headRefOid"]
+        base = pr.get("baseRefName") or "main"
+        tip = _branch_tip(base, tips)
+        if tip is None:
+            print(f"merge-slot hand-off: PR #{number} — {base}'s tip could not be read; "
+                  "not sent on an unread tip")
+            continue
+        opener = _merge_slot_handoff_opener(head, tip)
+        if _worker_line_opens(pr, opener):
+            continue  # sent once already at this tip; the next one's turn
+        print(f"merge-slot hand-off: PR #{number} @{head[:8]} sent back to the merge "
+              f"gate — {slot}, and it has waited since {_pt(since)}")
+        if not _nudge(gate_workflow(), number):
+            return len(waiters), f"none — the dispatch for #{number} failed"
+        _post_pr_note(number, (
+            f"{opener} PR #{number} sent back to the merge gate — {slot}, and "
+            f"this pull request has waited for it since {_pt(since)}, so the "
+            "gate evaluates it again (DRE-10713)."))
+        return len(waiters), f"dispatched #{number}"
+    return len(waiters), "none"
+
+
+def _send_holder_back(answer: dict) -> str:
+    """The slot is held fresh: send the holder back to the gate once every
+    gating check on its current head has finished, whatever the
+    conclusions — the gate merges a green one and its clash step holds a
+    red one and frees the slot. Returns what was dispatched."""
+    number = int(answer["holder"])
+    try:
+        pr = json.loads(gh_read(
+            "pr", "view", str(number), "--repo", REPO, "--json",
+            "number,state,isDraft,headRefName,headRefOid,comments") or "{}")
+        if not isinstance(pr, dict):
+            raise ValueError(f"the pull request is {type(pr).__name__}")
+    except (ReconcileReadError, ValueError) as e:
+        print(f"merge-slot holder: PR #{number} could not be read — not sent "
+              f"on an unread pull request: {e}")
+        return "none"
+    head = pr.get("headRefOid") or ""
+    if (pr.get("state") or "").upper() != "OPEN" or pr.get("isDraft") \
+            or not pipeline_owns(pr.get("headRefName")) or not head:
+        print(f"merge-slot holder: PR #{number} is not an open pull request "
+              "on a branch the gate evaluates — not sent")
+        return "none"
+    if _worker_line_opens(pr, _merge_slot_holder_opener(head),
+                          _regate_receipt_opener(head)):
+        return "none"  # sent back once already for this head
+    checks = _head_check_runs(head)
+    runs = _head_workflow_runs(head) if checks is not None else None
+    if checks is None or runs is None:
+        print(f"merge-slot holder: PR #{number} — the checks at {head[:8]} "
+              "could not be read; not sent on an unread head")
+        return "none"
+    counted, _ignored = merge_gate.gating_check_runs(checks, runs)
+    if not counted:
+        return "none"  # nothing has reported on this head yet
+    if any(c.get("status") != _MERGE_SLOT_FINISHED for c in counted) or any(
+            r.get("status") != _MERGE_SLOT_FINISHED for r in runs):
+        return "none"  # still running; the next pass looks again
+    finished = [c.get("completed_at") for c in counted if c.get("completed_at")]
+    last = max(finished, key=lambda at: datetime.fromisoformat(
+        at.replace("Z", "+00:00"))) if finished else None
+    when = _pt(last) if last else "an unrecorded time"
+    print(f"merge-slot holder: PR #{number} @{head[:8]} sent back to the merge "
+          f"gate — its checks on this head finished at {when}")
+    if not _nudge(gate_workflow(), number):
+        return f"none — the dispatch for holder #{number} failed"
+    _post_pr_note(number, (
+        f"{_merge_slot_holder_opener(head)} PR #{number} holds the merge slot "
+        f"and every gating check on this head finished at {when}, so the "
+        "merge gate evaluates it again (DRE-10713)."))
+    return f"dispatched #{number} (the holder)"
+
+
+def hand_merge_slot() -> None:
+    """DRE-10713: hand the merge slot on, or send its holder back to the gate.
+
+    Only where the current-main switch is on (`current_main_on`); off, no
+    slot is read. Reads `merge_slot.py holder` once, then:
+
+      * held, and fresh — the holder pass (`_send_holder_back`);
+      * free, or held by a stale holder — the hand-off (`_hand_off`): one
+        dispatch for the pull request that should have the slot next, one
+        `🔁 regate @<head> for the merge slot at main <tip>:` line, once per
+        pull request per `main` tip and at most one per pass;
+      * unreadable, or a holder whose staleness could not be read — nothing.
+
+    One summary line per pass:
+    `merge-slot: <holder answer>, <n> waiting, <dispatched PR or none>`.
+    The holder pass lists nothing, so it counts no waiters."""
+    if not current_main_on():
+        print("merge-slot: the current-main switch is off in this repo — the "
+              "merge slot is not read")
+        return
+    answer = merge_slot_holder()
+    says = _merge_slot_says(answer)
+    holder = answer.get("holder")
+    if holder == "unreadable":
+        print(f"merge-slot: {says}, waiting not counted, none — the slot could "
+              "not be read; nothing is dispatched this pass")
+        return
+    if holder != "none" and answer.get("staleness"):
+        print(f"merge-slot: {says}, waiting not counted, none — whether the "
+              "holder is stale could not be read; nothing is dispatched this pass")
+        return
+    if holder != "none" and not answer.get("stale"):
+        print(f"merge-slot: {says}, waiting not counted, {_send_holder_back(answer)}")
+        return
+    waiting, dispatched = _hand_off(answer)
+    count = "waiting not counted" if waiting is None else f"{waiting} waiting"
+    print(f"merge-slot: {says}, {count}, {dispatched}")
 
 
 #: The head a committed-not-pushed marker names on its first line, in
@@ -16817,7 +18515,8 @@ GH_LIST_COMMENT_PAGE = 100
 THREAD_UNREADABLE = "_threadUnreadable"
 
 
-def _read_whole_threads(prs: list[dict]) -> None:
+def _read_whole_threads(prs: list[dict],
+                        step: str = "crashed-review recovery") -> None:
     """Replace each cut-short thread in the listing with the whole of it.
 
     DRE-7510, PR #1134 on 2026-10-18: `gh pr list --json comments` answered
@@ -16831,7 +18530,9 @@ def _read_whole_threads(prs: list[dict]) -> None:
 
     A read that fails marks the pull request `THREAD_UNREADABLE` and is
     recorded on the fail-loudly rail naming it — never acted on as though the
-    page were the thread (DRE-2034).
+    page were the thread (DRE-2034). The line names the caller's `step`; the
+    default is the crashed-review region's own wording, which its callers
+    have always written (DRE-10707).
     """
     for pr in prs:
         if len(pr.get("comments") or []) < GH_LIST_COMMENT_PAGE:
@@ -16846,7 +18547,7 @@ def _read_whole_threads(prs: list[dict]) -> None:
         except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
             pr[THREAD_UNREADABLE] = True
             err = (
-                f"crashed-review recovery: PR #{pr.get('number')} has "
+                f"{step}: PR #{pr.get('number')} has "
                 f"{GH_LIST_COMMENT_PAGE}+ comments and its full thread could "
                 f"not be read: {e}"
             )
@@ -16856,23 +18557,90 @@ def _read_whole_threads(prs: list[dict]) -> None:
         pr["comments"] = thread
 
 
+#: How many open pull requests `_every_open_pr` asks gh for (DRE-10707).
+#: gh pages through them, 100 a GraphQL page. A listing that comes back at
+#: exactly this many may have been cut short, and says so in one WARNING line.
+OPEN_PR_LISTING_CEILING = 1000
+
+
+def _every_open_pr(step: str, *, whole_threads: bool = True) -> list[dict] | None:
+    """EVERY open pull request, up to `OPEN_PR_LISTING_CEILING`, with the
+    seven `--json` fields `_open_pr_listing()` reads (DRE-10707).
+
+    Origin (2026-12-14): DeltaSolv had 22 approved pull requests red on a
+    failure its `main` had already fixed, and a person re-ran them one at a
+    time. The refresh listed only the newest 30 open pull requests, so in a
+    busy repository an older one was never read at all.
+
+    Through `_gh_as_reader`, as `_open_pr_listing()` reads. Every thread the
+    listing cut short at gh's first page of comments is read whole
+    (`_read_whole_threads`, DRE-7510), and one whose full read failed
+    carries `THREAD_UNREADABLE`, recorded on the rail under `step`. A failed
+    listing records `<step>: PR listing failed: …` on the fail-loudly rail
+    and answers **None**, never `[]` (DRE-2034).
+
+    `whole_threads=False` leaves every thread at gh's first page, for a
+    caller that reads whole only the pull requests it will act on: the
+    stale-merge-ref refresh does, so a draft or a dependabot branch with a
+    long thread costs no read and puts nothing on the rail.
+
+    gh answers NEWEST first, so a listing cut at the ceiling drops the same
+    oldest tail on every pass, and the WARNING says so.
+
+    NOT memoised: each caller reads it once per pass. The stale-merge-ref
+    refresh changes heads that the crashed-review pass reads later in the
+    same sweep, so the two must not share one snapshot. `_open_pr_listing()`
+    and its readers keep their 30.
+    """
+    try:
+        prs = json.loads(_gh_as_reader(
+            "pr", "list", "--repo", REPO, "--state", "open",
+            "--limit", str(OPEN_PR_LISTING_CEILING),
+            "--json", "number,headRefName,headRefOid,baseRefName,"
+            "mergeStateStatus,isDraft,comments",
+        ) or "[]")
+        if not isinstance(prs, list):
+            raise ValueError(f"the listing is {type(prs).__name__}, not a list")
+    except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
+        _write_failures.append(f"{step}: PR listing failed: {e}")
+        print(f"ERROR: {step}: PR listing failed: {e}", file=sys.stderr)
+        return None
+    if len(prs) >= OPEN_PR_LISTING_CEILING:
+        print(
+            f"WARNING: {step}: the open pull-request listing came back at its "
+            f"ceiling of {OPEN_PR_LISTING_CEILING} — gh lists newest first, "
+            "so the oldest open pull requests past it were not read this "
+            "pass, and the same ones are dropped every pass until fewer are open"
+        )
+    if whole_threads:
+        _read_whole_threads(prs, step=step)
+    return prs
+
+
 def _open_pr_listing() -> list[dict] | None:
-    """The crashed-review region's open pull requests, read ONCE per sweep.
+    """The newest thirty open pull requests, read ONCE per sweep.
 
-    Lifted verbatim out of `recover_crashed_reviews()` (DRE-3435), which is the
-    only edit this card makes inside that function: same repo, same `--state
-    open --limit 30`, the same seven `--json` fields, and the same failure path
-    — a failed listing records the same `crashed-review recovery: PR listing
-    failed: …` line on the fail-loudly rail, prints it, and answers **None**
-    rather than `[]`, so no caller can mistake unreadable for "no open pull
-    requests" (the DRE-2034 discipline).
+    Lifted verbatim out of `recover_crashed_reviews()` (DRE-3435): same repo,
+    same `--state open --limit 30`, the same seven `--json` fields, and the
+    same failure path — a failed listing records the same `crashed-review
+    recovery: PR listing failed: …` line on the fail-loudly rail, prints it,
+    and answers **None** rather than `[]`, so no caller can mistake unreadable
+    for "no open pull requests" (the DRE-2034 discipline).
 
-    Two readers now ask the same thirty pull requests two different questions —
-    `recover_crashed_reviews` re-dispatches per head, `report_fleet_reviewer_outage`
-    counts could-not-run outcomes across the fleet — so a sweep that listed
-    twice would pay twice and, worse, could get two different answers about one
-    moment. The memo is the sweep's (`_pr_listing`, cleared by
+    Its readers share one snapshot so that a sweep pays for one listing and
+    gets one answer about one moment; `report_fleet_reviewer_outage`, which
+    counts could-not-run outcomes across the fleet, is the crashed-review
+    region's reader. The memo is the sweep's (`_pr_listing`, cleared by
     `reset_sweep_cards`).
+
+    `recover_crashed_reviews` is NOT a reader since DRE-10708: it lists EVERY
+    open pull request through `_every_open_pr`, because a recovery cut at the
+    newest thirty left an older head without its retry and so without its
+    re-send. The sweep therefore lists twice on purpose. Two snapshots are
+    acceptable here because the two answer different questions — the
+    recovery acts per head and must not miss an older one, the backstop
+    counts recent outcomes across the fleet — so do not restore the shared
+    memo for the recovery.
 
     A FAILURE is not memoised. Caching None would turn one transient 403 into a
     silent skip for every later reader in the sweep, and the rail already
@@ -17644,6 +19412,36 @@ def _lift_stale_verdicts(pr: dict, bound: bool, swept: dict[str, dict]) -> None:
         print(f"stale-verdict: PR #{number} @{sha[:8]} lifted on {ident} — {what}")
 
 
+def _review_resend_now() -> datetime:
+    """The re-send's clock (DRE-10708) — one seam, so a test can move it."""
+    return datetime.now(UTC)
+
+
+def _review_resend_decision(pr: dict, verdict: tuple | None) -> review_resend.Decision:
+    """Has the cause of this capped head's could-not-run review cleared
+    (DRE-10708)? Read off the listing already in hand, for no request.
+
+    The notice is the critic's own (`critic_comments`, DRE-1998), bound to
+    the head's newest crash by time: posted after its newest
+    `crashed-review-redispatch` receipt and its newest re-send note, both
+    sha-bound and counted from any worker-pool slot (DRE-7510).
+    `verdict` is `_newest_repo_verdict`'s answer — release signal (a)."""
+    since = [
+        _newest_worker_receipt_at(pr, CRASHED_REVIEW_DISPATCH_TAG, by=is_worker_pool_comment),
+        _newest_worker_receipt_at(pr, review_resend.TAG, by=is_worker_pool_comment),
+    ]
+    notice = review_resend.bound_notice(
+        ((c.get("createdAt") or "", c.get("body") or "") for c in critic_comments(pr)),
+        since,
+    )
+    return review_resend.decide(
+        notice,
+        verdict_at=verdict[0] if verdict else "",
+        now=_review_resend_now(),
+        sent=_worker_receipt_count(pr, review_resend.TAG, by=is_worker_pool_comment),
+    )
+
+
 def recover_crashed_reviews() -> None:
     """DRE-2282 backstop: un-park agent PRs whose critic CRASHED, bounded.
 
@@ -17683,6 +19481,15 @@ def recover_crashed_reviews() -> None:
         verdict in this repository after the hold, or the re-run act posted on
         the held pull request. A released head that crashes again is held a
         second time, never dispatched a third.
+      * cap spent, reported, and the critic's could-not-run notice bound to
+        the head's newest crash names a cause that has since CLEARED
+        (DRE-10708, `review_resend`) — `throttled`, `capped`, `revoked` or
+        `renewed`, cleared by a critic verdict in this repository, the stated
+        reset passing, or an hour since the notice (never for `revoked`) →
+        the review is sent again through the same retry, under its own
+        `review-resend-after-clear` note and never the re-dispatch receipt, at
+        most REVIEW_RESEND_CAP times per head. Only a head that reached the
+        report: the hold and limit recovery come first, unchanged.
       * a failed check whose run the evidence gate HELD (DRE-9230) — the
         critic's newest word on this head is a hold carrying the head's line
         (`held_verdict`) → not a crash, and never logged or receipted as one.
@@ -17707,8 +19514,12 @@ def recover_crashed_reviews() -> None:
         verdict bound to its head or a new head → lifted once per notice key
         (_lift_stale_verdicts), on a card in the pass's board read only.
 
-    Dispatches — the first re-dispatch and the released ones alike — are paced
-    per sweep (CRASHED_REVIEW_SWEEP_CAP, oldest PR
+    The listing is every open pull request (`_every_open_pr`, DRE-10708),
+    walked oldest first, so the hourly read budget running out skips the
+    newest rather than the oldest.
+
+    Dispatches — the first re-dispatch, the released ones and the re-sends
+    alike — are paced per sweep (CRASHED_REVIEW_SWEEP_CAP, oldest PR
     first — the DRE-2049 burst lesson) and the deferred tail is logged,
     never silently dropped. DIRTY PRs belong to unstick_conflicts; a PR
     with unreadable check runs is skipped (DRE-2034). This path never
@@ -17721,7 +19532,9 @@ def recover_crashed_reviews() -> None:
     A backstop must never take the sweep down with it: per-PR failures are
     recorded on the fail-loudly rail and the sweep continues (the DRE-2035
     isolation discipline)."""
-    prs = _open_pr_listing()
+    # DRE-10708: every open pull request, threads read whole — the newest 30
+    # left an older one without its retry, and so without its re-send.
+    prs = _every_open_pr("crashed-review recovery")
     if prs is None:
         return  # unreadable listing — recorded there, never acted on here
     in_flight = None  # lazy — one workflow_dispatch listing per sweep, only if needed
@@ -17737,10 +19550,14 @@ def recover_crashed_reviews() -> None:
     capped = []  # heads that reached `_report_reviewer_down` (DRE-8690)
     unread = set()  # PRs this pass holds only part of — their alert stays open
     refused = set()  # PRs whose head the critic refused for size (DRE-9328)
+    resends = {}  # PR number -> the re-send decision it answers (DRE-10708)
     # DRE-9273: the lift re-checks only what an earlier phase already read.
     swept = {c["identifier"]: c for c in board_read_cards() or ()
              if card_repo(c) == REPO_SLUG}
-    for pr in prs:
+    # DRE-10708: oldest first. A head whose check runs cannot be read is
+    # skipped, which is what every read after the hourly budget runs out
+    # answers — gh's newest-first order would skip exactly the oldest.
+    for pr in sorted(prs, key=lambda p: p.get("number") or 0):
         try:
             if not card_branch(pr.get("headRefName")) or pr.get("isDraft"):
                 continue
@@ -17846,6 +19663,16 @@ def recover_crashed_reviews() -> None:
                     stuck = _report_crashed_review_cap(pr, receipts)
                     if stuck is not None:
                         capped.append(stuck)
+                        # DRE-10708: only a head that reached the report —
+                        # never one held or owned by limit recovery.
+                        resend = _review_resend_decision(pr, verdict)
+                        if resend.action == review_resend.RESEND:
+                            resends[pr["number"]] = resend
+                            eligible.append(pr)
+                        elif resend.action != review_resend.NO_CAUSE:
+                            print(review_resend.log_line(
+                                pr["number"], sha, resend, _worker_receipt_count(
+                                    pr, review_resend.TAG, by=is_worker_pool_comment)))
                     continue
                 if standing and _hold_without_spending_the_retry(pr):
                     continue  # the crash next door already spent this retry
@@ -17891,6 +19718,24 @@ def recover_crashed_reviews() -> None:
             if how:
                 print(f"held-verdict: PR #{pr['number']} — {how}")
                 _post_pr_note(pr["number"], held_verdict.reask_notice(pr["headRefOid"], how, hold))
+            continue
+        resend = resends.get(pr["number"])
+        if resend is not None:
+            # DRE-10708: its own note, never the `crashed-review-redispatch`
+            # receipt — the retry's count and the hold read what they did.
+            k = _worker_receipt_count(
+                pr, review_resend.TAG, by=is_worker_pool_comment) + 1
+            print(
+                f"{review_resend.TAG}: PR #{pr['number']} head "
+                f"{pr['headRefOid'][:8]} — could not run ({resend.cause.word}) "
+                f"and cleared on the {resend.signal} signal; sending the review "
+                f"again ({k} of {review_resend.REVIEW_RESEND_CAP})"
+            )
+            how = _retry_crashed_review(pr)
+            if how:
+                print(f"{review_resend.TAG}: PR #{pr['number']} — {how}")
+                _post_pr_note(pr["number"], pipeline_act.receipt(
+                    review_resend.ACT, review_resend.note(pr["headRefOid"], resend, k)))
             continue
         # A released head is NOT on its first re-dispatch, and a line saying
         # so would be the kind of reassuring log DRE-1254 was made of.
@@ -18344,9 +20189,10 @@ FLEET_OUTAGE_RECOVERY_TITLE = "Reviewer back — reviews are running again"
 def report_fleet_reviewer_outage() -> None:
     """Is the reviewer down across the FLEET? Raise the alert, or clear it.
 
-    FULL sweeps only, immediately after `recover_crashed_reviews` — the two
-    read the SAME open-pull-request listing (`_open_pr_listing`), that one
-    re-dispatching per head, this one counting across the fleet.
+    FULL sweeps only, immediately after `recover_crashed_reviews` — that one
+    re-dispatching per head over EVERY open pull request (`_every_open_pr`,
+    DRE-10708), this one counting across the fleet over the memoised newest
+    thirty (`_open_pr_listing`).
 
     What it reads, in order:
 
@@ -21218,6 +23064,11 @@ def main(
             # and nothing is coming (agent-bureau #4639 and #4641 sat green
             # and CLEAN for 75 minutes after a refresh).
             regate_green_unmerged,
+            # DRE-10713, beside it because it is the same send-back asked of
+            # the merge slot: a pull request the gate stopped only because
+            # another held the slot, and a holder whose checks finished.
+            # Only where the current-main switch is on.
+            hand_merge_slot,
             # DRE-3171: a run that hit a usage or request limit comes back on
             # its own once the wall is down — the stage it died in, re-entered.
             recover_limit_deaths,
@@ -21606,7 +23457,14 @@ def main(
                     if (card_pr.has_work_pr(pr)
                             and card_pr.pr_state(pr) == card_pr.OPEN
                             and pr.get("headRefOid") == at):
-                        hand_review_nudge_to_person(card, pr, *review_standing(pr))
+                        standing = review_standing(pr)
+                        # DRE-10802: as the loop reads it — with a critic
+                        # verdict bound to the head, and only then.
+                        hand_review_nudge_to_person(
+                            card, pr, *standing,
+                            carried_note=(rejected_carry_hold(pr)
+                                          if standing[0] == GATE_NUDGE_KEY
+                                          else None))
                 continue  # human-hold: untouched until a human removes the label
             if limit_recovery.waiting(card_comment_bodies(card)):
                 continue  # DRE-3171: a limit death is a wait, and the wall is not down yet
@@ -21750,6 +23608,18 @@ def main(
                     # From-lane-conditional on the door's reading (item 33).
                     linear_ops.cmd_state(ident, break_glass.REVIEW_STATE, **_door_guard(card))
                     continue
+                if linear_ops.is_docs_merge_close_note(proof_note):
+                    # A documents card's close (DRE-11324): the note lands
+                    # BEFORE the Done, so agent-bureau's lane guard finds a
+                    # record in the hour before the move — and at most once,
+                    # counted first, since card-done may already have posted
+                    # it and failed only its Done.
+                    if not linear_ops.count_comments(
+                        ident, linear_ops.DOCS_MERGE_CLOSE_OPENING
+                    ):
+                        linear_ops.cmd_comment(ident, proof_note)
+                    linear_ops.cmd_state(ident, "Done")
+                    continue
                 # Unconditional on purpose, door or not: the merge is GitHub's
                 # ground truth and Done is terminal — the same close the cron
                 # makes on Linear's read, which also re-reads nothing first.
@@ -21885,6 +23755,12 @@ def main(
                 # can read off the thread and that no merge followed.
                 head = pr.get("headRefOid") or ""
                 if pr.get("isDraft"):
+                    # DRE-11613: a draft the worker bot opened that no build
+                    # run owns any more is marked ready and the critic
+                    # started; nobody else ever finishes it. Any other draft
+                    # gets the note below, as before.
+                    if pick_up_orphan_draft(card, pr):
+                        continue
                     # DRE-6423: the critic skips a draft by design (DRE-5801)
                     # and the gate never merges one, so neither budget is
                     # spent here and a draft at the cap is not handed to a
@@ -21919,6 +23795,15 @@ def main(
                     print(f"review-nudge: {ident} PR #{pr['number']} is held "
                           f"on its base {base} until it is retargeted — "
                           "no nudge, nothing spent")
+                    continue
+                carried = rejected_carry_hold(pr) if bound else None
+                if carried:
+                    # DRE-10802: the gate holds this head for a closed pull
+                    # request's rejected work, and a re-trigger reads the
+                    # same commits again. Nothing is spent; the operator is
+                    # asked on this first sweep.
+                    hand_review_nudge_to_person(card, pr, tag, critic, verifier,
+                                                carried_note=carried)
                     continue
                 spent = review_nudges_spent(card, tag, head)
                 if spent >= REVIEW_NUDGE_CAP:
@@ -22126,6 +24011,11 @@ def sweep_scope() -> SweepScope:
     """
     raw = (os.environ.get("SWEEP_REASON") or "").strip()
     card = (os.environ.get("SWEEP_CARD") or "").strip().upper()
+    if raw.lower() == MERGE_SLOT_REASON:
+        # The gate's wake after a merge, clash hold or release (DRE-10713):
+        # the merge slot's pass and nothing else, with no Linear read.
+        print(f"sweep-scope: {MERGE_SLOT_REASON} — the merge slot's pass only")
+        return SweepScope(MERGE_SLOT_REASON, None, ())
     if raw.lower() != CARD_DONE:
         reason = raw or "schedule"
         print(f"sweep-scope: full pass ({reason})")
@@ -22164,6 +24054,25 @@ def _run_card_done(scope: SweepScope) -> None:
             os.environ["MERGED_CARD"] = before
 
 
+def _run_merge_slot() -> None:
+    """The gate's wake (DRE-10713): `hand_merge_slot` and nothing else — no
+    board read, no Linear request, no other pass. A write it claimed and did
+    not make takes the run red, as the full pass's does (DRE-1254)."""
+    try:
+        with _phase("hand_merge_slot"):
+            hand_merge_slot()
+    except ReconcileWriteError as e:
+        _write_failures.append(str(e))
+        print(f"ERROR: hand_merge_slot: {e}", file=sys.stderr)
+    _report_degraded()
+    if _write_failures or _read_failures:
+        _print_recorded_failures()
+        sys.exit(
+            f"reconcile: {len(_write_failures)} write / {len(_read_failures)} "
+            "read failure(s) in the merge slot's pass — see ERROR lines above"
+        )
+
+
 # A rate-limited sweep exits with its OWN code (DRE-2923). Non-zero, because a
 # board that has stopped being reconciled must never go quiet — but distinct
 # from the generic 1 every real failure exits, so the condition is readable
@@ -22193,6 +24102,9 @@ def run(argv: list[str]) -> None:
     try:
         if not any(flag in argv for flag in modes):
             scope = sweep_scope()
+            if scope.reason == MERGE_SLOT_REASON:
+                _run_merge_slot()
+                return
             if scope.card is not None:
                 _run_card_done(scope)
                 return

@@ -148,7 +148,13 @@ class _Workspace:
                 "github.repository": REPO,
                 "steps.pr.outputs.number": str(PR),
                 "github.workspace": str(self.work),
+                # The conflict round's guard (DRE-10750): a fix run's hook is
+                # today's, which these scenarios pin.
+                "steps.pr.outputs.mode": "fix",
+                "steps.pr.outputs.base_ref": "main",
+                "steps.pr.outputs.head_sha": "",
             }) for k, v in step["env"].items()},
+            "GITHUB_OUTPUT": str(self.dir / "github_output"),
         }
         return subprocess.run(  # nosec B603 B607 — our own workflow body
             ["bash", "-c", body], cwd=str(self.work), env=env,

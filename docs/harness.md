@@ -33,7 +33,7 @@ never pinned to the channel it is proving.
 | --- | --- | --- |
 | `agent-task.yml` | calls this repo's `agent-task.yml` — the workflow that builds every card | `agent_task_parses` |
 | `qa-review.yml` | calls this repo's `qa-review.yml` — the adversarial critic | `bot_pr_flow`, `dependabot_flow`, `gate_paths` |
-| `merge-gate.yml` | calls this repo's `merge-gate.yml` — CI green + APPROVE ⇒ qa-bot merges | `bot_pr_flow`, `gate_paths` |
+| `merge-gate.yml` | calls this repo's `merge-gate.yml` — CI green + APPROVE ⇒ qa-bot merges (a `prelaunch` repo: CI green ⇒ merges, reviewed after — `standards/release-stage.md`) | `bot_pr_flow`, `gate_paths` |
 | `reconcile.yml` | calls this repo's `reconcile.yml` — the ~15-minute sweep, and the `workflow_dispatch` review route | `dependabot_flow` |
 | `proof-task.yml` | calls this repo's `proof-task.yml` — the proof run on a PROOF card (DRE-5924). Installed under DRE-6034 (bureau-harness PR #3551) | `proof_task_parses` |
 | `ci.yml` | the sandbox's OWN product CI — no counterpart here. The merge gate fail-closes to `wait` when a head carries no non-review checks, so the sandbox needs at least one workflow reporting a check run | `bot_pr_flow`, `gate_paths` (indirectly) |

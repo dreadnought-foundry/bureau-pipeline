@@ -668,10 +668,20 @@ if args[:2] == ["pr", "merge"]:
         fail(fx["merge_error"])
     emit("merged")
 if args[0] == "api":
+    if any("/contents/.github/bureau/conflict-paths.json" in a for a in args):
+        # DRE-10897: the merge gate's drawing reader asks for the declaration
+        # before each server-side merge; this repo declares none.
+        sys.stderr.write("gh: Not Found (HTTP 404)\n")
+        raise SystemExit(1)
     if opt("--jq") == ".default_branch":
         # DRE-8503: condition B reads the repository's default branch.
         emit("main")
     method = opt("--method") or "GET"
+    if args[1:2] == ["graphql"]:
+        # DRE-10779: condition S's candidate listing — nothing else is filed.
+        emit({"data": {"repository": {"pullRequest": {"headRefName": ""},
+              "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                               "nodes": []}}}})
     path = [a for a in args[1:] if "/" in a and not a.startswith("-")][0]
     slurp = "--slurp" in args
     if "/rules/branches/" in path:

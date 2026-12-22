@@ -169,17 +169,18 @@ class ProofTaskContractTest(unittest.TestCase):
             self.assertEqual(spec, mine[name], f"{name} is declared differently")
         self.assertIs(mine["PROOF_ROLE_ARN"].get("required"), False)
 
-    def test_timeout_is_agent_tasks_and_the_runner_is_the_long_chain(self):
-        # The timeout is agent-task.yml's; the runner is NOT. Its build lane
-        # (DRE-4846) is for the jobs that run a product's suite, and a proof
-        # run runs none — so this job reads the long chain every other reusable
-        # job reads (tests/test_runs_on_switchable.py).
+    def test_timeout_is_agent_tasks_and_the_runner_is_the_heavy_line(self):
+        # The timeout is agent-task.yml's, and since DRE-10979 so is the
+        # runner's class: this job sets up the product's Node and Python and
+        # starts a local run of the released commit for its `Local screen:`
+        # rows, which is a product's app running on the runner — HEAVY
+        # (tests/test_runner_order.py).
+        import runner_service  # noqa: PLC0415
+
         theirs = next(iter(yaml.safe_load(AGENT_TASK.read_text())["jobs"].values()))
         self.assertEqual(theirs["timeout-minutes"], _job()["timeout-minutes"])
-        self.assertNotIn("BUREAU_CI_RUNS_ON", _job()["runs-on"])
-        self.assertEqual(
-            "${{ fromJSON(vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]') }}",
-            _job()["runs-on"])
+        self.assertEqual(theirs["runs-on"], _job()["runs-on"])
+        self.assertEqual(runner_service.HEAVY, _job()["runs-on"])
 
     def test_both_repositories_are_checked_out(self):
         checkouts = [s for s in _steps()

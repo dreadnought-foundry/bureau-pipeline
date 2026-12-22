@@ -985,5 +985,140 @@ class UploaderBehaviourTest(unittest.TestCase):
                       result.stdout)
 
 
+# ---- Keel's registry address and its bare token (DRE-11784) ---------------
+# A repository that opts in with `KEEL_AGENT_READ` gets `KEEL_INDEX_URL` in its
+# job's environment, written by `scripts/keel_agent_read.py`. It is not a
+# `secrets.` value, so it has no `SCRUB_` line in the step's `env:`: the step's
+# own run body passes the address as `SCRUB_KEEL_INDEX_URL` and works the bare
+# token out of it as `SCRUB_KEEL_TOKEN` — the text between `https://aws:` and
+# the first `@` — because a product's install takes the token out of the
+# address and uses it alone.
+
+#: The two files whose agent signs in (`tests/test_keel_agent_read.py`).
+KEEL_SIGNING_IN = {"agent-task.yml": "execute", "agent-fix.yml": "fix"}
+KEEL_TOKEN = "eyJ2ZXIiOjEsImlzdSI6MTcwMH0.keel-stand-in-token_0123456789abcdefABCDEF"
+KEEL_ACCOUNT = "111122223333"  # AWS's documentation example, never a real one
+KEEL_REGION = "us-west-2"
+KEEL_ADDRESS = (f"https://aws:{KEEL_TOKEN}@keel-{KEEL_ACCOUNT}.d.codeartifact."
+                f"{KEEL_REGION}.amazonaws.com/pypi/keel-python/simple/")
+
+
+def _keel_upload_run(filename):
+    mj = next(m for m in _uploading_jobs()
+              if (m.filename, m.job) == (filename, KEEL_SIGNING_IN[filename]))
+    return str(_upload_steps(mj)[0].get("run") or "")
+
+
+class KeelScrubWiringTest(unittest.TestCase):
+    def test_both_names_are_passed_before_the_first_upload(self):
+        for filename in KEEL_SIGNING_IN:
+            with self.subTest(workflow=filename):
+                run = _keel_upload_run(filename)
+                call = run.index(UPLOAD_CALL)
+                for name in ("SCRUB_KEEL_INDEX_URL", "SCRUB_KEEL_TOKEN"):
+                    self.assertRegex(
+                        run[:call], rf"export {name}=",
+                        f"{filename}: the working-log step must export `{name}` "
+                        f"before its first `{UPLOAD_CALL}` call")
+
+    def _cut(self, filename, keel_index_url):
+        """Run the step's own body for real, with a stand-in uploader that
+        records the `SCRUB_KEEL_*` variables it was handed."""
+        import tempfile
+        work = Path(tempfile.mkdtemp(prefix="dre11784-cut-"))
+        self.addCleanup(__import__("shutil").rmtree, work, True)
+        scripts = work / ".bureau-pipeline" / "scripts"
+        scripts.mkdir(parents=True)
+        seen = work / "seen.json"
+        (scripts / "upload_agent_log.py").write_text(
+            "import json, os\n"
+            f"json.dump({{k: v for k, v in os.environ.items() "
+            f"if k.startswith('SCRUB_KEEL')}}, open({str(seen)!r}, 'w'))\n")
+        env = {"PATH": os.environ.get("PATH", ""),
+               "RUNNER_TEMP": str(work), "EFFORT_ARG": ""}
+        if keel_index_url is not None:
+            env["KEEL_INDEX_URL"] = keel_index_url
+        result = subprocess.run(["bash", "-c", _keel_upload_run(filename)],
+                                cwd=work, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(seen.exists(), "the stand-in uploader never ran")
+        return json.loads(seen.read_text())
+
+    def test_the_cut_gives_back_the_token_the_address_was_built_from(self):
+        for filename in KEEL_SIGNING_IN:
+            with self.subTest(workflow=filename):
+                seen = self._cut(filename, KEEL_ADDRESS)
+                self.assertEqual(seen.get("SCRUB_KEEL_INDEX_URL"), KEEL_ADDRESS)
+                self.assertEqual(seen.get("SCRUB_KEEL_TOKEN"), KEEL_TOKEN)
+
+    def test_the_cut_stops_at_the_first_at_sign(self):
+        address = f"https://aws:tok3n-value-xyz@keel-{KEEL_ACCOUNT}.d.x/a@b/"
+        for filename in KEEL_SIGNING_IN:
+            with self.subTest(workflow=filename):
+                self.assertEqual(self._cut(filename, address).get("SCRUB_KEEL_TOKEN"),
+                                 "tok3n-value-xyz")
+
+    def test_a_run_that_did_not_sign_in_passes_neither(self):
+        for filename in KEEL_SIGNING_IN:
+            with self.subTest(workflow=filename):
+                self.assertEqual(self._cut(filename, None), {})
+                self.assertEqual(self._cut(filename, ""), {})
+
+
+class KeelScrubBehaviourTest(unittest.TestCase):
+    """The working-log step's own body, run for real with the real uploader and
+    the real scrub, against the stand-in `aws` and OIDC endpoint above. The
+    stand-ins are borrowed, not inherited, so the uploader's own tests do not
+    run twice."""
+
+    SECRET = UploaderBehaviourTest.SECRET
+    setUp = UploaderBehaviourTest.setUp
+    _write_aws = UploaderBehaviourTest._write_aws
+    _env = UploaderBehaviourTest._env
+    _calls = UploaderBehaviourTest._calls
+    _uploaded_text = UploaderBehaviourTest._uploaded_text
+
+    def _run_step(self, filename):
+        work = self.tmp / f"checkout-{filename}"
+        work.mkdir()
+        (work / ".bureau-pipeline").symlink_to(REPO)
+        env = self._env(CLAUDE_EXECUTION_FILE=str(self.log), EFFORT_ARG="",
+                        KEEL_INDEX_URL=KEEL_ADDRESS,
+                        SCRUB_GITHUB_TOKEN=self.SECRET)
+        return subprocess.run(["bash", "-c", _keel_upload_run(filename)],
+                              cwd=work, env=env, capture_output=True, text=True)
+
+    def test_a_log_carrying_the_bare_token_alone_comes_out_replaced(self):
+        for filename in KEEL_SIGNING_IN:
+            with self.subTest(workflow=filename):
+                if self.aws_calls.exists():
+                    self.aws_calls.unlink()
+                self.log.write_text(json.dumps([{
+                    "text": f"pip config set global.password {KEEL_TOKEN}",
+                    "body": "PLANTED-LOG-BODY"}]))
+                result = self._run_step(filename)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(self._calls()), 1, result.stdout)
+                text = self._uploaded_text()
+                self.assertIn("PLANTED-LOG-BODY", text)
+                self.assertNotIn(KEEL_TOKEN, text)
+                self.assertIn("«redacted:KEEL_TOKEN»", text)
+
+    def test_a_log_carrying_the_whole_address_comes_out_replaced(self):
+        for filename in KEEL_SIGNING_IN:
+            with self.subTest(workflow=filename):
+                if self.aws_calls.exists():
+                    self.aws_calls.unlink()
+                self.log.write_text(json.dumps([{
+                    "text": f"pip install --index-url {KEEL_ADDRESS} keel-ui",
+                    "body": "PLANTED-LOG-BODY"}]))
+                result = self._run_step(filename)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                text = self._uploaded_text()
+                self.assertNotIn(KEEL_TOKEN, text)
+                self.assertNotIn(KEEL_ADDRESS, text)
+                self.assertIn("«redacted:KEEL_INDEX_URL»", text)
+
+
 if __name__ == "__main__":
     unittest.main()

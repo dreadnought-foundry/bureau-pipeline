@@ -165,3 +165,11 @@ shape it whatever you answered:
 
 The one thing your answer removes from the batch is a card you mark
 `unranked`. Everything else you say is carried to the page as the reason.
+
+In a pre-launch project a batch card is one piece of work. A batch card
+names the cards its one pull request closes on its `Batch closes:` line, and
+it may hold several related rulings. Never call it `not-now` or `unranked`
+for holding several rulings, and never suggest it be split. The rules carry
+the rest: a card a batch card names takes no slot while that batch card is
+open, and a card on the project's polish list waits until the project is
+live, so your read does not have to hold either.

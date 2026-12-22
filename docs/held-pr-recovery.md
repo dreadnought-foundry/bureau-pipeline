@@ -229,6 +229,74 @@ line naming the fix run. Never while that fix run is still queued or
 running, and never a third time. Every sweep prints
 `regate: <n> candidate(s), <m> dispatched`.
 
+## A conflict stop, and a push the declared-file guard refused (DRE-10641)
+
+Not a budget hold. A repo can declare its drawings, its generated files and
+the command that rebuilds them in `.github/bureau/conflict-paths.json` on its
+base branch. [`docs/conflict-paths-declaration.md`](conflict-paths-declaration.md)
+is that file's contract. A repo with no such file sees none of this section.
+
+**When the fix agent reads it.** A conflict round reads the declaration from
+the base branch before any agent starts, and merges the base by it
+(`agent-fix.yml`'s step `Merge the base by the repo's declaration`). The agent
+then follows the plan the merge left and never settles a declared file by
+taking one side. A fix-mode round on a conflicted pull request in a declared
+repo does not merge the base at all: it pushes the critic's fixes alone and
+leaves the merge to the next conflict round, which the sweep dispatches within
+15 minutes.
+
+**What a stop looks like.** When the declared merge cannot be finished
+safely, the round stops before any agent starts and posts one comment whose
+first line opens `✋ conflict-stop @<head8> on <base8> — <cause>:`. The card
+gets one plain note naming the pull request and the cause. Nothing is pushed,
+the card does not move, and a stopped round spends no attempt of either
+budget.
+
+| Cause | Who it is for | What they see | What releases it |
+| -- | -- | -- | -- |
+| `drawings` | a designer | The base branch and this branch both changed the same design file. The comment lists each file and, under it, the drawings both sides changed. Merge the base by hand keeping both sets of changes, and push | a new commit on the branch |
+| `rebuild` | the repo's keeper | The declared rebuild command failed, ran past its 540-second limit, or did not rewrite a generated file it should have. It is not a design conflict | a new commit on the branch or on the base branch |
+| `declaration` | the repo's keeper | `.github/bureau/conflict-paths.json` on the base branch breaks the contract, and the comment names the first thing wrong. No conflict round in the repo merges until it is fixed | a new commit on the base branch (or on the branch) |
+
+While a stop stands, a later dispatch does nothing: the fix job's step 6c
+(`scripts/resolve_fix_pr.sh`) ends a conflict-mode dispatch on a pull request
+whose stop still stands, before checkout, and posts nothing. A `drawings` stop
+stands for its head whatever the base does. A `rebuild` or `declaration` stop
+stands only for its head and its base, because its fix can land on the base
+branch. The next round after the release runs as normal.
+
+**A push that kept one whole side of a declared file is refused.** Every fix
+run's pre-push hook runs `conflict_paths.py guard --base origin/<base_ref>`
+beside its other guards. A merge commit that kept the base's or the branch's
+whole copy of a declared file, instead of the copy the declared merge
+recorded, is refused, and the branch on GitHub is left as it was. `Push
+rescue` asks the same guard before it delivers anything, so such a refused
+merge is neither rescued nor saved: no second push, no patch, no artifact,
+nothing handed on to the delivery follow-up. The run's report says so in one
+comment opening `🔀 Conflict resolution round <n> refused by the
+declared-file guard` (or `🔧 Fix attempt <n> refused by the declared-file
+guard` in fix mode), quoting the guard's line. That comment is the mode's own
+attempt marker, so a refused round spends its attempt and repeated refusals
+end at that mode's budget. `Push rescue` asks about the branch it would push,
+`refs/heads/<branch>`, not wherever the agent left `HEAD`, so a run that
+stopped with `HEAD` back at its starting commit is refused the same way.
+
+A guard that fails is not a refusal. When `conflict_paths.py guard` stops
+with an error instead of judging the merge, `Push rescue` still pushes
+nothing, and the report opens `🔀 Conflict resolution round <n> stopped: the
+declared-file guard failed` (or `🔧 Fix attempt <n> stopped: the
+declared-file guard failed`), quotes the error's last line, and says the
+guard could not judge the work. It claims nothing about the merge, and it
+spends the mode's attempt the same way. The error is in the run's log. Unlike
+a refusal, the work is kept and only the push is withheld: `Push rescue`
+writes the round's commits to the `rescue-<card>.patch` artifact without a
+credential, and the report names it. Nothing hands it to the delivery
+follow-up, because that would push work the guard never judged.
+
+The refused work must not be pushed by hand. It holds the one-sided copy the
+guard exists to keep off the branch. The next conflict round merges the base
+by the declaration instead.
+
 ## Quick reference
 
 | You see | Do |

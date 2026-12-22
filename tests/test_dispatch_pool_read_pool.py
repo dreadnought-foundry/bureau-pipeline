@@ -24,19 +24,19 @@ WHAT THIS SUITE PINS.
     nothing else is — a last resort, never an exclusion that fails a run.
   * The `dispatch-pool:` log line says `(read pool, slot 1 held back)` on that
     path, and the `reason=` output stays the same space-free rule vocabulary
-    seven workflows append to `$GITHUB_OUTPUT`.
+    every consumer appends to `$GITHUB_OUTPUT`.
   * Without the flag every rule is exactly today's.
   * `_probe_real` samples each candidate `BUREAU_POOL_PROBE_SAMPLES` times
     (default `PROBE_SAMPLES` = 2): any refused sample marks the slot refused,
     otherwise the SMALLEST `x-ratelimit-remaining` is the reading.
-  * The flag is set on the three selector sites whose token only ever reads,
+  * The flag is set on the five selector sites whose token only ever reads,
     and on Verify's separate read pick. The check that it is nowhere else
     reads EVERY pick in every consumer, whatever its id, against a named map,
     and a pick that also feeds a write-capable mint fails this suite if it
     carries the flag — DISCOVERED from the workflows, whatever anybody
     remembers about it.
 
-THE SEVEN READER-MINT SITES, in or out:
+THE NINE READER-MINT SITES, in or out:
 
   | workflow             | flag | why                                          |
   | -------------------- | ---- | -------------------------------------------- |
@@ -57,8 +57,14 @@ THE SEVEN READER-MINT SITES, in or out:
   |                      |      | `reader` alone (DRE-9545)                     |
   | red-main-repair.yml  | no   | no separate reading step — the pick IS the    |
   |                      |      | repair worker's token                         |
+  | medic.yml            | yes  | the pick feeds `reader` only, for the three   |
+  |                      |      | pull-request readers (DRE-11450); every write |
+  |                      |      | and the diagnosis agent stay on github.token  |
+  | linear-sync.yml      | yes  | the pick feeds `reader` only, the conflict    |
+  |                      |      | sweep's GH_READ_TOKEN (DRE-11450); its        |
+  |                      |      | comments stay on GH_TOKEN, the worker         |
 
-(`agent-task.yml` is the eighth consumer and the original worker mint; it is
+(`agent-task.yml` is the tenth consumer and the original worker mint; it is
 covered here only by the "nothing else carries the flag" direction.)
 """
 
@@ -98,10 +104,13 @@ CONSUMERS = (
     "agent-fix.yml",
     "plan.yml",
     "harness.yml",
+    "medic.yml",
+    "linear-sync.yml",
 )
 
-#: The three whose `Select dispatch-pool app` pick is used for reads alone.
-READ_ONLY_SITES = ("harness.yml", "qa-review.yml", "reconcile.yml")
+#: The five whose `Select dispatch-pool app` pick is used for reads alone.
+READ_ONLY_SITES = ("harness.yml", "qa-review.yml", "reconcile.yml", "medic.yml",
+                   "linear-sync.yml")
 
 MINT = "actions/create-github-app-token"
 
@@ -303,11 +312,13 @@ class LogLineSaysTheSlotWasHeldBackTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         line = self._line(result)
         self.assertIn(HELD_BACK, line)
-        self.assertIn("slot1=4,454", line)
+        # Slot 1 decides nothing on this path, so it is not probed (DRE-11450
+        # review) — and the line says so rather than dropping it.
+        self.assertIn("slot1=not-probed", line)
         self.assertIn("slot2=4,997", line)
         self.assertRegex(line, r"→ selected slot [234] \(spread\) ")
 
-    def test_the_output_lines_keep_the_space_free_shape_seven_workflows_append(self):
+    def test_the_output_lines_keep_the_space_free_shape_every_consumer_appends(self):
         result = run_cli(pool_env(
             BUREAU_POOL_KEY="harness:35664409350-1",
             BUREAU_POOL_READ_ONLY="1",
@@ -477,9 +488,51 @@ class ProbeSamplesTwiceTest(unittest.TestCase):
                 self.assertNotIn("one real, counted call per candidate", text)
                 self.assertNotIn("with one real call", text)
 
+    def test_no_document_still_describes_the_read_pool_before_dre_11450(self):
+        # standards/engineering.md: a change that contradicts a document
+        # updates that document in the SAME PR. DRE-11450 made medic.yml a
+        # read-pool consumer and stopped a flagged pick probing slot 1 while a
+        # spare is readable; the audit's pool section said the opposite of
+        # both, and counted the flagged sites at three.
+        audit = (ROOT / "docs" / "vendor-boundary-audit-2026-07.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("is deliberately not a", audit)
+        self.assertNotIn("probes every slot with", audit)
+        self.assertNotIn("three sites whose pick", audit)
+        self.assertIn("not-probed", audit, "Q3 must say slot 1 is held back from the probe")
+        self.assertIn("--with-headroom", audit, "Q3 must name the one site that still probes it")
+
+        # Every flagged workflow is named in the read-pool paragraph — read
+        # off the workflows, so the next flagged site cannot leave it behind.
+        start = audit.index("**The main App left the read pool")
+        end = audit.index("**Which identity a fix commit", start)
+        section = audit[start:end]
+        flagged = sorted(
+            path.name for path in WORKFLOWS.glob("*.yml")
+            if "BUREAU_POOL_READ_ONLY" in path.read_text(encoding="utf-8")
+        )
+        self.assertIn("medic.yml", flagged)
+        for name in flagged:
+            with self.subTest(workflow=name):
+                self.assertIn(f"`{name}`", section)
+
+    def test_the_sweep_proof_record_scopes_slot_ones_probe_cost(self):
+        # docs/sweep-calls-per-token-proof-2026-12.md is a dated record, but
+        # it is the line DRE-11450's round 1 cited as the cost this card
+        # removed; it must say the cost is gone, not leave it standing.
+        record = (ROOT / "docs" / "sweep-calls-per-token-proof-2026-12.md").read_text(
+            encoding="utf-8"
+        )
+        line = next(
+            ln for ln in record.splitlines()
+            if "slot 1's probes go out on the `Mint bot token` token" in ln
+        )
+        self.assertIn("DRE-11450", line)
+
 
 # --------------------------------------------------------------------------- #
-# AC 4 — the flag is on the three read-only sites and nowhere else              #
+# AC 4 — the flag is on the read-only sites and nowhere else                    #
 # --------------------------------------------------------------------------- #
 
 def load(name: str) -> dict:
@@ -537,9 +590,9 @@ def write_capable_mints(name: str) -> dict[str, str]:
     return {i: n for i, n in pool_fed_mints(name).items() if i not in READ_MINT_IDS}
 
 
-class TheSevenSitesTest(unittest.TestCase):
+class TheNineSitesTest(unittest.TestCase):
 
-    def test_exactly_the_three_read_only_sites_carry_the_flag(self):
+    def test_exactly_the_five_read_only_sites_carry_the_flag(self):
         for name in CONSUMERS:
             with self.subTest(workflow=name):
                 self.assertEqual(
@@ -599,7 +652,8 @@ class TheSevenSitesTest(unittest.TestCase):
 
     def test_each_flagged_site_feeds_a_read_mint_and_only_a_read_mint(self):
         expected = {"harness.yml": ["reader"], "qa-review.yml": ["reader"],
-                    "reconcile.yml": ["reader", "sibling_reader"]}
+                    "reconcile.yml": ["reader", "sibling_reader"],
+                    "medic.yml": ["reader"], "linear-sync.yml": ["reader"]}
         self.assertEqual(sorted(expected), sorted(READ_ONLY_SITES))
         for name in READ_ONLY_SITES:
             with self.subTest(workflow=name):
@@ -626,6 +680,174 @@ class TheSevenSitesTest(unittest.TestCase):
             with self.subTest(workflow=name):
                 raw = (WORKFLOWS / name).read_text(encoding="utf-8")
                 self.assertIn('BUREAU_POOL_READ_ONLY: "1"', raw)
+
+
+# --------------------------------------------------------------------------- #
+# DRE-11450 review — the held-back slot is not probed                           #
+# --------------------------------------------------------------------------- #
+#
+# On a read-only pick slot 1's reading decides nothing while a spare is
+# readable (`holds_back_slot_one`), yet `decide()` probed it anyway, on the
+# worker's own token: `PROBE_SAMPLES` (2) `GET /repos/{repo}` calls, which are
+# the REST `core` counter — the one that read `refused/reset-in-7m` on slot 1
+# at 19:06:48Z on 2026-12-18 (agent-fix run 50367620446). So every read-only
+# pick cost the worker two calls of the very hour it exists to spare. Now the
+# spares are probed first and slot 1 only when none of them is readable; the
+# choice is the same in every case. `--with-headroom` (harness.yml) still
+# probes every slot, because it reports slot 1's reading as an output.
+
+class TheHeldBackSlotIsNotProbedTest(unittest.TestCase):
+
+    TOKENS = {"ghs_slot1": 1, "ghs_slot2": 2, "ghs_slot3": 3, "ghs_slot4": 4}
+
+    def _decide(self, table: dict, **kwargs):
+        """decide() over a scripted per-slot table; returns (slot, reason,
+        readings, probed slots in call order)."""
+        probed: list[int] = []
+
+        def reader(token, repo, samples=None):
+            slot = self.TOKENS[token]
+            probed.append(slot)
+            value = table[slot]
+            if isinstance(value, dispatch_pool.Reading):
+                return value
+            return dispatch_pool.Reading(value) if value is not None else dispatch_pool.UNREADABLE
+
+        env = pool_env(BUREAU_POOL_KEY=kwargs.pop("key", "medic:1"), **kwargs.pop("env", {}))
+        slot, reason, readings = dispatch_pool.decide(env, reader=reader, **kwargs)
+        return slot, reason, readings, probed
+
+    def test_a_read_only_pick_never_calls_github_as_slot_one_while_a_spare_reads(self):
+        slot, reason, readings, probed = self._decide(
+            {1: 4454, 2: 4997, 3: 4990, 4: 4980},
+            env={"BUREAU_POOL_READ_ONLY": "1"},
+        )
+        self.assertNotIn(1, probed, "the worker's hour paid for a reading that decides nothing")
+        self.assertEqual(sorted(probed), [2, 3, 4])
+        self.assertIn(slot, (2, 3, 4))
+        self.assertEqual(reason, "spread")
+        self.assertIs(readings[1], dispatch_pool.NOT_PROBED)
+        self.assertFalse(readings[1].readable)
+        self.assertFalse(readings[1].refused)
+
+    def test_slot_one_is_probed_when_no_spare_is_readable_and_is_still_the_last_resort(self):
+        slot, reason, readings, probed = self._decide(
+            {1: 4454, 2: refused(), 3: None, 4: refused()},
+            env={"BUREAU_POOL_READ_ONLY": "1"},
+        )
+        self.assertEqual(probed[-1], 1, "slot 1 is probed last, only once the spares failed")
+        self.assertEqual(sorted(probed), [1, 2, 3, 4])
+        self.assertEqual((slot, reason), (1, "only-readable"))
+        self.assertEqual(readings[1].remaining, 4454)
+
+    def test_the_choice_is_the_one_a_full_probe_would_have_made(self):
+        tables = [
+            {1: 5000, 2: 4900, 3: 4800, 4: 4700},
+            {1: 4454, 2: 100, 3: 90, 4: 80},
+            {1: 5000, 2: refused(), 3: None, 4: 12},
+            {1: 4500, 2: refused(), 3: None, 4: refused()},
+            {1: None, 2: refused(), 3: None, 4: refused()},
+            {1: refused(), 2: None, 3: None, 4: None},
+            {1: refused(), 2: 1500, 3: refused(), 4: 1400},
+        ]
+        for table in tables:
+            full = {s: (v if isinstance(v, dispatch_pool.Reading)
+                        else dispatch_pool.Reading(v) if v is not None
+                        else dispatch_pool.UNREADABLE) for s, v in table.items()}
+            for i in range(12):
+                key = f"DRE-{i}"
+                with self.subTest(table=sorted(table.items(), key=lambda kv: kv[0]), key=key):
+                    slot, reason, _, _ = self._decide(
+                        table, key=key, env={"BUREAU_POOL_READ_ONLY": "1"})
+                    self.assertEqual(
+                        (slot, reason),
+                        dispatch_pool.choose(full, key, read_only=True),
+                    )
+
+    def test_an_unflagged_pick_still_probes_every_slot(self):
+        _, _, readings, probed = self._decide({1: 4454, 2: 4997, 3: 4990, 4: 4980})
+        self.assertEqual(sorted(probed), [1, 2, 3, 4])
+        self.assertEqual(readings[1].remaining, 4454)
+
+    def test_a_pick_that_reports_headroom_still_probes_every_slot(self):
+        # harness.yml: `--with-headroom` puts slot 1's reading in an output.
+        _, _, readings, probed = self._decide(
+            {1: 4454, 2: 4997, 3: 4990, 4: 4980},
+            env={"BUREAU_POOL_READ_ONLY": "1"}, probe_all=True,
+        )
+        self.assertEqual(sorted(probed), [1, 2, 3, 4])
+        self.assertEqual(readings[1].remaining, 4454)
+
+    def test_the_fake_probe_hook_takes_the_same_path(self):
+        # The workflow-level tests drive the CLI through BUREAU_FAKE_POOL_PROBES;
+        # it must show what the real probe would, never a reading it skipped.
+        env = pool_env(
+            BUREAU_POOL_KEY="medic:1", BUREAU_POOL_READ_ONLY="1",
+            BUREAU_FAKE_POOL_PROBES=LogLineSaysTheSlotWasHeldBackTest.PROBES,
+        )
+        _, _, readings = dispatch_pool.decide(env)
+        self.assertIs(readings[1], dispatch_pool.NOT_PROBED)
+
+    def test_the_log_line_says_slot_one_was_not_probed(self):
+        result = run_cli(pool_env(
+            BUREAU_POOL_KEY="medic:1", BUREAU_POOL_READ_ONLY="1",
+            BUREAU_FAKE_POOL_PROBES=LogLineSaysTheSlotWasHeldBackTest.PROBES,
+        ))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        line = [l for l in result.stderr.splitlines() if l.startswith("dispatch-pool:")][0]
+        self.assertIn("slot1=not-probed", line)
+        self.assertIn(HELD_BACK, line)
+
+    def test_with_headroom_the_cli_still_reports_slot_ones_reading(self):
+        result = run_cli(pool_env(
+            BUREAU_POOL_KEY="harness:1", BUREAU_POOL_READ_ONLY="1",
+            BUREAU_FAKE_POOL_PROBES=LogLineSaysTheSlotWasHeldBackTest.PROBES,
+        ), "--with-headroom")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("headroom=1:4454,", result.stdout)
+        line = [l for l in result.stderr.splitlines() if l.startswith("dispatch-pool:")][0]
+        self.assertIn("slot1=4,454", line)
+
+
+# --------------------------------------------------------------------------- #
+# DRE-11450 review — the module's own account of its consumers                   #
+# --------------------------------------------------------------------------- #
+
+def _read_only_picks_doc() -> str:
+    doc = dispatch_pool.__doc__ or ""
+    start = doc.index("The flag is set only on the picks")
+    return doc[start:doc.index("Output contract", start)]
+
+
+class TheDocstringNamesEveryReadOnlyPickTest(unittest.TestCase):
+    """The prose list of flagged picks is discovered by nothing, so it rots
+    silently: DRE-11450 added two flagged picks and the paragraph still named
+    four workflows. Every workflow with a flagged pick is named there."""
+
+    def test_every_workflow_with_a_flagged_pick_is_named(self):
+        text = _read_only_picks_doc()
+        flagged_workflows = sorted(
+            p.name for p in WORKFLOWS.glob("*.yml")
+            if "dispatch_pool.py select" in p.read_text(encoding="utf-8")
+            and any(is_flagged(s) for s in selectors(p.name))
+        )
+        self.assertTrue(flagged_workflows)
+        for name in flagged_workflows:
+            with self.subTest(workflow=name):
+                self.assertIn(f"``{name}``", text)
+
+    def test_the_docstring_states_no_count_of_consumer_workflows(self):
+        # "seven workflows append to $GITHUB_OUTPUT" went stale the day a
+        # consumer was added. A count every new consumer must remember to bump
+        # is the rot; the contract holds for every consumer, whatever their
+        # number.
+        number = (r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|"
+                  r"twelve|\d+)")
+        source = SCRIPT.read_text(encoding="utf-8")
+        self.assertIsNone(
+            re.search(rf"\b{number}\s+workflows\s+append", source),
+            "dispatch_pool.py states a count of the workflows that append its output",
+        )
 
 
 if __name__ == "__main__":

@@ -323,15 +323,20 @@ def _drive_rereview_receipt(mp):
     )
 
 
-@site("merge-ref-refreshed", "merge-ref-refreshed")
-def _drive_merge_ref_refresh(mp):
-    """DRE-3144. The body is `stale_merge_ref.receipt_detail()` — this drives
-    the sweep's write path, so the capture covers the PUT succeeding first and
-    the receipt being composed from the decision the module returned."""
-    mp.setattr(reconcile, "STALE_MERGE_REFRESH_CAP", 3)
-    _pr_recorder(mp)
+def _merge_ref_refresh(mp):
+    # The drawing reader's declaration read (DRE-10898) answers 404: this
+    # repo declares no drawings, so the refresh is made as it always was.
+    inner = reconcile.subprocess.run
+
+    def run(argv, **kwargs):
+        if any("/contents/.github/bureau/conflict-paths.json" in str(a) for a in argv):
+            return SimpleNamespace(returncode=1, stdout="",
+                                   stderr="gh: Not Found (HTTP 404)")
+        return inner(argv, **kwargs)
+
+    mp.setattr(reconcile.subprocess, "run", run)
     reconcile._refresh_one_merge_ref(
-        {"number": 7, "headRefName": "agent/DRE-1-slug",
+        {"number": 7, "headRefName": "agent/DRE-1-slug", "baseRefName": "main",
          "headRefOid": "d34db33fcafe1234", "comments": []},
         reconcile.stale_merge_ref.Decision(
             action=reconcile.stale_merge_ref.REFRESH,
@@ -342,6 +347,30 @@ def _drive_merge_ref_refresh(mp):
             behind_by=2,
         ),
     )
+
+
+@site("merge-ref-refreshed", "merge-ref-refreshed")
+def _drive_merge_ref_refresh(mp):
+    """DRE-3144. The CARD's body is `stale_merge_ref.receipt_detail()` — this
+    drives the sweep's write path, so the capture covers the PUT and the pull
+    request's note succeeding first and the card's receipt being composed
+    from the decision the module returned. The console reads the card, so
+    its wording is the one DRE-10707 kept."""
+    mp.setattr(reconcile, "STALE_MERGE_REFRESH_CAP", 3)
+    mp.setattr(reconcile.subprocess, "run", lambda *_a, **_k: SimpleNamespace(
+        returncode=0, stdout="", stderr=""))
+    _card_recorder(mp)
+    _merge_ref_refresh(mp)
+
+
+@site("merge-ref-refreshed/pr-note", "merge-ref-refreshed")
+def _drive_merge_ref_refresh_pr_note(mp):
+    """DRE-10707. The PULL REQUEST's note is one line,
+    `stale_merge_ref.pr_note()`, opening with the marker the next sweep's
+    `marker in body` read finds."""
+    mp.setattr(reconcile, "STALE_MERGE_REFRESH_CAP", 3)
+    _pr_recorder(mp)
+    _merge_ref_refresh(mp)
 
 
 @site("reviewer-unavailable", "reviewer-unavailable")
@@ -533,6 +562,11 @@ def _drive_epic_started(mp):
                lambda *_a, **_k: _queued_epic("Green Light"))
     mp.setattr(reconcile.linear_ops, "cmd_advance", lambda *_a, **_k: None)
     mp.setattr(reconcile, "card_state", lambda _i: "In Progress")
+    # Its own blockers are asked first (DRE-11776): the pass's epic record
+    # holds no blockedBy relation, so the start goes ahead.
+    mp.setattr(reconcile, "epic_records", lambda ids: {
+        i: {**_queued_epic("Green Light"), "inverseRelations": {"nodes": []},
+            "history": {"nodes": []}} for i in ids})
     _card_recorder(mp)
     reconcile.start_queued_epics()
 

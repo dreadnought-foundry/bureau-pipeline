@@ -10,7 +10,7 @@ record per candidate —
      "price", "reason"}
 
 This module ACTS on that record, the four ways the adoption workflow (DRE-3898)
-calls it, and no others:
+calls it, and answers one question the workflow asks before it trials:
 
     apply <candidate-id> --expect-written-at <written_at>
           [--snapshot <catalog.json>] [--prices <model-prices.yaml>]
@@ -18,8 +18,9 @@ calls it, and no others:
     render pr-title|question-title|question-body|record-title|record-body
            --decision <decision.json> [--trial <trial.json>] [--applied <file>]
     open-record-card --decision <decision.json> --run-url <url>
-                     [--trial <trial.json>] [--applied <file>]
+                     [--trial <trial.json>] [--applied <file>] [--stable <version>]
     open-question-card --decision <decision.json>
+    stable-pin --stable-installer <file> [--candidate <model-id>]
 
 It sits beside the rule the way `repair_card.py` sits beside
 `red_main_repair.py`, and it never re-derives a classification: `apply` runs
@@ -38,7 +39,8 @@ console save, most likely, which this writer's lock does not cover — and
 nothing is written: the run ends green and says so in one sentence, and
 tomorrow's run sorts again against the new document. Otherwise the new document
 is built from the fresh read — the candidate where each replaced rung stood in
-its group, and in every project choice that names a replaced id;
+its group, with the replaced id kept directly below it as the fallback
+(DRE-11847), and in every project choice that names a replaced id;
 `written_by: daily-adoption`; `written_at` now — judged by
 `model_home.home_errors`, and written with ONE `PATCH` using the token in
 `BUREAU_MODEL_HOME_WRITE_TOKEN`. `--check` judges the document it would write
@@ -47,9 +49,20 @@ and writes nothing.
 It edits no file. `config/models.yaml` holds no choice (DRE-6983), only
 code-side facts such as `retired:`, and `model_fallback.policy_errors` refuses
 a `retired:` id the defaults in the code still name — so the old id stays
-priced and unretired, and when it has left every group and project of the
-home the record card says so in one sentence. Retiring it is a person's code
-change, never this workflow's edit.
+priced and unretired, and stays in every group it held, directly below the
+new one, so the fleet steps back by one save. The record card says so.
+Retiring it is a person's code change, never this workflow's edit.
+
+THE SWITCH WAITS FOR `stable` (DRE-11847)
+-----------------------------------------
+Every repository reads the one home, and a product repository installs Claude
+Code from bureau-pipeline's `stable` tag, not from `main`. Nothing at run time
+compares that Claude Code with a model's floor, so `stable-pin` answers it
+before a trial: given `stable`'s copy of the installer's `action.yml`, it
+prints `answer=yes` when `stable` pins this checkout's Claude Code or a later
+one, `answer=no` when it pins an older one, and `answer=unknown` when either
+cannot be read — never a yes — with `stable=` and `main=` beside it. The
+workflow trials only on `yes`, and the record card carries the version.
 
 THE LINEAR HALF COPIES `repair_card.py`
 ---------------------------------------
@@ -92,7 +105,8 @@ from model_adoption import classify_catalog, load_prices  # noqa: E402,F401
 READS_MODEL_HOME = ("*",)
 
 #: The CLI, exactly as DRE-3898's workflow calls it.
-COMMANDS = ("apply", "render", "open-record-card", "open-question-card")
+COMMANDS = ("apply", "render", "open-record-card", "open-question-card",
+            "stable-pin")
 #: `pr-title` stays because the in-flight check matches an adoption pull
 #: request opened before DRE-6943 on it; an adoption opens none now.
 RENDER_TARGETS = ("pr-title", "question-title", "question-body",
@@ -461,27 +475,58 @@ def fallback_branch(candidate: str) -> str:
     return f"agent/model-adoption-{candidate}"
 
 
+def _olds(decision) -> list[str]:
+    return list(dict.fromkeys(str(r.get("model")) for r in _replaces(decision)))
+
+
+def kept_below_sentence(decision) -> str:
+    """What the record says of the replaced model (DRE-11847): it stays in
+    the home as the fallback, directly below the candidate, so stepping back
+    is one save on the models page."""
+    olds, candidate = _olds(decision), decision["candidate"]
+    if len(olds) == 1:
+        return (f"`{olds[0]}` stays in the home as the fallback, directly below "
+                f"`{candidate}` in every group it was replaced in, so going back "
+                "is one save.")
+    each = ", ".join(f"`{r.get('model')}` on the {r.get('ladder')} ladder"
+                     for r in _replaces(decision))
+    return (f"Each model it replaces stays in the home as the fallback, directly "
+            f"below `{candidate}` in its group — {each} — so going back is one save.")
+
+
+def stable_line(stable) -> str:
+    """The record's `stable` channel line (DRE-11847): the Claude Code the
+    `stable` tag pinned when `classify` routed the trial. DRE-11849's proof
+    quotes it."""
+    return (f"**Stable channel:** Claude Code {stable or 'not recorded'} when "
+            "the trial was routed")
+
+
 def _what_happened(decision, applied) -> str:
     outcome = (applied or {}).get("outcome")
+    moved = f"{_summary(decision)} {kept_below_sentence(decision)}"
     if outcome == "written":
-        return (f"{_summary(decision)} The daily model adoption made that change "
+        return (f"{moved} The daily model adoption made that change "
                 f"in {_THE_HOME}. It wrote the home under its own name, "
                 f"`{WRITER}`, at {(applied or {}).get('written_at') or 'an unrecorded time'}, "
                 "after the trial below passed, under DRE-3892 rule 1, and the "
                 "console's history shows the write. This card is the board's "
                 "record of that adoption.")
     if outcome:
-        return (f"{_summary(decision)} That is the change the daily model "
+        return (f"{moved} That is the change the daily model "
                 f"adoption would make in {_THE_HOME}, and this run made none of "
                 "it. This card is the board's record of why.")
-    return (f"{_summary(decision)} The daily model adoption makes that change in "
+    return (f"{moved} The daily model adoption makes that change in "
             f"{_THE_HOME}, once the trial below passes, under DRE-3892 rule 1.")
 
 
-def record_body(decision, *, run_url: str = "", trial=None, applied=None) -> str:
-    """The board's record of the adoption: what moved where, the home as the
-    place the ladder changed, every sentence `apply` said (`applied`, the file
-    its `--result` wrote), the run, the evidence and the trial."""
+def record_body(decision, *, run_url: str = "", trial=None, applied=None,
+                stable=None) -> str:
+    """The board's record of the adoption: what moved where — the replaced
+    model kept directly below as the fallback — the home as the place the
+    ladder changed, every sentence `apply` said (`applied`, the file its
+    `--result` wrote), the run, the Claude Code `stable` pinned when the trial
+    was routed (`stable`), the evidence and the trial."""
     said = [str(line) for line in (applied or {}).get("sentences") or []]
     written = (applied or {}).get("outcome") == "written"
     candidate = decision["candidate"]
@@ -492,11 +537,13 @@ def record_body(decision, *, run_url: str = "", trial=None, applied=None) -> str
         _what_happened(decision, applied),
         "\n".join(f"- {line}" for line in said),
         f"- Workflow run: {run_url or 'not recorded'}",
+        stable_line(stable),
         _evidence(decision),
         _trial(trial),
         "## Acceptance criteria",
-        (f"- [x] The home names `{candidate}` where {olds} stood, written by "
-         f"`{WRITER}`." if written else
+        (f"- [x] The home names `{candidate}` where {olds} stood, with "
+         f"{olds if len(_olds(decision)) == 1 else 'each'} directly below it, "
+         f"written by `{WRITER}`." if written else
          f"- [ ] The next daily run sorts `{candidate}` again against the home "
          "as it stands then."),
     ] if part)
@@ -504,7 +551,7 @@ def record_body(decision, *, run_url: str = "", trial=None, applied=None) -> str
 
 
 def render(target: str, decision, trial=None, *, run_url: str = "",
-           applied=None) -> str:
+           applied=None, stable=None) -> str:
     if target == "pr-title":
         return pr_title(decision)
     if target == "question-title":
@@ -514,7 +561,8 @@ def render(target: str, decision, trial=None, *, run_url: str = "",
     if target == "record-title":
         return record_title(decision)
     if target == "record-body":
-        return record_body(decision, run_url=run_url, trial=trial, applied=applied)
+        return record_body(decision, run_url=run_url, trial=trial, applied=applied,
+                           stable=stable)
     raise Refused(f"unknown render target {target!r} — one of {list(RENDER_TARGETS)}")
 
 
@@ -555,9 +603,11 @@ def _now() -> str:
 
 def adopted_document(doc, decision, written_at: str) -> dict:
     """The home `doc` with the Decision applied: in each group the Decision
-    names, the candidate where the rung it replaces stood; in every project
-    choice naming a replaced id, the candidate; `written_by: daily-adoption`
-    and `written_at`. Everything else is the document as it was read."""
+    names, the candidate where the rung it replaces stood and the replaced id
+    directly below it, as the fallback (DRE-11847), every other rung in its
+    order and each id once; in every project choice naming a replaced id —
+    one model, not a list — the candidate; `written_by: daily-adoption` and
+    `written_at`. Everything else is the document as it was read."""
     _require(decision, ma.RULE_ADOPT, "apply")
     candidate = decision["candidate"]
     wanted = {(str(r.get("ladder")), str(r.get("model"))) for r in _replaces(decision)}
@@ -572,8 +622,15 @@ def adopted_document(doc, decision, written_at: str) -> dict:
         raise Refused("the Decision names rung(s) the home does not hold: "
                       + ", ".join(f"{m} in the {g} group" for g, m in missed))
     for key, group in groups.items():
-        group["models"] = list(dict.fromkeys(
-            candidate if (str(key), m) in wanted else m for m in group["models"]))
+        if not any((str(key), m) in wanted for m in group["models"]):
+            continue
+        # The candidate stands where the replaced rung stood, and nowhere
+        # else; the replaced rung stays directly below it.
+        rungs = []
+        for m in group["models"]:
+            if m != candidate:
+                rungs += [candidate, m] if (str(key), m) in wanted else [m]
+        group["models"] = list(dict.fromkeys(rungs))
     for entry in (new.get("projects") or {}).values():
         for group, model in list(entry.items()):
             if model in olds:
@@ -783,6 +840,87 @@ def _cmd_apply(argv) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# stable-pin — does the `stable` channel carry the pinned Claude Code          #
+# --------------------------------------------------------------------------- #
+
+#: `stable-pin` answers.
+STABLE_YES, STABLE_NO, STABLE_UNKNOWN = "yes", "no", "unknown"
+
+
+def _pinned_at(root) -> str | None:
+    """The Claude Code `root`'s installer pins, read by `claude_code_pin`'s
+    own reader, or None when it cannot be read. Imported here, not at the
+    top: `claude_code_pin` imports this module."""
+    import claude_code_pin as cp
+
+    try:
+        return cp.installed_claude_code(*([] if root is None else [root]))
+    except Exception:  # noqa: BLE001 — a failed read is an unknown, never a yes
+        return None
+
+
+def _pinned_in(installer) -> str | None:
+    """The Claude Code a copy of the installer's `action.yml` pins — the
+    file placed where `installed_claude_code` reads it, in a scratch tree —
+    or None when the file is missing or its version cannot be read."""
+    import tempfile
+
+    import claude_code_pin as cp
+
+    try:
+        data = Path(installer).read_bytes()
+    except OSError:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / cp.INSTALLER
+        target.parent.mkdir(parents=True)
+        target.write_bytes(data)
+        return _pinned_at(tmp)
+
+
+def stable_pin(installer, root=None) -> dict:
+    """Does `stable` carry the Claude Code this checkout pins (DRE-11847)?
+    `installer` is `stable`'s copy of `.github/actions/install-claude-code/
+    action.yml`; `root` is this checkout (None: `claude_code_pin.ROOT`).
+
+    `{"answer", "stable", "main"}`: `yes` when `stable` pins the same version
+    or a later one, `no` when it pins an older one, `unknown` when either
+    cannot be read. Versions compare with `claude_code_pin.version_key`, as
+    numbers. A failed read is never a yes."""
+    import claude_code_pin as cp
+
+    stable, main = _pinned_in(installer), _pinned_at(root)
+    if stable is None or main is None:
+        answer = STABLE_UNKNOWN
+    elif cp.version_key(stable) >= cp.version_key(main):
+        answer = STABLE_YES
+    else:
+        answer = STABLE_NO
+    return {"answer": answer, "stable": stable, "main": main}
+
+
+def _cmd_stable_pin(argv) -> int:
+    """`stable-pin --stable-installer <file> [--candidate <model id>]`: the
+    answer, `stable`'s version and this checkout's on stdout as
+    `$GITHUB_OUTPUT` lines, and one line on stderr saying all four."""
+    try:
+        positional, opts = _options(argv, ("--stable-installer", "--candidate"))
+        if positional or "--stable-installer" not in opts:
+            raise Refused("stable-pin takes --stable-installer <file> "
+                          "[--candidate <model id>]")
+    except ValueError as exc:
+        print(f"::error::stable-pin refused: {exc}", file=sys.stderr)
+        return 2
+    result = stable_pin(opts["--stable-installer"])
+    stable, main = result["stable"] or "none", result["main"] or "none"
+    sys.stdout.write(github_output.render([
+        ("answer", result["answer"]), ("stable", stable), ("main", main)]))
+    print(f"stable-pin: answer={result['answer']} stable={stable} main={main} "
+          f"candidate={opts.get('--candidate') or 'none'}", file=sys.stderr)
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # The two cards — repair_card.py's shape                                       #
 # --------------------------------------------------------------------------- #
 
@@ -832,7 +970,7 @@ def record_verdict_why(decision, run_url: str) -> str:
 
 
 def open_record_card(decision, *, run_url: str, ops=None, trial=None,
-                     applied=None) -> dict:
+                     applied=None, stable=None) -> dict:
     """File (or find) the adoption's record card, its body saying what
     `apply` did (`applied`, the file its `--result` wrote): in Done when it
     wrote the home, in Canceled when it wrote nothing.
@@ -849,7 +987,8 @@ def open_record_card(decision, *, run_url: str, ops=None, trial=None,
     if existing:
         return {"card": existing, "card_url": "", "card_owed": False, "note": ""}
 
-    body = record_body(decision, run_url=run_url, trial=trial, applied=applied)
+    body = record_body(decision, run_url=run_url, trial=trial, applied=applied,
+                       stable=stable)
     written = (applied or {}).get("outcome") == "written"
     try:
         issue = ops.create_card(title, body, repo_slug=REPO_SLUG,
@@ -940,7 +1079,7 @@ def load_applied(path) -> dict | None:
 def _cmd_render(argv) -> int:
     try:
         positional, opts = _options(
-            argv, ("--decision", "--trial", "--run-url", "--applied"))
+            argv, ("--decision", "--trial", "--run-url", "--applied", "--stable"))
         if len(positional) != 1 or positional[0] not in RENDER_TARGETS:
             raise Refused(f"render needs one target of {list(RENDER_TARGETS)}")
         if "--decision" not in opts:
@@ -948,7 +1087,8 @@ def _cmd_render(argv) -> int:
         text = render(positional[0], load_decision(opts["--decision"]),
                       load_trial(opts.get("--trial")),
                       run_url=opts.get("--run-url", ""),
-                      applied=load_applied(opts.get("--applied")))
+                      applied=load_applied(opts.get("--applied")),
+                      stable=opts.get("--stable"))
     except (OSError, ValueError) as exc:
         print(f"::error::render refused: {exc}", file=sys.stderr)
         return 2
@@ -958,7 +1098,7 @@ def _cmd_render(argv) -> int:
 
 def _cmd_open(cmd, argv, ops) -> int:
     try:
-        allowed = ("--decision", "--run-url", "--trial", "--applied") \
+        allowed = ("--decision", "--run-url", "--trial", "--applied", "--stable") \
             if cmd == "open-record-card" else ("--decision",)
         positional, opts = _options(argv, allowed)
         if positional or "--decision" not in opts:
@@ -984,7 +1124,8 @@ def _cmd_open(cmd, argv, ops) -> int:
     with github_output.only_outputs():
         if cmd == "open-record-card":
             result = open_record_card(decision, run_url=opts["--run-url"], ops=ops,
-                                      trial=trial, applied=applied)
+                                      trial=trial, applied=applied,
+                                      stable=opts.get("--stable"))
         else:
             result = open_question_card(decision, ops=ops)
     sys.stdout.write(outputs(result))
@@ -993,7 +1134,7 @@ def _cmd_open(cmd, argv, ops) -> int:
 
 
 def main(argv: list[str], ops=None) -> int:
-    """CLI for the adoption actions — see the module docstring for the four
+    """CLI for the adoption actions — see the module docstring for the five
     commands. Exit 0 on success (and on a Linear failure, which owes the card
     instead), exit 2 on a refusal or a malformed call."""
     if not argv or argv[0] not in COMMANDS:
@@ -1003,6 +1144,8 @@ def main(argv: list[str], ops=None) -> int:
     cmd, *rest = argv
     if cmd == "apply":
         return _cmd_apply(rest)
+    if cmd == "stable-pin":
+        return _cmd_stable_pin(rest)
     if cmd == "render":
         return _cmd_render(rest)
     return _cmd_open(cmd, rest, ops)

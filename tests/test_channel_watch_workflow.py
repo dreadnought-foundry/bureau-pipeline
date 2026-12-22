@@ -305,7 +305,10 @@ def test_self_hosting_says_what_the_watch_does():
 def test_hung_job_is_handed_the_ci_column_as_github_evaluates_it_at_re_run_time():
     """DRE-8817: the watch never re-runs a hung job while the `ci` column
     still names the service it hung on, and reads that column here."""
+    import runner_service  # noqa: PLC0415
+
     env = _one_step_running("hung-jobs", "scripts/hung_job.py")["env"]
-    assert env["CI_RUNS_ON"] == (
-        "${{ vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]' }}")
+    # HEAVY's value form (DRE-10979): what tests.yml's HEAVY lines render.
+    heavy = runner_service.HEAVY
+    assert env["CI_RUNS_ON"] == "${{ " + heavy[len("${{ fromJSON("):-len(") }}")] + " }}"
     assert "SHORT_RUNS_ON" not in env and "LONG_RUNS_ON" not in env

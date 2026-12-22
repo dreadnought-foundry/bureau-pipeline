@@ -514,7 +514,10 @@ def _run_sweep(cards, extra=None):
     """Run main() over `cards`; returns a namespace of the mocks a caller
     asserts on (`redispatch`, `cmd_state`, `cmd_comment`, `add_label`,
     `cmd_advance`)."""
+    # Both ledgers: a read failure another file left behind would otherwise
+    # end this sweep red with a failure it never had.
     reconcile._write_failures.clear()
+    reconcile._read_failures.clear()
     mocks = _sweep_mocks(cards, extra)
     with mock.patch.multiple(reconcile, **mocks), mock.patch.object(
         reconcile.linear_ops, "cmd_state"
@@ -529,6 +532,7 @@ def _run_sweep(cards, extra=None):
     ), build_started.entered():
         reconcile.main()
     reconcile._write_failures.clear()
+    reconcile._read_failures.clear()
     return SimpleNamespace(
         redispatch=mocks["redispatch"],
         cmd_state=cmd_state,

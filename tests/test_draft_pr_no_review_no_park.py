@@ -25,7 +25,8 @@ FIX UNDER TEST, one property per section:
      that event and never on a draft.
   4. The fix loop does no fix-mode work on a draft (`resolve_fix_pr.sh`), so a
      standing verdict from before the PR went back to draft starts nothing. A
-     conflicted draft still gets its conflict round (DRE-3467's rule, kept).
+     conflicted draft gets no conflict round either: it waits until it is
+     marked ready (DRE-10791 reversed DRE-3467's exception).
   5. The fix path never parks a draft's card (`report_fix_result.sh`): no
      `needs-human`, no Triage, whatever the round ended as.
 
@@ -158,7 +159,10 @@ def _run_decide(event: str, is_draft: bool) -> dict:
     assert "${{" not in run, "an expression this test does not expand"
     record = {"headRefName": "agent/DRE-5600-x", "headRefOid": "a" * 40,
               "baseRefName": "main", "changedFiles": 1, "additions": 1,
-              "deletions": 0, "isDraft": is_draft}
+              "deletions": 0, "isDraft": is_draft,
+              # Every field the job's one read asks for (PR_RECORD_FIELDS):
+              # `state` and `baseRefOid` joined it in DRE-10717.
+              "state": "OPEN", "baseRefOid": "b" * 40}
     with tempfile.TemporaryDirectory() as raw:
         td = Path(raw)
         (td / "bin").mkdir()
@@ -291,11 +295,16 @@ class TheFixLoopLeavesADraftAloneTest(unittest.TestCase):
         self.assertEqual(outputs.get("go"), "false")
 
     def test_a_conflicted_draft_still_gets_its_conflict_round(self):
-        """DRE-3467 kept: the branch has to be reconciled with its base
-        whatever the flag says, and that is not the review's fix loop."""
+        """Reversed by DRE-10791 (DeltaSolv #372): a conflict round on a draft
+        made two writers on one branch, and a draft is never merged anyway,
+        so the round waits until the pull request is marked ready. The name
+        is kept so the reversal reads in the history; it now asserts the
+        new rule."""
         outputs, _ = _resolve("DIRTY", True, [rest(WORKER, ATTEMPT.format(n=1))])
         self.assertEqual(outputs.get("mode"), "conflict")
-        self.assertEqual(outputs.get("go"), "true")
+        self.assertEqual(outputs.get("go"), "false")
+        self.assertEqual(outputs.get("no_work"), "true")
+        self.assertNotEqual(outputs.get("held"), "true")
 
 
 # --------------------------------------------------------------------------

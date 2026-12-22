@@ -57,7 +57,9 @@ ADVANCE_LINE = ('[ -n "$CARD" ] && python3 .bureau-pipeline/scripts/'
 # The merge line gained its stderr capture under DRE-6195, which reads
 # GitHub's refusal text.
 # Its method became MERGE_METHOD under DRE-8171: --squash for a proof record.
-MERGE_LINE = ('if ! gh pr merge "$PR" "$MERGE_METHOD" --delete-branch '
+# It lost --delete-branch under DRE-10780: the branch is deleted after its
+# dependents are retargeted, by scripts/branch_cleanup.py.
+MERGE_LINE = ('if ! gh pr merge "$PR" "$MERGE_METHOD" '
               '--match-head-commit "$SHA" 2>/tmp/merge-error.txt; then')
 DECIDE_CALL = "order_sensitive_refresh.py decide"
 REFRESH_READ = "grep -m1 '^decision=' /tmp/refresh-decision"
@@ -279,10 +281,20 @@ if args[:2] == ["pr", "merge"]:
     emit("merged")
 
 if args[0] == "api":
+    if any("/contents/.github/bureau/conflict-paths.json" in a for a in args):
+        # DRE-10897: the merge gate's drawing reader asks for the declaration
+        # before each server-side merge; this repo declares none.
+        sys.stderr.write("gh: Not Found (HTTP 404)\n")
+        raise SystemExit(1)
     if opt("--jq") == ".default_branch":
         # DRE-8503: condition B reads the repository's default branch.
         emit("main")
     method = opt("--method") or opt("-X") or "GET"
+    if args[1:2] == ["graphql"]:
+        # DRE-10779: condition S's candidate listing — nothing else is filed.
+        emit({"data": {"repository": {"pullRequest": {"headRefName": ""},
+              "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                               "nodes": []}}}})
     path = next(a for a in args if a.startswith("repos/"))
     if path.endswith("/update-branch"):
         if fx["update_branch_fails"]:

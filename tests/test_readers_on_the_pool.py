@@ -28,15 +28,24 @@ What this suite pins, workflow by workflow:
   * with no pool secrets the rendered mint inputs are the original pair, byte
     for byte — DRE-2013's graceful degradation, evaluated over the actual
     `${{ }}` chains rather than asserted from their shape;
-  * medic.yml is deliberately NOT a consumer: every GitHub read it makes rides
-    `github.token`, the workflow's own bucket, because the App deliberately
-    lacks `actions:read` and a diagnosis that cannot fetch the failed run's
-    logs diagnoses blind (DRE-1346 Fix 3). A pool token there would move reads
-    off a free bucket onto the contended one and break them. Pinned so the
-    omission reads as a decision, not an oversight. The one exception is the
-    pull-request reads (DRE-8004): no product repo's medic stub grants
-    `pull-requests` read, so those two steps ride the job's own bot mint
-    (`steps.app`) — the main App, still never a pool slot.
+  * medic.yml and linear-sync.yml join for their READS alone (DRE-11450). On
+    2026-12-18 the worker login spent its whole hour (5,950 of 5,950) while
+    the three spare logins carried a quarter of its load; Medic's `diagnose`
+    and Linear Sync's `conflict-sweep` were two of its steadiest spenders.
+    Medic's three pull-request readers (DRE-8004) — `Read the diagnosis
+    verdict`, `Hold the card on an inherited red main` and `Write the medic's
+    receipt` — read on the pick, because none of them writes to GitHub (their
+    writes go to Linear). Every other Medic step, and the diagnosis agent's
+    `github_token`, stays on `github.token`: the App has no `actions:read`
+    (DRE-1346). The diagnosis agent never sees a pool secret or a pick output,
+    so Medic's probe gate is STEP-scoped (`pool_slots`), never reconcile.yml's
+    job-env mirror, which every step of the job — the agent's too — inherits.
+    The conflict sweep reads on the pick as GH_READ_TOKEN; its comments stay
+    on GH_TOKEN (the worker) and its dispatches on `github.token`.
+    `PoolNeverReachesAWriteOrTheDiagnosisAgentTest` pins all of it, with a
+    positive control for each refusal. Merge Gate is NOT a consumer and spends
+    nothing of the worker's: it mints only the review bot, which is also the
+    login that merges.
 
 These read the LIVE workflow YAML (the test_dispatch_pool_wiring.py pattern —
 no copied fixtures) and must FAIL on the tree before the wiring lands.
@@ -64,6 +73,10 @@ MINT = "actions/create-github-app-token"
 MODEL = "anthropics/claude-code-action"
 POOL_SLOTS = [2, 3, 4]
 READER = "${{ steps.reader.outputs.token }}"
+#: A soft reader mint's readers take this `GH_TOKEN`: the read pool's token, or,
+#: when that mint failed (soft in medic's `diagnose`, DRE-11450 review), the worker's —
+#: exactly what those steps read on before this card.
+READER_OR_APP = "${{ steps.reader.outputs.token || steps.app.outputs.token }}"
 APP = "${{ steps.app.outputs.token }}"
 #: agent-fix's Report: the boot App again, minted fresh after the model step
 #: (DRE-4320), falling back to the boot token itself.
@@ -187,10 +200,61 @@ CONSUMERS = {
                                       "${{ steps.worker.outputs.token }}"),
         },
     },
+    "medic.yml": {
+        "job": "diagnose",
+        "original": ("BUREAU_APP_ID", "BUREAU_APP_PRIVATE_KEY"),
+        "boot": APP,
+        "pipeline_checkout": True,
+        # The probe gate is step-scoped (`pool_slots`), never a job-env mirror:
+        # every step inherits job `env:`, the diagnosis agent's included
+        # (DRE-11450, module doc).
+        "gate": "step",
+        # The one SOFT reader mint (DRE-11450 review): `diagnose` diagnoses
+        # every other failed run and nothing re-runs a red medic, so a mint
+        # that fails leaves the readers on the worker's token
+        # (`|| steps.app.outputs.token`) — what they read on before — rather
+        # than losing the diagnosis. Every other consumer goes red at the mint.
+        "soft_reader": True,
+        # The DRE-8004 pull-request readers. Each one's GitHub calls are reads
+        # (`card_pr.py find`, `gh pr list`, `gh api` GETs of a pull request, a
+        # compare and check runs); their writes go to Linear.
+        "readers": {
+            "Read the diagnosis verdict": ("env", "GH_TOKEN"),
+            "Hold the card on an inherited red main": ("env", "GH_TOKEN"),
+            "Write the medic's receipt": ("env", "GH_TOKEN"),
+        },
+        "stays": {
+            # The App has no `actions:read` (DRE-1346): the diagnosis reads
+            # the failed run's logs on the workflow's own token.
+            "Diagnosis agent": ("with", "github_token", "${{ github.token }}"),
+            # A write — the rerun — on the workflow's own token, as before.
+            "Resume the failed run once": ("env", "GH_TOKEN", "${{ github.token }}"),
+        },
+    },
+    "linear-sync.yml": {
+        "job": "conflict-sweep",
+        "original": ("BUREAU_APP_ID", "BUREAU_APP_PRIVATE_KEY"),
+        "boot": APP,
+        "pipeline_checkout": True,
+        # `reconcile.py --conflicts-only`: the listing reads in
+        # `unstick_conflicts` (`_gh_as_reader`) go out under GH_READ_TOKEN.
+        "readers": {"Dispatch fix agents for newly conflicted PRs": ("env", "GH_READ_TOKEN")},
+        # The sweep's comments and its `conflict-sweep-crashed` notice keep
+        # the worker's login (`reconcile.is_worker_bot_comment`).
+        "stays": {"Dispatch fix agents for newly conflicted PRs": ("env", "GH_TOKEN", APP)},
+    },
 }
 
-#: The one workflow the card names that does not join, and why (module doc).
-NOT_A_CONSUMER = "medic.yml"
+#: The diagnosis agent's step in medic.yml, and the ids of the pick's steps.
+MEDIC_JOB = "diagnose"
+PICK_STEP_IDS = ("pool_slots", "probe_2", "probe_3", "probe_4", "pool", "reader")
+#: A reference to any pick output, or any spare login's secret, by name.
+PICK_OUTPUT_RE = re.compile(r"steps\.(?:pool_slots|probe_\d+|pool|reader)\.")
+POOL_SECRET_RE = re.compile(r"BUREAU_APP_(?:ID|PRIVATE_KEY)_\d+")
+
+
+def job_gated(spec: dict) -> bool:
+    return spec.get("gate", "job") == "job"
 
 
 def load(name: str) -> dict:
@@ -272,7 +336,7 @@ class PoolProbesAndSelectorTest(unittest.TestCase):
     """verify.yml's shape, in every consumer."""
 
     def test_every_consumer_has_a_guarded_probe_per_slot_before_the_selector(self):
-        for name in CONSUMERS:
+        for name, spec in CONSUMERS.items():
             with self.subTest(workflow=name):
                 sel_i, _ = selector(name)
                 for n in POOL_SLOTS:
@@ -281,7 +345,17 @@ class PoolProbesAndSelectorTest(unittest.TestCase):
                     self.assertEqual(action(probe), MINT)
                     # Absent secrets SKIP the probe (pool shrinks), a broken
                     # pool app never fails the run.
-                    self.assertIn(f"BUREAU_APP_ID_{n}", str(probe.get("if")))
+                    if job_gated(spec):
+                        self.assertIn(f"BUREAU_APP_ID_{n}", str(probe.get("if")))
+                    else:
+                        # The step-scoped gate (medic): the probe reads only
+                        # the true/false that `pool_slots` wrote, after it.
+                        gate_i, _ = by_id(name, "pool_slots")
+                        self.assertLess(gate_i, i, f"pool_slots must precede probe_{n}")
+                        self.assertEqual(
+                            str(probe.get("if")).strip(),
+                            f"steps.pool_slots.outputs.slot_{n} == 'true'",
+                        )
                     self.assertTrue(probe.get("continue-on-error"), f"probe_{n}")
                     with_ = probe.get("with") or {}
                     self.assertIn(f"secrets.BUREAU_APP_ID_{n}", with_.get("app-id", ""))
@@ -294,6 +368,8 @@ class PoolProbesAndSelectorTest(unittest.TestCase):
         # The secrets context is unreadable in a step-level `if:`, so the gate
         # reads a job-env mirror — app ids only, never a key (verify.yml).
         for name, spec in CONSUMERS.items():
+            if not job_gated(spec):
+                continue
             with self.subTest(workflow=name):
                 env = load(name)["jobs"][spec["job"]].get("env") or {}
                 for n in POOL_SLOTS:
@@ -302,6 +378,56 @@ class PoolProbesAndSelectorTest(unittest.TestCase):
                         f"${{{{ secrets.BUREAU_APP_ID_{n} }}}}",
                     )
                     self.assertNotIn(f"BUREAU_APP_PRIVATE_KEY_{n}", env)
+
+    def test_the_step_gated_consumer_mirrors_the_ids_in_one_step_and_not_the_job(self):
+        # Medic's diagnosis agent inherits job `env:`, so the mirror lives in
+        # the `pool_slots` step alone — the three ids from `secrets.`, no key
+        # — and that step writes only `slot_<n>=true|false` to its outputs.
+        step_gated = [name for name, spec in CONSUMERS.items() if not job_gated(spec)]
+        self.assertEqual(step_gated, ["medic.yml"])
+        for name in step_gated:
+            with self.subTest(workflow=name):
+                job_env = load(name)["jobs"][CONSUMERS[name]["job"]].get("env") or {}
+                self.assertEqual(
+                    [k for k in job_env if POOL_SECRET_RE.fullmatch(str(k))], [])
+                self.assertIsNone(POOL_SECRET_RE.search(yaml.safe_dump(job_env)))
+                _, gate = by_id(name, "pool_slots")
+                self.assertEqual(gate.get("name"), "Which pool slots are configured")
+                self.assertEqual(
+                    gate.get("env"),
+                    {f"BUREAU_APP_ID_{n}": f"${{{{ secrets.BUREAU_APP_ID_{n} }}}}"
+                     for n in POOL_SLOTS},
+                )
+                run = gate.get("run") or ""
+                self.assertIn("GITHUB_OUTPUT", run)
+                self.assertNotIn("GITHUB_ENV", run)
+                self.assertNotIn("${{", run)
+                self.assertIsNone(gate.get("with"))
+
+    def test_the_step_gate_writes_only_true_or_false_per_slot(self):
+        # The gate's own script, run: each slot is `true` when its id is set
+        # and `false` when it is empty, and nothing else reaches the output.
+        import subprocess
+        import tempfile
+        _, gate = by_id("medic.yml", "pool_slots")
+        for ids, expected in (
+            (("4266537", "", "4266539"), ["slot_2=true", "slot_3=false", "slot_4=true"]),
+            (("", "", ""), ["slot_2=false", "slot_3=false", "slot_4=false"]),
+        ):
+            with self.subTest(ids=ids), tempfile.TemporaryDirectory() as raw:
+                out = Path(raw) / "output"
+                out.touch()
+                env = {k: v for k, v in os.environ.items()
+                       if not POOL_SECRET_RE.fullmatch(k)}
+                env.update({f"BUREAU_APP_ID_{n}": v for n, v in zip(POOL_SLOTS, ids)})
+                env["GITHUB_OUTPUT"] = str(out)
+                proc = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", gate["run"]],
+                                      env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(out.read_text(encoding="utf-8").split(), expected)
+                for value in ids:
+                    if value:
+                        self.assertNotIn(value, proc.stdout + proc.stderr)
 
     def test_selector_runs_after_the_pipeline_checkout_and_before_the_reader(self):
         for name, spec in CONSUMERS.items():
@@ -365,10 +491,16 @@ class ReaderMintTest(unittest.TestCase):
                     with_.get("private-key", ""),
                     rf"\|\|\s*secrets\.{original_key}\s*}}}}\s*$",
                 )
-                self.assertFalse(
-                    reader.get("continue-on-error"),
-                    "a reader that cannot mint should go red AT the mint",
-                )
+                if spec.get("soft_reader"):
+                    self.assertIs(
+                        reader.get("continue-on-error"), True,
+                        "a soft reader mint must not fail the job",
+                    )
+                else:
+                    self.assertFalse(
+                        reader.get("continue-on-error"),
+                        "a reader that cannot mint should go red AT the mint",
+                    )
 
     def test_every_pool_mint_renders_the_original_pair_without_pool_secrets(self):
         """DRE-2013's degradation, evaluated: with no pool secrets the probes
@@ -439,7 +571,10 @@ class ReadsMoveWritesStayTest(unittest.TestCase):
             for step_name, (where, key) in spec["readers"].items():
                 with self.subTest(workflow=name, step=step_name):
                     i, step = named(name, step_name)
-                    self.assertEqual(token_of(step, where, key), READER)
+                    # A soft reader mint's readers fall back to the boot token
+                    # — the very token they read on before the pool.
+                    expected = READER_OR_APP if spec.get("soft_reader") else READER
+                    self.assertEqual(token_of(step, where, key), expected)
                     reader_i, _ = reader_mint(name)
                     self.assertGreater(i, reader_i, "reads before the mint that feeds them")
 
@@ -633,9 +768,11 @@ class ReconcileReadTokenTest(unittest.TestCase):
             )
 
     def test_the_read_token_is_optional_at_every_call_site(self):
-        # Optional by construction: linear-sync.yml's and plan.yml's reconcile
-        # steps do not select a slot and must keep passing
-        # check_reconcile_env.py. Absent, the sweep reads on GH_TOKEN as today.
+        # Optional by construction: plan.yml's reconcile step selects no slot,
+        # and a linear-sync.yml conflict sweep whose reader mint fell back
+        # still sweeps (it selects one since DRE-11450). Both must keep
+        # passing check_reconcile_env.py. Absent, the sweep reads on GH_TOKEN
+        # as today.
         self.assertNotIn("GH_READ_TOKEN", self.reconcile.REQUIRED_ENV)
 
 
@@ -658,7 +795,8 @@ MOVED_SILENT_READS = {
     "fix_approved_but_red": 2,
     "_pr_thread": 1,
     "unstick_conflicts": 2,
-    "refresh_stale_merge_refs": 1,
+    # DRE-10707: the refresh lists through `_every_open_pr`.
+    "_every_open_pr": 1,
     "_repush_refusal": 1,
     "resync_desynced_heads": 1,
     "open_prs": 1,
@@ -788,6 +926,7 @@ class SweepReadsOnThePoolTest(unittest.TestCase):
             ("merged_prs", r.merged_prs, "[]"),
             ("pr_head_refs", r.pr_head_refs, "[]"),
             ("_open_pr_listing", r._open_pr_listing, "[]"),
+            ("_every_open_pr", lambda: r._every_open_pr("stale-merge-ref"), "[]"),
             ("_dependabot_pr_listing", r._dependabot_pr_listing, "[]"),
             ("_check_run_annotations", lambda: r._check_run_annotations(5), "[]"),
             ("_reread_default_branch", r._reread_default_branch,
@@ -965,13 +1104,26 @@ class SweepReadsOnThePoolTest(unittest.TestCase):
 
         from types import SimpleNamespace
         decision = SimpleNamespace(reason="behind", main_sha="cafef00d1234")
+        # The drawing reader's declaration read (DRE-10898) is a read and
+        # rides the pool; it answers 404, so the refresh's PUT is made, as
+        # the App, and refused.
+        def answer(argv):
+            if any("/contents/.github/bureau/conflict-paths.json" in a for a in argv):
+                return (1, "", "gh: Not Found (HTTP 404)")
+            return (1, "", "refused")
+
         _, calls = self._record(
-            lambda: r._refresh_one_merge_ref({"number": 7, "headRefOid": "deadbeef1234"},
-                                             decision),
-            read_token=self.READER, answer=lambda argv: (1, "", "refused"))
-        self.assertEqual(len(calls), 1)
-        self.assertIn("pulls/7/update-branch", " ".join(calls[0][0]))
-        self.assertEqual(calls[0][1], self.APP)
+            lambda: r._refresh_one_merge_ref(
+                {"number": 7, "headRefOid": "deadbeef1234", "baseRefName": "main"},
+                decision),
+            read_token=self.READER, answer=answer)
+        puts = [c for c in calls if "pulls/7/update-branch" in " ".join(c[0])]
+        reads = [c for c in calls if c not in puts]
+        self.assertEqual(len(puts), 1)
+        self.assertEqual(puts[0][1], self.APP)
+        self.assertEqual(len(reads), 1)
+        self.assertIn("conflict-paths.json", " ".join(reads[0][0]))
+        self.assertEqual(reads[0][1], self.READER)
 
     # -- the syntax-tree pins ------------------------------------------------- #
 
@@ -1031,8 +1183,9 @@ class FixPoolIsUngatedOnPurposeTest(unittest.TestCase):
     the step that decides — `Decide a comment-triggered start` — is itself a
     pool READER, and its paginated thread fetch is one of the DRE-4132 reads
     this card moves off slot 1. Pinned here so the missing gate reads as a
-    decision rather than a copy that dropped a line (MedicIsNotAConsumerTest's
-    rule, applied to a gate).
+    decision rather than a copy that dropped a line (the rule
+    PoolNeverReachesAWriteOrTheDiagnosisAgentTest applies to medic's
+    step-scoped gate: a departure from the shape is named and tested).
     """
 
     def test_the_decision_step_reads_through_the_pool_so_it_cannot_gate_it(self):
@@ -1065,52 +1218,281 @@ class FixPoolIsUngatedOnPurposeTest(unittest.TestCase):
                     self.assertIn(gate, str(step.get("if")), step_id)
 
 
-#: The medic steps whose GitHub reads are pull-request reads, which the
-#: workflow's own token cannot make in a product repo (DRE-8004): they ride the
-#: job's `Mint bot token` (`id: app`, `BUREAU_APP_ID`), never a pool slot.
-#: The hold on an inherited red main reads the card's pull request, its merge
-#: base and both commits' check runs (DRE-8849).
+#: Medic's pull-request readers (DRE-8004): the three steps whose GitHub calls
+#: are pull-request and check-run READS the workflow's own token cannot make in
+#: a product repo. Since DRE-11450 they read on the pick (`steps.reader`); their
+#: writes go to Linear (`linear_ops.py`, `hold.py`), never to GitHub. The hold on
+#: an inherited red main reads the card's pull request, its merge base and both
+#: commits' check runs (DRE-8849).
 MEDIC_PR_READERS = ("Read the diagnosis verdict", "Hold the card on an inherited red main",
                     "Write the medic's receipt")
+#: The two steps that take Medic's `github-calls:` points. They only READ the
+#: allowance, and they name the reader's token by env var (DRE-6916).
+MEDIC_GITHUB_CALLS = ("github_calls_reading.py before", "github_calls_reading.py emit")
+GITHUB_TOKEN = "${{ github.token }}"
+READER_REF = "steps.reader.outputs.token"
+#: A write through `gh api`: a method other than GET, or a body.
+GH_API_WRITE_FLAGS = ("-X", "--method", "-f", "-F", "--field", "--raw-field", "--input")
+LOGIN_TOKEN_VAR = re.compile(r'--login\s+"\$\w+:\$\w+:(\w+)"')
 
 
-class MedicIsNotAConsumerTest(unittest.TestCase):
+def gh_api_write_flags(run: str) -> list[str]:
+    """Every write flag a `gh api` invocation in a `run:` script carries.
 
-    def tokens(self):
-        doc = load(NOT_A_CONSUMER)
-        tokens = []
-        for job in doc["jobs"].values():
-            for step in job.get("steps") or []:
-                for block in ("env", "with"):
-                    for key in ("GH_TOKEN", "github_token"):
-                        value = (step.get(block) or {}).get(key)
-                        if value is not None:
-                            tokens.append((step.get("name"), value))
-        return tokens
+    Read as the shell reads it, not line by line: continuation lines are
+    joined (`gh api … \\` with `-X POST` on the next line is ONE invocation),
+    quoting is honoured, and an invocation ends at the shell's own `|`, `;`,
+    `&`, `)` or an unescaped newline, so a flag of a later command is not
+    charged to it. A script the tokenizer cannot read is a finding, never a
+    pass."""
+    import shlex
+    # Genuine continuations are folded first, so every newline left is a
+    # command boundary: it becomes a `;` of its own line (on its own line, so
+    # a `#` comment, which ends at the newline, cannot swallow it).
+    folded = re.sub(r"\\\n", " ", run or "").replace("\n", "\n;\n")
+    lexer = shlex.shlex(folded, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError as exc:
+        return [f"unreadable script: {exc}"]
+    found, in_api = [], False
+    for prev, tok in zip([""] + tokens, tokens):
+        if tok and set(tok) <= set("|;&()"):
+            in_api = False
+        elif prev.rsplit("(", 1)[-1] == "gh" and tok == "api":
+            in_api = True
+        elif in_api and (tok in GH_API_WRITE_FLAGS
+                         or tok.split("=", 1)[0] in GH_API_WRITE_FLAGS
+                         or (tok.startswith("-X") and len(tok) > 2)):
+            found.append(tok)
+    return found
 
-    def test_every_medic_read_rides_the_workflow_token(self):
-        tokens = self.tokens()
-        self.assertTrue(tokens, "medic.yml makes no GitHub calls at all?")
-        for name, value in tokens:
-            if name in MEDIC_PR_READERS:
+
+def _is_github_calls_step(step: dict) -> bool:
+    return any(marker in (step.get("run") or "") for marker in MEDIC_GITHUB_CALLS)
+
+
+def reader_token_strays(doc: dict) -> list[str]:
+    """Every place in a medic.yml document the reader's token reaches that is
+    not one of the routes the card allows: `GH_TOKEN` of the three named
+    readers, and a token variable a `github-calls` step names in its
+    `--login`. Read across every job and every step, in `env:`, `with:`,
+    `run:` and every other key, so the token routed under another key — or
+    echoed by a script — is a stray. And every other `GH_TOKEN` and
+    `github_token` is the workflow's own token."""
+    strays = []
+    if READER_REF in yaml.safe_dump(doc.get("env") or {}):
+        strays.append("workflow env:")
+    for job_id, job in (doc.get("jobs") or {}).items():
+        if READER_REF in yaml.safe_dump({k: v for k, v in job.items() if k != "steps"}):
+            strays.append(f"{job_id}: the job's own keys")
+        for i, step in enumerate(job.get("steps") or []):
+            label = f"{job_id}: {step.get('name') or step.get('id') or i}"
+            allowed: set[tuple[str, str]] = set()
+            if step.get("name") in MEDIC_PR_READERS:
+                allowed.add(("env", "GH_TOKEN"))
+            if _is_github_calls_step(step):
+                allowed |= {("env", var) for var in LOGIN_TOKEN_VAR.findall(step["run"])}
+            for block in ("env", "with"):
+                for key, value in (step.get(block) or {}).items():
+                    if READER_REF in str(value) and (block, str(key)) not in allowed:
+                        strays.append(f"{label}: {block}.{key}")
+                    if str(key) in ("GH_TOKEN", "github_token") and \
+                            (block, str(key)) not in allowed and str(value) != GITHUB_TOKEN:
+                        strays.append(f"{label}: {block}.{key} is {value!r}")
+            rest = {k: v for k, v in step.items() if k not in ("env", "with")}
+            if READER_REF in yaml.safe_dump(rest):
+                strays.append(f"{label}: outside env:/with: (run: or another key)")
+    return strays
+
+
+def agent_pool_reach(doc: dict) -> list[str]:
+    """Every route by which a spare login's secret or a pick output reaches a
+    medic.yml diagnosis agent: the env chain GitHub builds for the agent step
+    (workflow `env:`, job `env:`, step `env:`) and its `with:`, keys and
+    values both. And any `diagnose` step that holds a pool secret or a pick
+    output and writes `$GITHUB_ENV`, which would hand it to every later
+    step, the agent's included."""
+    reach = []
+    for job_id, job in (doc.get("jobs") or {}).items():
+        for i, step in enumerate(job.get("steps") or []):
+            if action(step) != MODEL:
                 continue
-            self.assertEqual(value, "${{ github.token }}", name)
+            label = f"{job_id}: {step.get('name') or i}"
+            for where, block in (("workflow env", doc.get("env")),
+                                 ("job env", job.get("env")),
+                                 ("step env", step.get("env")),
+                                 ("with", step.get("with"))):
+                text = yaml.safe_dump(block or {})
+                for found in POOL_SECRET_RE.findall(text) + PICK_OUTPUT_RE.findall(text):
+                    reach.append(f"{label}: {where} names {found}")
+    for i, step in enumerate((doc.get("jobs") or {}).get(MEDIC_JOB, {}).get("steps") or []):
+        held = yaml.safe_dump({k: step.get(k) for k in ("env", "with", "run")})
+        if (POOL_SECRET_RE.search(held) or PICK_OUTPUT_RE.search(held)
+                or step.get("id") in PICK_STEP_IDS) and "GITHUB_ENV" in (step.get("run") or ""):
+            reach.append(f"{MEDIC_JOB}: {step.get('name') or i} writes $GITHUB_ENV")
+    return reach
 
-    def test_the_pull_request_reads_ride_the_bot_mint_not_the_pool(self):
-        tokens = dict(self.tokens())
+
+class PoolNeverReachesAWriteOrTheDiagnosisAgentTest(unittest.TestCase):
+    """DRE-11450: Medic and Linear Sync read on the pool, and only read.
+
+    Replaces the rule that medic.yml was not a consumer. The writes keep the
+    login they had — the pipeline recognizes its own comments by slot 1 alone
+    (`reconcile.is_worker_bot_comment`), so a write on a spare login would go
+    unrecognized — and the diagnosis agent keeps exactly the two credentials
+    agents.yaml declares for it."""
+
+    def setUp(self):
+        self.medic = load("medic.yml")
+
+    # -- writes --------------------------------------------------------------- #
+
+    def test_the_conflict_sweep_writes_as_the_worker_and_dispatches_on_the_workflow_token(self):
+        _, sweep = named("linear-sync.yml", "Dispatch fix agents for newly conflicted PRs")
+        env = sweep.get("env") or {}
+        self.assertEqual(env.get("GH_TOKEN"), APP)
+        self.assertEqual(env.get("GH_DISPATCH_TOKEN"), GITHUB_TOKEN)
+        self.assertEqual(env.get("GH_READ_TOKEN"), READER)
+        self.assertIn("reconcile.py --conflicts-only", sweep.get("run") or "")
+
+    def test_the_reader_token_reaches_medic_only_by_the_allowed_routes(self):
+        self.assertEqual(reader_token_strays(self.medic), [])
+
+    def test_the_three_readers_and_both_github_calls_steps_do_hold_it(self):
+        # The allowed routes are used, so the check above is not vacuous.
+        steps = self.medic["jobs"][MEDIC_JOB]["steps"]
         for name in MEDIC_PR_READERS:
             with self.subTest(step=name):
-                self.assertEqual(tokens.get(name), "${{ steps.app.outputs.token }}")
-        mint = next(s for s in load(NOT_A_CONSUMER)["jobs"]["diagnose"]["steps"]
-                    if s.get("id") == "app")
-        self.assertEqual(mint["with"]["app-id"], "${{ secrets.BUREAU_APP_ID }}")
+                step = next(s for s in steps if s.get("name") == name)
+                self.assertEqual((step.get("env") or {}).get("GH_TOKEN"), READER_OR_APP)
+        calls = [s for s in steps if _is_github_calls_step(s)]
+        self.assertEqual(len(calls), 2)
+        for step in calls:
+            with self.subTest(step=step.get("name")):
+                self.assertIn(READER, (step.get("env") or {}).values())
 
-    def test_medic_declares_no_pool_secrets_and_runs_no_selector(self):
-        doc = load(NOT_A_CONSUMER)
-        on = doc.get("on") or doc.get(True)
-        for n in POOL_SLOTS:
-            self.assertNotIn(f"BUREAU_APP_ID_{n}", on["workflow_call"]["secrets"])
-        self.assertNotIn("dispatch_pool.py", (WORKFLOWS / NOT_A_CONSUMER).read_text())
+    def test_the_three_readers_write_nothing_to_github(self):
+        # Their GitHub calls are reads; their writes go to Linear.
+        steps = self.medic["jobs"][MEDIC_JOB]["steps"]
+        for name in MEDIC_PR_READERS:
+            with self.subTest(step=name):
+                run = next(s for s in steps if s.get("name") == name)["run"]
+                self.assertNotRegex(run, r"gh\s+pr\s+(comment|create|edit|merge|close|review)")
+                self.assertNotRegex(run, r"gh\s+(issue|workflow|run|label|release)\s")
+                self.assertEqual(gh_api_write_flags(run), [], name)
+
+    def test_control_a_write_flag_on_a_continued_line_is_seen(self):
+        # The scan once read only lines that themselves said `gh api`, so a
+        # flag on the next line of the same invocation went unseen.
+        for run in ('gh api "repos/$REPO/issues/1/comments" \\\n  -X POST -f body=hi\n',
+                    'gh api "repos/$REPO/pulls/1" \\\n  --method PATCH\n',
+                    'out=$(gh api repos/$REPO/labels --input body.json)\n',
+                    'gh api repos/$REPO/issues/1/labels -f "labels[]=x" || true\n'):
+            with self.subTest(run=run):
+                self.assertTrue(gh_api_write_flags(run))
+        for run in ('gh api "repos/$REPO/pulls/$PR" --jq .head.sha\n',
+                    'gh api --paginate "repos/$REPO/commits/$SHA/check-runs" \\\n'
+                    '  --jq \'.check_runs[] | .name\' 2>/dev/null || true\n',
+                    'X=$(gh api repos/$REPO/compare/a...b --jq .status) && echo "-f"\n',
+                    # A later command's flag, on its own line, is not this
+                    # invocation's (DRE-11450 review).
+                    'gh api "repos/$REPO/pulls/1" --jq .head.sha\ngh pr comment 1 -F body.txt\n',
+                    'gh api "repos/$REPO/pulls/1" --jq .head.sha  # read\ncat -f x\n'):
+            with self.subTest(run=run):
+                self.assertEqual(gh_api_write_flags(run), [])
+
+    def test_a_failed_reader_mint_does_not_fail_the_diagnosis(self):
+        # `diagnose` diagnoses every other failed run, and nothing re-runs a
+        # red medic (self-medic.yml omits Pipeline Medic on purpose). A mint
+        # that 5xxs, or a spare whose installation changed after its probe,
+        # is a read on the worker as before — never a diagnosis lost.
+        steps = self.medic["jobs"][MEDIC_JOB]["steps"]
+        reader = next(s for s in steps if s.get("id") == "reader")
+        self.assertIs(reader.get("continue-on-error"), True)
+        for name in MEDIC_PR_READERS:
+            with self.subTest(step=name):
+                step = next(s for s in steps if s.get("name") == name)
+                self.assertTrue((step.get("env") or {}).get("GH_TOKEN", "").endswith(
+                    "|| steps.app.outputs.token }}"))
+
+    # -- the diagnosis agent -------------------------------------------------- #
+
+    def test_no_pool_secret_or_pick_output_reaches_the_diagnosis_agent(self):
+        agents = [s for j in self.medic["jobs"].values() for s in j.get("steps") or []
+                  if action(s) == MODEL]
+        self.assertTrue(agents, "medic.yml runs no diagnosis agent?")
+        self.assertEqual(agent_pool_reach(self.medic), [])
+
+    def test_the_roster_still_gives_the_diagnosis_agent_two_credentials(self):
+        roster = yaml.safe_load((ROOT / "agents.yaml").read_text(encoding="utf-8"))
+        medic = next(a for a in roster["agents"] if a["name"] == "medic")
+        self.assertEqual(sorted(medic["credentials"]),
+                         ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"])
+
+    # -- positive controls ---------------------------------------------------- #
+
+    def test_control_reconciles_job_env_mirror_in_diagnose_is_refused(self):
+        import copy
+        doc = copy.deepcopy(self.medic)
+        mirror = {k: v for k, v in (load("reconcile.yml")["jobs"]["sweep"].get("env") or {}).items()
+                  if POOL_SECRET_RE.fullmatch(str(k))}
+        self.assertEqual(len(mirror), 3, "reconcile.yml's sweep no longer carries the mirror")
+        doc["jobs"][MEDIC_JOB].setdefault("env", {}).update(mirror)
+        reach = agent_pool_reach(doc)
+        self.assertTrue(reach)
+        self.assertTrue(all("job env" in r for r in reach), reach)
+
+    def test_control_a_pick_step_writing_github_env_is_refused(self):
+        import copy
+        doc = copy.deepcopy(self.medic)
+        steps = doc["jobs"][MEDIC_JOB]["steps"]
+        gate = next(s for s in steps if s.get("id") == "pool_slots")
+        gate["run"] = gate["run"] + 'echo "BUREAU_APP_ID_2=$BUREAU_APP_ID_2" >> "$GITHUB_ENV"\n'
+        self.assertTrue(agent_pool_reach(doc))
+
+    def test_control_the_reader_token_under_a_new_key_is_refused(self):
+        import copy
+        for block, key in (("env", "SOME_NEW_TOKEN"), ("env", "GH_TOKEN")):
+            with self.subTest(block=block, key=key):
+                doc = copy.deepcopy(self.medic)
+                steps = doc["jobs"][MEDIC_JOB]["steps"]
+                other = next(s for s in steps
+                             if s.get("name") == "Resolve the card the diagnosis goes to")
+                other.setdefault(block, {})[key] = READER
+                self.assertTrue(reader_token_strays(doc))
+
+    def test_control_the_reader_token_echoed_by_a_script_is_refused(self):
+        import copy
+        doc = copy.deepcopy(self.medic)
+        steps = doc["jobs"][MEDIC_JOB]["steps"]
+        other = next(s for s in steps if s.get("name") == "Resume the failed run once")
+        other["run"] = f'echo "{READER}"\n' + other["run"]
+        self.assertTrue(reader_token_strays(doc))
+
+    # -- out of scope stays out ----------------------------------------------- #
+
+    def test_merge_gate_and_card_done_mint_only_the_review_bot(self):
+        # The review bot is the login that merges, so a pull request's author
+        # is never its merger. Neither file joins the pool.
+        for name, jobs in (("merge-gate.yml", None), ("linear-sync.yml", ("card-done",))):
+            with self.subTest(workflow=name):
+                doc = load(name)
+                mints = [s for job_id, job in doc["jobs"].items()
+                         if jobs is None or job_id in jobs
+                         for s in job.get("steps") or [] if action(s) == MINT]
+                self.assertTrue(mints, f"{name}: no mint at all?")
+                for mint in mints:
+                    with_ = mint.get("with") or {}
+                    self.assertEqual(with_.get("app-id"), "${{ secrets.BUREAU_QA_APP_ID }}",
+                                     mint.get("name"))
+                    self.assertEqual(with_.get("private-key"),
+                                     "${{ secrets.BUREAU_QA_APP_PRIVATE_KEY }}", mint.get("name"))
+                scoped = {j: doc["jobs"][j] for j in (jobs or doc["jobs"])}
+                text = yaml.safe_dump(scoped)
+                self.assertNotIn("dispatch_pool.py", text)
+                self.assertIsNone(PICK_OUTPUT_RE.search(text))
 
 
 if __name__ == "__main__":

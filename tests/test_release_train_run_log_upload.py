@@ -11,7 +11,8 @@ the runner.
 
 The contract this file pins, and nothing more:
 
-* One upload step, in the `release` job, its last, after `Run the surface`.
+* One upload step, in the `release` job, directly after `Run the surface`;
+  the Slack post (DRE-11823) is the only step after it.
 * `path` and `name` built from `matrix.surface`, the surface name the plan
   already puts in the matrix: `release-artifacts/portals/release-runs.jsonl`
   and `release-portals-run<run_id>-attempt<run_attempt>` for Portico.
@@ -94,7 +95,7 @@ def _label(step):
 
 
 # --------------------------------------------------------------------------
-# Where the step is: the release job, its last, after the surface ran.
+# Where the step is: the release job, right after the surface ran.
 # --------------------------------------------------------------------------
 
 def test_the_release_job_uploads_exactly_once():
@@ -107,10 +108,11 @@ def test_no_other_job_uploads():
             assert _uploads(name) == [], name
 
 
-def test_the_upload_is_the_release_jobs_last_step_after_the_surface():
+def test_the_upload_follows_the_surface_and_only_the_slack_post_follows_it():
     steps = _steps("release")
     (upload,) = _uploads("release")
-    assert upload == len(steps) - 1
+    # The release post (DRE-11823) is the one step after the upload.
+    assert [_label(s) for s in steps[upload + 1:]] == ["Post the release to Slack"]
     surface = next(i for i, s in enumerate(steps)
                    if s.get("name") == "Run the surface")
     assert surface == upload - 1

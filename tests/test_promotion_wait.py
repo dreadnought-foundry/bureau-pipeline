@@ -202,14 +202,16 @@ def _opens(comment: str, reason: str, card: str = CARD) -> bool:
 
 
 class TestTheVocabulary:
-    def test_the_seven_reasons(self):
+    def test_the_eight_reasons(self):
         # `observe-after` since DRE-9882: a card whose `Observe after:` time
         # has not come waits in Queued, and says so — and
         # `observe-after-release` for one whose release has not happened on
-        # this repo, so no time can be read yet.
+        # this repo, so no time can be read yet. `waits-for-stable` since
+        # DRE-10856: a card whose `Waits for stable:` line names a merge
+        # bureau-pipeline's `stable` tag does not carry yet.
         assert promotion_wait.REASONS == (
             "wip-cap", "held", "epic-not-active", "epic-gate", "epic-cap-queued",
-            "observe-after", "observe-after-release")
+            "observe-after", "observe-after-release", "waits-for-stable")
 
     def test_the_opener(self):
         assert promotion_wait.OPENER == "🧾 promotion-wait"
@@ -259,6 +261,22 @@ class TestTheVocabulary:
         assert EPIC in text and "bureau-pipeline" in text
         assert "has not happened" in text.splitlines()[0]
         assert "Observe after: <YYYY-MM-DD> <HH:MM> PT" in text.split("What releases it:")[1]
+
+    def test_the_stable_notice_names_the_line_the_card_and_its_merge(self):
+        line = "**Waits for stable:** DRE-10856"
+        text = promotion_wait.notice("waits-for-stable", CARD, line=line,
+                                     named="DRE-10856", sha=SHA)
+        first = text.splitlines()[0]
+        assert first.startswith(f"🧾 promotion-wait: waits-for-stable — {CARD} ")
+        assert "DRE-10856" in first
+        assert f"(`{line}`)" in text and SHA[:7] in text
+        assert "stable" in text.split("What releases it:")[1]
+
+    def test_the_stable_notice_for_a_card_not_merged_yet(self):
+        text = promotion_wait.notice("waits-for-stable", CARD,
+                                     line="Waits for stable: DRE-10856",
+                                     named="DRE-10856", sha=None)
+        assert "has not merged" in text
 
 
 class TestSaysWhy:

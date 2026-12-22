@@ -74,12 +74,23 @@ could not run — pytest exiting other than 0 or 1, writing no report, or
 running past the budget: that suite's mirrors are unproven and a promotion is
 all or nothing, so it blocks the check, while the other suites still run and
 are still reported, the blocked one first with its reason.
+
+A check whose tests RAN is never `blocked` for the check's own fault
+(DRE-11449). On 2026-12-18 two tests failed, and reading the file one of them
+mirrors crashed on a sentence of prose taken for a path: no result was
+written, and the promotion said the check could not run and offered a
+person's force — which would have promoted the break. So `mirrored_files`
+reads a name the file system refuses as no file, an entry that cannot be
+built names its test with no file read, and any other crash once every suite
+has run still answers `failed` with every failing test id. A crash before
+then is `blocked`, naming the crash.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import errno
 import fnmatch
 import json
 import os
@@ -149,10 +160,47 @@ NO_COVERAGE = "--no-cov"
 #: What a failing test that names no candidate file reads in place of a file.
 NOT_READ = "not read from the test"
 
-#: The step's own `timeout-minutes` is 15; the check stops itself a minute
-#: earlier so it can still write a `blocked` result rather than be killed with
-#: nothing written (which `promote_channel.py` reads as blocked anyway).
-BUDGET_SECONDS = 14 * 60
+#: The slowest runner the check has been measured on (DRE-11042), and what it
+#: needs. Three runs on 2026-12-15 PT read the same 73 files in six suites —
+#: candidate `e9d29af6`, agent-bureau `931f2a4`, one `ubuntu-latest` image —
+#: and every suite slowed by about the same share from run to run, so the
+#: runner is the variable, not a test. Each suite's seconds as pytest printed
+#: them, rounded up, on run 49698990492, the slowest of the three. Its scripts
+#: suite ran past the 432 seconds it had left, so its time is estimated: the
+#: other suites took up to 1.62 times their 49711461843 time, which puts
+#: scripts (266 there) at 431 — under what it was seen to need — so the
+#: estimate is 480, 432 and a tenth more.
+SLOW_RUNNER_RUN = 49698990492
+SLOW_RUNNER_SECONDS = {"cloud": 2, "console": 255, "demo": 1, "infra": 130,
+                       "scaffold": 11, "scripts": 480}
+#: The one re-read the allowance carries: the console suite, whole, against
+#: `stable`. Run 49711461843's took about as long as its first run (182s for
+#: 180s), so it is the console's own 255.
+SLOW_RUNNER_RE_READ = {"console": 255}
+#: Starting each pytest process, over and above the seconds pytest prints:
+#: 49698990492's first five suites printed 398 and took 408 of wall clock.
+SLOW_RUNNER_PROCESS_SECONDS = 2
+SLOW_RUNNER_NEED_SECONDS = (
+    sum(SLOW_RUNNER_SECONDS.values()) + sum(SLOW_RUNNER_RE_READ.values())
+    + (len(SLOW_RUNNER_SECONDS) + len(SLOW_RUNNER_RE_READ))
+    * SLOW_RUNNER_PROCESS_SECONDS)
+
+#: The check's one shared allowance, 25 minutes: the 1148 s the slow runner
+#: above needs for a first pass and one console re-read, plus 352 s of margin
+#: — about 30% more, for a runner slower again and for the suites' growth.
+#: Measured from runs 49694534890 (blocked: its console re-read had 147s
+#: left), 49698990492 (blocked: scripts had 432s left) and 49711461843
+#: (finished in 12m10s), when it was 14 minutes. The step's own
+#: `timeout-minutes` is 26; the check stops itself a minute earlier so it can
+#: still write a `blocked` result rather than be killed with nothing written
+#: (which `promote_channel.py` reads as blocked anyway).
+BUDGET_SECONDS = 25 * 60
+BUDGET_MARGIN_SECONDS = BUDGET_SECONDS - SLOW_RUNNER_NEED_SECONDS
+
+#: A check that answers having spent this share of its allowance or more
+#: warns in the run, so the next slower runner is seen before it blocks.
+#: A blocked check already fails the run and does not warn as well.
+BUDGET_WARN_SHARE = 0.8
 
 #: The card a refusal files. A fleet agent builds it, so neither `automation`
 #: nor the CEO's `hand-built` mark.
@@ -344,7 +392,14 @@ def _literals(tree) -> list[str]:
 def mirrored_files(test_file: Path, candidate: Path) -> list[str]:
     """The bureau-pipeline files this test mirrors, read from the test itself:
     every literal path that names a FILE in the candidate checkout. An empty
-    list is an honest answer — the caller says `not read from the test`."""
+    list is an honest answer — the caller says `not read from the test`.
+
+    Never raises on a literal that is not a usable path (DRE-11449). Most
+    literals are prose, and a sentence longer than a file name may be, with a
+    `/` in it, made `is_file()` raise `File name too long` on Python 3.12 —
+    the check crashed with its tests already run, wrote no result, and the
+    promotion said the check could not run. A name the file system refuses
+    (`OSError`, `ValueError`) is simply not a mirrored file."""
     candidate = Path(candidate).resolve()
     try:
         tree = ast.parse(Path(test_file).read_text(encoding="utf-8", errors="replace"))
@@ -359,11 +414,18 @@ def mirrored_files(test_file: Path, candidate: Path) -> list[str]:
             text = text[len(PIPELINE_DIRNAME) + 1:]
         try:
             path = (candidate / text).resolve()
-        except (OSError, ValueError):
+            if candidate not in path.parents or not path.is_file():
+                continue
+            found.add(path.relative_to(candidate).as_posix())
+        except ValueError:
             continue
-        if candidate not in path.parents or not path.is_file():
+        except OSError as exc:
+            # A name too long is prose, every run; anything else is a real
+            # fault on the checkout and is said, not swallowed.
+            if exc.errno != errno.ENAMETOOLONG:
+                print(f"mirror check: {text[:80]!r} in {test_file} was not "
+                      f"read ({type(exc).__name__}: {exc})", file=sys.stderr)
             continue
-        found.add(path.relative_to(candidate).as_posix())
     return sorted(found)
 
 
@@ -469,6 +531,23 @@ def _entry(root: Path, nodeid: str) -> dict:
     return {"test": nodeid, "mirrors": mirrors}
 
 
+def _entries(root: Path, nodeids: list[str]) -> list[dict]:
+    """One entry per test, in order, and never fewer than the tests
+    (DRE-11449). The mirrored files are a help to whoever fixes the break;
+    the test ids are the verdict. So an entry that cannot be built names its
+    test with no file read, rather than losing every test in the list."""
+    built = []
+    for nodeid in nodeids:
+        try:
+            built.append(_entry(root, nodeid))
+        except Exception as exc:  # noqa: BLE001 — the verdict outranks the map
+            print(f"mirror check: the file {nodeid} mirrors was not read "
+                  f"({type(exc).__name__}: {' '.join(str(exc).split())[:200]})",
+                  file=sys.stderr)
+            built.append({"test": nodeid, "mirrors": []})
+    return built
+
+
 def check(root: Path, stable: Path, *, candidate: str, stable_sha: str,
           agent_bureau_sha: str, python: str = sys.executable,
           budget_seconds: float = BUDGET_SECONDS,
@@ -489,6 +568,8 @@ def check(root: Path, stable: Path, *, candidate: str, stable_sha: str,
         "tests": 0, "failing": [], "already_red": [], "suites": [],
         "seconds": 0,
     }
+    #: The candidate's own red tests, once every suite has run (DRE-11449).
+    ran: list[str] | None = None
 
     def left(what: str) -> float:
         seconds = budget_seconds - (time.monotonic() - started)
@@ -569,17 +650,36 @@ def check(root: Path, stable: Path, *, candidate: str, stable_sha: str,
                     failing.append(nodeid)
                     entry["status"] = MIRROR_FAILED
         entries.sort(key=lambda e: e["status"] != MIRROR_BLOCKED)
-        result["already_red"] = [_entry(root, n) for n in sorted(already_red)]
+        result["already_red"] = _entries(root, sorted(already_red))
         blocked = [e for e in entries if e["status"] == MIRROR_BLOCKED]
         if blocked:
             raise _Blocked("; ".join(f"suite {e['name']}: {e['why']}"
                                      for e in blocked))
-        result["failing"] = [_entry(root, n) for n in sorted(failing)]
+        # From here every suite ran and the verdict is known: a crash below
+        # is the result's, never the run's (DRE-11449).
+        ran = sorted(failing)
+        result["failing"] = _entries(root, ran)
         result["status"] = MIRROR_FAILED if result["failing"] else MIRROR_PASSED
     except _Blocked as exc:
         result["status"] = MIRROR_BLOCKED
         result["why"] = str(exc)
         result["failing"] = []
+    except Exception as exc:  # noqa: BLE001 — a crash still writes an answer
+        crash = f"{type(exc).__name__}: {' '.join(str(exc).split())[:300]}"
+        if ran is None:
+            # Before every suite had run: nothing is proven either way.
+            result["status"] = MIRROR_BLOCKED
+            result["why"] = f"the check crashed before its tests had all run ({crash})"
+            result["failing"] = []
+        else:
+            # A backstop, not the fix: `_entries` is the layer that catches
+            # the DRE-11449 crash, one entry at a time, so this arm is reached
+            # only by a fault no one has imagined yet. The tests ran; only the
+            # result's dressing crashed. The failing ids are the verdict, so
+            # they stand, with no file read.
+            result["failing"] = [{"test": n, "mirrors": []} for n in ran]
+            result["status"] = MIRROR_FAILED if ran else MIRROR_PASSED
+            result["why"] = f"the tests ran; building the result crashed ({crash})"
     result["seconds"] = int(time.monotonic() - started)
     return result
 
@@ -858,6 +958,13 @@ def _cmd_run(args) -> int:
         print(f"mirror check: fails on the candidate: {describe([entry])}")
     for entry in result["already_red"]:
         print(f"mirror check: already red on stable: {describe([entry])}")
+    spent = int(result.get("seconds") or 0)
+    if (result["status"] != MIRROR_BLOCKED
+            and spent >= BUDGET_WARN_SHARE * args.budget_seconds):
+        print(f"::warning title=Mirror check near its time limit::the check "
+              f"took {spent}s of its {int(args.budget_seconds)}s "
+              f"({spent / args.budget_seconds:.0%}); a slower runner blocks "
+              f"the promotion (DRE-11042)")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as fh:

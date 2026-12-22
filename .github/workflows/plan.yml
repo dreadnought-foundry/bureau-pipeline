@@ -90,7 +90,12 @@ jobs:
     # planner runs on the default branch, there is no card branch yet, and on
     # 2026-09-05 every planner limit death had the gate and no card to mark.
     name: "bureau-card: ${{ github.event.client_payload.identifier }}"
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT_ON_DEMAND (DRE-11189): a LIGHT job — the planner reads code and
+    # cards and runs only this repository's scripts — that runs a model agent
+    # session, so RunsOn gives it an on-demand machine (`spot=false`). A spot
+    # reclaim's re-run would spend the agent's tokens again (DRE-11182). Our
+    # machines, Blacksmith and a public repository are LIGHT's places.
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     # 45, raised from 30 with DRE-2721. The plan route can now run two
     # planner passes and two critic rounds in one job:
     #
@@ -231,6 +236,10 @@ jobs:
       # card read. A write this job made is a floor no answer may predate.
       # An epic's children have no floor, so a step that checks the children
       # this job created reads them with `--fresh`, off Linear (DRE-9555).
+      # The duplicate-dispatch guard's skip-receipt read,
+      # `dedupe_dispatch._refused_on_card`, never asks the door: a receipt
+      # is seconds old and written by another job, so it reads
+      # `comment_records(door=False)`, off Linear (DRE-11553).
       # 120 seconds, because that is an age the store serves (DRE-9824): the
       # door's `as_of` is never within 30 s of now, and on a quiet board it
       # moves only when the webhook canary's next edit lands — every 20 s
@@ -6669,7 +6678,7 @@ jobs:
   publish:
     needs: plan
     if: (needs.plan.outputs.mode == 'plan' && needs.plan.outputs.kids != '0' && needs.plan.outputs.escalated != 'true') || (needs.plan.outputs.mode == 'review' && needs.plan.outputs.replanned == 'true')
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 10
     # Same declaration, same reason (DRE-3321): this job reads the fleet key too
     # — and the planner's token first when there is one (DRE-5589).

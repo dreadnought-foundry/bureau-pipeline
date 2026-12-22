@@ -18,7 +18,7 @@
       "repo": "atlas",
       "main": {
         "ended": "planning",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": false,
         "passes_in_a_row": 0
       }
@@ -39,7 +39,7 @@
       "repo": "atlas",
       "main": {
         "ended": "planning",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": false,
         "passes_in_a_row": 0
       }
@@ -60,9 +60,9 @@
       "repo": "bureau-pipeline",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": true,
-        "passes_in_a_row": 5
+        "passes_in_a_row": 6
       }
     },
     {
@@ -81,7 +81,7 @@
       "repo": "portico",
       "main": {
         "ended": "excluded",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": null,
         "passes_in_a_row": 0
       }
@@ -101,10 +101,10 @@
       "title": "The runner fail-back moves the workflows but not the jobs a…",
       "repo": "agent-bureau",
       "main": {
-        "ended": "cancel",
-        "at": "2026-12-13T10:18:12Z",
+        "ended": "rewrite",
+        "at": "2026-12-20T10:14:57Z",
         "passes": true,
-        "passes_in_a_row": 5
+        "passes_in_a_row": 6
       }
     },
     {
@@ -123,9 +123,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": true,
-        "passes_in_a_row": 5
+        "passes_in_a_row": 6
       }
     },
     {
@@ -144,9 +144,9 @@
       "repo": "portico",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": true,
-        "passes_in_a_row": 5
+        "passes_in_a_row": 6
       }
     },
     {
@@ -165,9 +165,9 @@
       "repo": "portico",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": true,
-        "passes_in_a_row": 5
+        "passes_in_a_row": 6
       }
     },
     {
@@ -186,9 +186,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": true,
-        "passes_in_a_row": 5
+        "passes_in_a_row": 6
       }
     },
     {
@@ -206,10 +206,10 @@
       "title": "Every card read drags 3.3 KB of Linear description per row …",
       "repo": "agent-bureau",
       "main": {
-        "ended": "rewrite",
-        "at": "2026-12-13T10:18:12Z",
+        "ended": "cancel",
+        "at": "2026-12-20T10:14:57Z",
         "passes": true,
-        "passes_in_a_row": 5
+        "passes_in_a_row": 6
       }
     },
     {
@@ -228,9 +228,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": true,
-        "passes_in_a_row": 5
+        "passes_in_a_row": 6
       }
     },
     {
@@ -249,9 +249,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": true,
-        "passes_in_a_row": 5
+        "passes_in_a_row": 6
       }
     },
     {
@@ -270,9 +270,9 @@
       "repo": "agent-bureau",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": true,
-        "passes_in_a_row": 5
+        "passes_in_a_row": 6
       }
     },
     {
@@ -291,9 +291,9 @@
       "repo": "portico",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": true,
-        "passes_in_a_row": 5
+        "passes_in_a_row": 6
       }
     },
     {
@@ -312,7 +312,7 @@
       "repo": "portico",
       "main": {
         "ended": "not-verified",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": null,
         "passes_in_a_row": 0
       }
@@ -332,10 +332,10 @@
       "title": "portico: the document route loads on demand — draw what a r…",
       "repo": "portico",
       "main": {
-        "ended": "not-verified",
-        "at": "2026-12-13T10:18:12Z",
-        "passes": null,
-        "passes_in_a_row": 0
+        "ended": "cancel",
+        "at": "2026-12-20T10:14:57Z",
+        "passes": true,
+        "passes_in_a_row": 1
       }
     },
     {
@@ -353,10 +353,10 @@
       "title": "portico: the initial download — measure what is actually se…",
       "repo": "portico",
       "main": {
-        "ended": "not-verified",
-        "at": "2026-12-13T10:18:12Z",
-        "passes": null,
-        "passes_in_a_row": 0
+        "ended": "cancel",
+        "at": "2026-12-20T10:14:57Z",
+        "passes": true,
+        "passes_in_a_row": 1
       }
     },
     {
@@ -375,7 +375,7 @@
       "repo": "bureau-pipeline",
       "main": {
         "ended": "planning",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": false,
         "passes_in_a_row": 0
       }
@@ -396,9 +396,9 @@
       "repo": "portico",
       "main": {
         "ended": "cancel",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": true,
-        "passes_in_a_row": 5
+        "passes_in_a_row": 6
       }
     },
     {
@@ -417,7 +417,7 @@
       "repo": "bureau-pipeline",
       "main": {
         "ended": "not-verified",
-        "at": "2026-12-13T10:18:12Z",
+        "at": "2026-12-20T10:14:57Z",
         "passes": null,
         "passes_in_a_row": 4
       }

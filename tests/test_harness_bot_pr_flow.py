@@ -131,8 +131,8 @@ class FakeGitHub:
         return number
 
     def merge_as(self, number, login):
-        """Simulate the sandbox merge gate landing the PR as `login`
-        (`gh pr merge --delete-branch` semantics: the head branch goes)."""
+        """Simulate the sandbox merge gate landing the PR as `login`, and
+        its branch cleanup after it (DRE-10780): the head branch goes."""
         pr = self.prs[number]
         head = pr["head"]["ref"]
         pr["head"]["sha"] = self.branches.get(head, pr["head"]["sha"])

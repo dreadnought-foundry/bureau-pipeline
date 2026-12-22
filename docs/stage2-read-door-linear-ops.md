@@ -21,7 +21,7 @@ caller reads Linear through the read door's Linear copy,
 
 | Read | What it asks the door | Notes |
 |---|---|---|
-| `_fetch_thread`: `_thread`, `_thread_and_viewer`, `comment_timeline`, `count_comments`, `first_comment_at`, `comment_bodies`, `comment_records`, `dump-comments` (with and without `--with-authors`), `count-comments`, and `spoken_thread.py` through `_thread_and_viewer` | `comments=all` for a whole-thread read or inside a pass, else `comments=50` (`COMMENT_WINDOW`) | The door's comment nodes arrive newest first, as Linear's do, and go through `window_nodes`, so every reader still gets oldest→newest. `comments=all` is FRESH only on a thread the door marks whole (`thread-incomplete` otherwise), so a reader that asks for the whole thread never gets part of one. |
+| `_fetch_thread`: `_thread`, `_thread_and_viewer`, `comment_timeline`, `count_comments`, `first_comment_at`, `comment_bodies`, `comment_records`, `dump-comments` (with and without `--with-authors`), `count-comments`, and `spoken_thread.py` through `_thread_and_viewer` | `comments=all` for a whole-thread read or inside a pass, else `comments=50` (`COMMENT_WINDOW`) | The door's comment nodes arrive newest first, as Linear's do, and go through `window_nodes`, so every reader still gets oldest→newest. `comments=all` is FRESH only on a thread the door marks whole (`thread-incomplete` otherwise), so a reader that asks for the whole thread never gets part of one. A caller passing `door=False` (`comment_records(door=False)`, read by `dedupe_dispatch._refused_on_card`, DRE-11553) skips the door — see "What stays on Linear, and why". |
 | `cmd_comment`'s pre-read, `_comment_target(identifier)` | `comments=1`, no floor | `_card_read_once`'s memo answers first. When neither the memo nor the door answers, the card is read through `door_reads.linear_cards` with one comment (DRE-9310), and the `linear-read:` line names `caller=door_reads.linear_cards`. |
 | `description` (`cmd_description`) | `comments=1` | The card's `description` off the door's node, else off `door_reads.linear_cards`' (DRE-9310). |
 
@@ -130,7 +130,10 @@ variables and `BUREAU_READ_CARD_MAX_AGE: 120` in its job-level `env:`, so every
 `linear_ops` thread read and comment pre-read in it asks the door first — the
 classifier's and router's whole-thread reads, `spoken_thread.py thread`,
 `plan_bound`, `escalation_answers` and `answer_into_card`'s thread among them.
-Two of the classifier's own reads ask too: `planning_classify.roll_up_parent`
+One thread read in that job never asks: the duplicate-dispatch guard's
+`dedupe_dispatch._refused_on_card` reads the card's skip receipts through
+`comment_records(door=False)`, off Linear (DRE-11553, "What stays on Linear,
+and why" below). Two of the classifier's own reads ask too: `planning_classify.roll_up_parent`
 reads the card's `parent.identifier` off `card_via_door(card, comments=1)`, and
 `critic_score.read_card` reads a card through `door_reads.cards` and, when the
 door's node shows a child, its children through `door_reads.children`
@@ -380,6 +383,7 @@ one Linear request, the viewer query.
 | `_card_look`, `_comment_look` | They ask whether a create or a comment landed seconds ago, which an answer that trails real time cannot say. Since DRE-9310 `_comment_look` reads the thread and the viewer in its own body, never through `_fetch_thread` or the door's copy. |
 | `find_open`, `find_open_prefix` | The door serves its fleet-wide search to the sweeps alone. |
 | `viewer_id` | Authorship is judged against this process's own key, and the door's viewer is the console's. |
+| `dedupe_dispatch._refused_on_card`, through `comment_records(door=False)` | It reads the plan gate's `— duplicate dispatch` skip receipts (DRE-11553). A receipt is seconds old and written by another job, so no floor of this job's can demand it, and the door's copy would routinely predate it. |
 
 Each one's docstring says the same in one sentence.
 
@@ -471,7 +475,10 @@ names the max-age:
   vouch for the thread, or its `as_of` is older than the dispatch, the card
   and its whole thread are one read of `door_reads.linear_cards` with
   `comments="all"` (DRE-9311), with one `read-fallback:` line. The run's
-  `created_at` is read off GitHub once per process.
+  `created_at` is read off GitHub once per process. `_refused_on_card`, the
+  plan gate's read of the card's duplicate-dispatch skip receipts, never asks
+  the door: it reads the thread through `comment_records(door=False)`, off
+  Linear, and only when one of the card's runs is in flight (DRE-11553).
 
 ## The fallback lines
 

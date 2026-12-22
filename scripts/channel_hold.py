@@ -111,6 +111,28 @@ With `--apply` the client's `pipeline-notice:` line follows. Without it, or
 with `--at`, the door is never called and a raise prints as `would-raise` (or
 `would-morning-raise`); the title and body it would send go to stderr.
 
+THE HELD-SINCE TIME, FOR PROMOTE CHANNEL (DRE-10930)
+----------------------------------------------------
+    python3 scripts/channel_hold.py since --repo <owner/name>
+    python3 scripts/channel_hold.py proven --repo <owner/name>
+
+Promote Channel goes red when `stable` has stood more than a day behind
+`main` with no proven commit, and its checkout (depth 1, no tags) cannot read
+the hold through git. `since` is `read_hold`'s reading and nothing more — no
+diagnosis, no run log, no door — as one line on stdout:
+
+    channel-hold-since: since=<ISO-8601 UTC> ahead=<first-parent commits stable lacks>
+    channel-hold-since: since=none ahead=0          (stable carries main's head)
+    channel-hold-since: since=unknown ahead=unknown (a read failed; why, on stderr)
+
+`proven` answers the verdict's last question — does a first-parent commit
+`stable` lacks carry a green, unblocked `integration-harness` status? — off
+the Integration Harness's successful runs on `main` and each such commit's
+own combined status: `channel-hold-proven: proven=<sha>|none|unknown`. Both
+exit 0 every time and need only `contents: read`, `statuses: read` and
+`actions: read`. `watch` is unchanged, and reads a red Promote Channel run's
+decision line as it reads a green one's.
+
 THE REPLAY (`--at`)
 -------------------
 Every read is taken as of that moment: `stable` from the newest Promote
@@ -147,6 +169,9 @@ import promote_channel as pc  # noqa: E402
 from gh_read_retry import GhReadError, read as gh_read  # noqa: E402
 
 TAG = "channel-hold:"
+#: The one-line answers of `since` and `proven` (DRE-10930).
+SINCE_TAG = "channel-hold-since:"
+PROVEN_TAG = "channel-hold-proven:"
 NOTICE_KEY = "channel_hold:stable"
 SEVERITY = "WARN"
 
@@ -244,6 +269,8 @@ COMMITS_READ = 10
 PROMOTE_RUNS = 100
 #: Promote Channel logs one live pass reads looking for a decision line.
 DECISION_LOGS = 10
+#: Successful Integration Harness runs on `main` `proven` reads, newest first.
+PROVEN_RUNS = 100
 
 
 class Unreadable(RuntimeError):
@@ -879,9 +906,73 @@ def _door(seen: Pass) -> str | None:
     return None
 
 
+# ── the held-since time, for Promote Channel (DRE-10930) ────────────────────
+
+
+def since_line(reader, repo: str, *, now: datetime) -> str:
+    """`read_hold`'s reading as the one line `since` prints. Nothing else is
+    read — no diagnosis, no run log — and no door is called."""
+    try:
+        reading = read_hold(reader, repo, now=now)
+    except Unreadable as e:
+        print(f"{SINCE_TAG} unknown {_one_line(str(e))}", file=sys.stderr)
+        return f"{SINCE_TAG} since={pc.SINCE_UNKNOWN} ahead={pc.SINCE_UNKNOWN}"
+    if not reading.held:
+        return f"{SINCE_TAG} since=none ahead=0"
+    return f"{SINCE_TAG} since={iso(reading.since)} ahead={len(reading.chain)}"
+
+
+def proven_newer(reader, repo: str, *, now: datetime) -> str:
+    """The newest first-parent commit `stable` lacks that carries a green,
+    unblocked `integration-harness` status (`pc.proven`), or `""`. Read off
+    the Integration Harness's successful runs on `main` — the commits the
+    trunk's harness proved — each one's own combined status the proof; a
+    pull request's own green head is never on the first-parent chain.
+    Raises Unreadable."""
+    reading = read_hold(reader, repo, now=now)
+    if not reading.held:
+        return ""
+    lacking = {c.sha for c in reading.chain}
+    query = f"branch={pc.TRUNK}&status={pc.SUCCESS}&per_page={PROVEN_RUNS}"
+    what = f"the {HARNESS_FILE} runs on {pc.TRUNK}"
+    runs = _read(reader, f"repos/{repo}/actions/workflows/{HARNESS_FILE}/runs?{query}",
+                 what).get("workflow_runs")
+    if not isinstance(runs, list):
+        raise Unreadable(f"{what} — the answer carried no list of runs")
+    runs = sorted((r for r in runs if isinstance(r, dict)),
+                  key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    seen = set()
+    for run in runs:
+        sha = run.get("head_sha")
+        if sha not in lacking or sha in seen:
+            continue
+        seen.add(sha)
+        status = _read(reader, f"repos/{repo}/commits/{sha}/status",
+                       f"the {pc.STATUS_CONTEXT} status of {_sha7(sha)}")
+        if pc.proven(status):
+            return sha
+    return ""
+
+
+def proven_line(reader, repo: str, *, now: datetime) -> str:
+    """`proven_newer` as the one line `proven` prints."""
+    try:
+        sha = proven_newer(reader, repo, now=now)
+    except Unreadable as e:
+        print(f"{PROVEN_TAG} unknown {_one_line(str(e))}", file=sys.stderr)
+        return f"{PROVEN_TAG} proven={pc.SINCE_UNKNOWN}"
+    return f"{PROVEN_TAG} proven={sha or 'none'}"
+
+
 def main(argv=None, *, reader=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
+    for name, said in (("since", "print when the oldest change stable lacks "
+                                 "was committed, and how many it lacks"),
+                       ("proven", "print the newest commit stable lacks that "
+                                  "the harness proved, if any")):
+        s = sub.add_parser(name, help=f"{said} (DRE-10930); reads only, exit 0")
+        s.add_argument("--repo", required=True, help="owner/name")
     w = sub.add_parser("watch", help="one pass: read, diagnose, raise or resolve")
     w.add_argument("--repo", required=True, help="owner/name")
     w.add_argument("--interval-minutes", type=int, required=True,
@@ -892,6 +983,11 @@ def main(argv=None, *, reader=None) -> int:
                    help="replay this ISO moment, every read as of then; never "
                         "calls the door")
     args = parser.parse_args(argv)
+    if args.command in ("since", "proven"):
+        line = (since_line if args.command == "since" else proven_line)(
+            reader or GhReader(), args.repo, now=_now())
+        print(line, flush=True)
+        return 0
     if args.interval_minutes < 1:
         parser.error("--interval-minutes must be at least 1")
     try:

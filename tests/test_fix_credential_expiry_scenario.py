@@ -72,7 +72,8 @@ REPORT_RESCUE_ENV = ("RESCUE_LOCAL_WORK", "RESCUE_PUSHED", "RESCUE_PATCH",
                      "RESCUE_ARTIFACT", "RESCUE_PUSH_STATUS", "RESCUE_ERROR",
                      "RESCUE_TARGET_BRANCH", "RUN_ID")
 GATE = ("always() && steps.pr.outputs.go == 'true' && "
-        "steps.unfixable.outputs.escalate != 'true'")
+        "steps.unfixable.outputs.escalate != 'true' && "
+        "steps.conflict_paths.outputs.answer != 'stop'")
 
 
 def steps() -> list[dict]:
@@ -156,6 +157,10 @@ class FixRun:
             "steps.pr.outputs.branch": BRANCH,
             "steps.pr.outputs.number": PR,
             "github.repository": REPO,
+            # The conflict round's guard (DRE-10750): a fix run reads none of it.
+            "steps.pr.outputs.mode": "fix",
+            "steps.pr.outputs.base_ref": "main",
+            "steps.pushguard.outputs.base_commit": "",
         }
 
     def run_the_rescue_step(self):
@@ -383,10 +388,12 @@ class TheStepsAreWiredToTheContract(unittest.TestCase):
         _, upload = named(UPLOAD_STEP)
         # Gated on the patch output; the escalation conjunct is the one every
         # step past the unfixable-check gate carries
-        # (tests/test_unfixable_check_escalation.py).
+        # (tests/test_unfixable_check_escalation.py), and the stop conjunct
+        # every working step past the declared merge carries (DRE-10639).
         self.assertEqual(conjuncts(upload.get("if")), conjuncts(
             "always() && steps.rescue.outputs.patch != '' && "
-            "steps.unfixable.outputs.escalate != 'true'"))
+            "steps.unfixable.outputs.escalate != 'true' && "
+            "steps.conflict_paths.outputs.answer != 'stop'"))
         self.assertTrue(upload.get("continue-on-error"))
         self.assertTrue(str(upload.get("uses")).startswith("actions/upload-artifact@"))
         with_ = upload.get("with") or {}

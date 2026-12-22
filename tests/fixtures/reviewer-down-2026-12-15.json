@@ -1,0 +1,67 @@
+{
+  "_header": [
+    "The 2026-12-15 false alarm, as a replay input for scripts/reviewer_down.py",
+    "(DRE-10862). Just before 09:10 PT the console renewed the Claude token chain",
+    "while four reviews were running, and each was cut off. Every pull request got the",
+    "neutral receipt carrying `review-ended: token-renewed-mid-review`, which",
+    "`outcomes_from_pr` already drops (DRE-9865). About a minute later the",
+    "medic's `backoff` job left a second note on each card, opening with the",
+    "`CRITIC_UNAVAILABLE_MARKER` phrase: two as DRE-3428's credential-refused",
+    "evidence note, two as the generic rate-limit literal. A sweep counted those",
+    "four card-side notes as crashes and filed DRE-10860, `Reviewer down since",
+    "09:11 PT — 4 runs, 3 repos`, at 17:21:19.555Z (`now`). All four were",
+    "re-reviewed within fifteen minutes.",
+    "",
+    "PROVENANCE, said plainly. Each `body_as_written` is the medic's comment",
+    "byte for byte as Linear returned it for that card on 2026-12-15, and `at`",
+    "is its `createdAt`. `run_url` is the run link that body ends with, `sha`",
+    "the head its evidence marker names (empty for the literal), and",
+    "`pr_receipt_at` the time of the pull request's renewed receipt as DRE-10862",
+    "records it. `now` is DRE-10860's own `createdAt`. DRE-10860 does not say",
+    "which repository's sweep filed it, so `sweep_repo` is agent-bureau, a",
+    "repository none of the four run links names: no note is skipped for being",
+    "local, which is what a sweep that read all four as witness saw. Its own",
+    "pull requests are not recorded, so `local` is empty."
+  ],
+  "now": "2026-12-15T17:21:19.555Z",
+  "sweep_repo": "agent-bureau",
+  "local": [],
+  "notes": [
+    {
+      "card": "DRE-10825",
+      "at": "2026-12-15T17:11:09.402Z",
+      "run_url": "https://github.com/dreadnought-foundry/drydock/actions/runs/49597617429",
+      "pr_receipt_at": "2026-12-15T17:10:32Z",
+      "written_as": "rate-limit",
+      "sha": "",
+      "body_as_written": "🔌 The code reviewer was temporarily unavailable (an infrastructure rate-limit, not a problem with the work). The pipeline is deliberately NOT retrying right now — retrying would make the rate-limit worse. The review will run again on its own once the limit resets or the next change is pushed. No action needed from you; nothing was rejected.\n\nThe failed run: https://github.com/dreadnought-foundry/drydock/actions/runs/49597617429"
+    },
+    {
+      "card": "DRE-10858",
+      "at": "2026-12-15T17:11:37.108Z",
+      "run_url": "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/49598037657",
+      "pr_receipt_at": "2026-12-15T17:10:41Z",
+      "written_as": "credential-refused",
+      "sha": "40d0f05d7ba41fa7ae3885fb7fe44824f7c50b2a",
+      "body_as_written": "🔌 The code reviewer was temporarily unavailable — reviewer-environment-crash @40d0f05d7ba41fa7ae3885fb7fe44824f7c50b2a: credential-refused — Claude started and was refused: the credential this run holds is not accepted (an HTTP 401, or a token the API reports as revoked). The sweep retries this review once; a second identical crash holds it. Check: make cred-doctor in agent-bureau.\n\nWhat failed is the runner's environment, not the work: the run never reached a verdict and nothing in this pull request was rejected. The failed run: https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/49598037657"
+    },
+    {
+      "card": "DRE-10856",
+      "at": "2026-12-15T17:11:39.828Z",
+      "run_url": "https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/49596350111",
+      "pr_receipt_at": "2026-12-15T17:10:34Z",
+      "written_as": "credential-refused",
+      "sha": "0e459bb4839b6e83fc27ac376f3e178d420246f1",
+      "body_as_written": "🔌 The code reviewer was temporarily unavailable — reviewer-environment-crash @0e459bb4839b6e83fc27ac376f3e178d420246f1: credential-refused — Claude started and was refused: the credential this run holds is not accepted (an HTTP 401, or a token the API reports as revoked). The sweep retries this review once; a second identical crash holds it. Check: make cred-doctor in agent-bureau.\n\nWhat failed is the runner's environment, not the work: the run never reached a verdict and nothing in this pull request was rejected. The failed run: https://github.com/dreadnought-foundry/bureau-pipeline/actions/runs/49596350111"
+    },
+    {
+      "card": "DRE-10836",
+      "at": "2026-12-15T17:12:26.596Z",
+      "run_url": "https://github.com/DeltaSolv/deltasolv/actions/runs/49597017668",
+      "pr_receipt_at": "2026-12-15T17:10:57Z",
+      "written_as": "rate-limit",
+      "sha": "",
+      "body_as_written": "🔌 The code reviewer was temporarily unavailable (an infrastructure rate-limit, not a problem with the work). The pipeline is deliberately NOT retrying right now — retrying would make the rate-limit worse. The review will run again on its own once the limit resets or the next change is pushed. No action needed from you; nothing was rejected.\n\nThe failed run: https://github.com/DeltaSolv/deltasolv/actions/runs/49597017668"
+    }
+  ]
+}

@@ -37,8 +37,10 @@ rules (DRE-7279), so a rule written after the review is not counted against
 the model. A record whose commit cannot be read — the read fails, no commit
 is that old, or it has no verdict to date — is still replayed, with
 `rules_ref` empty and so by today's rules, and the pick log names it. "Main
-at that time" is exact for a repo that rides `@main` (bureau-pipeline and
-agent-bureau); a repo on another channel would need that channel's position.
+at that time" is exact for a repo that rides `@main` (bureau-pipeline
+itself); a repo on another channel — its `expected_ref` in agent-bureau's
+`config/pipeline-channel.json` (DRE-10502) — would need that channel's
+position, so its `rules_ref` is approximate.
 A verifier record's `rules_ref` is always empty: `verify.yml` takes none.
 
 `--unknown-builder` (DRE-7304) picks the reviews the selector ran while this

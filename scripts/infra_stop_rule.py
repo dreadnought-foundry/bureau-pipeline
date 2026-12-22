@@ -8,8 +8,14 @@ resource, or replaces one — CloudFormation deletes the old resource and builds
 a new one — stops for him.
 
 The rule is data in `config/infra-stop-rule.json` and nowhere else: its
-`stop_actions` and `stop_replacements` say what stops, and its `holds_data`
-says which resource types hold data. This module holds no stop condition of
+`stop_actions` and `stop_replacements` say what stops, its
+`routine_replacements` names the resource types whose replacement is routine
+and does not stop (DRE-10948, the CEO's decision of 2026-12-15: a new ECS
+task-definition revision; DRE-11244, the CEO's decision of 2026-12-17: CDK's
+own metadata record), and its `holds_data` says which resource types hold
+data. A type in both `routine_replacements` and `holds_data` is refused when
+the rule loads. A `Remove` of a routine type still stops: only its
+replacement is routine. This module holds no stop condition of
 its own. What it does hold is the vocabulary it can READ — the three actions
 CloudFormation's change sets carry today, the three `Replacement` values, and
 the `Status` and `ExecutionStatus` of a change set whose changes are computed
@@ -81,7 +87,7 @@ from pathlib import Path
 from typing import Iterable, Iterator, Sequence, Union
 
 RULE_PATH = Path(__file__).resolve().parent.parent / "config" / "infra-stop-rule.json"
-RULE_KEYS = ("stop_actions", "stop_replacements", "holds_data")
+RULE_KEYS = ("stop_actions", "stop_replacements", "holds_data", "routine_replacements")
 
 #: The actions this reader understands. Not a stop condition: an action
 #: outside it is one whose meaning was never read, so it fails closed.
@@ -110,7 +116,8 @@ EXIT_STOP = 3
 
 
 class RuleError(ValueError):
-    """The rule file is missing a key or holds something other than strings."""
+    """The rule file is missing a key, holds something other than strings, or
+    names a type both routine and data-holding."""
 
 
 @dataclass(frozen=True)
@@ -118,6 +125,15 @@ class Rule:
     stop_actions: tuple[str, ...]
     stop_replacements: tuple[str, ...]
     holds_data: tuple[str, ...]
+    #: Resource types whose replacement does not stop (DRE-10948). Their
+    #: removal still does, and none of them may hold data.
+    routine_replacements: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        both = [t for t in self.routine_replacements if t in self.holds_data]
+        if both:
+            raise RuleError("`routine_replacements` names a type that holds data: "
+                            + ", ".join(sorted(set(both))))
 
 
 def load_rule(path: Path | str = RULE_PATH) -> Rule:
@@ -134,7 +150,10 @@ def load_rule(path: Path | str = RULE_PATH) -> Rule:
         if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
             raise RuleError(f"{path}: `{key}` must be a list of strings")
         values[key] = tuple(value)
-    return Rule(**values)
+    try:
+        return Rule(**values)
+    except RuleError as exc:
+        raise RuleError(f"{path}: {exc}") from exc
 
 
 @dataclass(frozen=True)
@@ -170,6 +189,10 @@ class Verdict:
     proceed: bool
     changes: list[Change]
     stops: list[Stop]
+    #: Replacements that went ahead because their type is in
+    #: `routine_replacements` (DRE-10948) — named so a proceed never reads as
+    #: "nothing was replaced" when something was.
+    routine: list[Change] = field(default_factory=list)
 
 
 ChangeSetInput = Union[dict, Unreadable]
@@ -241,7 +264,10 @@ def _judge(stack: str, rc: dict, rule: Rule, nested_ids: set[str]) -> Iterator[S
         yield Stop(stack, logical, rtype, action, replacement, why)
     elif action == MODIFY:
         if replacement in rule.stop_replacements:
-            yield Stop(stack, logical, rtype, action, replacement, REPLACED)
+            # A routine type's replacement goes ahead (DRE-10948); its Remove
+            # stopped above, and the nested-stack read below still applies.
+            if rtype not in rule.routine_replacements:
+                yield Stop(stack, logical, rtype, action, replacement, REPLACED)
         elif replacement not in KNOWN_REPLACEMENTS:
             yield _closed(stack, f"unknown replacement {replacement!r}",
                           logical_id=logical, type=rtype, action=action,
@@ -259,6 +285,7 @@ def classify(change_sets: Sequence[ChangeSetInput], *, rule: Rule | None = None)
         return Verdict(False, [], [_closed("", NO_CHANGE_SETS)])
     stops: list[Stop] = []
     changes: list[Change] = []
+    routine: list[Change] = []
     readable: list[dict] = []
     for index, cs in enumerate(change_sets):
         if isinstance(cs, Unreadable):
@@ -296,12 +323,16 @@ def classify(change_sets: Sequence[ChangeSetInput], *, rule: Rule | None = None)
                 stops.append(_closed(stack, "unreadable change: no ResourceChange",
                                      logical_id=f"Changes[{position}]"))
                 continue
-            changes.append(Change(stack, _text(rc, "LogicalResourceId") or "",
-                                  _text(rc, "ResourceType") or "",
-                                  _text(rc, "Action") or "",
-                                  _text(rc, "Replacement") or ""))
+            change = Change(stack, _text(rc, "LogicalResourceId") or "",
+                            _text(rc, "ResourceType") or "",
+                            _text(rc, "Action") or "",
+                            _text(rc, "Replacement") or "")
+            changes.append(change)
             stops.extend(_judge(stack, rc, rule, nested_ids))
-    return Verdict(not stops, changes, stops)
+            if (change.action == MODIFY and change.replacement in rule.stop_replacements
+                    and change.type in rule.routine_replacements):
+                routine.append(change)
+    return Verdict(not stops, changes, stops, routine)
 
 
 def _ready(cs: dict) -> bool:
@@ -358,6 +389,20 @@ def _name(stop: Stop) -> str:
         target = f"{target}/{stop.logical_id}"
     detail = ", ".join(x for x in (stop.type, stop.why) if x)
     return f"{target} ({detail})"
+
+
+def proceed_clause(verdict: Verdict) -> str:
+    """What a proceed may truthfully say it deletes and replaces.
+
+    A proceed deletes nothing, and the only replacements it can hold are the
+    routine ones `classify` recorded — so those are named, never denied.
+    """
+    if not verdict.routine:
+        return "none deletes or replaces anything"
+    count = len(verdict.routine)
+    named = ", ".join(f"{c.stack}/{c.logical_id} ({c.type})" for c in verdict.routine)
+    return (f"none deletes anything, {count} routine replacement"
+            f"{'' if count == 1 else 's'} allowed: {named}")
 
 
 def render(verdict: Verdict) -> str:

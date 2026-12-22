@@ -168,6 +168,10 @@ def _gh_answers(prs, refuse=(), stderr=RATE_LIMITED):
         if argv[:2] != ["gh", "api"]:
             return 0, "", ""
         path = argv[2]
+        if "/contents/.github/bureau/conflict-paths.json" in path:
+            # The drawing reader's declaration read (DRE-10898): this repo
+            # declares no drawings, so the refresh is made as before.
+            return 1, "", "gh: Not Found (HTTP 404)"
         if path.endswith("/branches"):
             if "branches" in refuse:
                 return 1, "", stderr
@@ -292,6 +296,8 @@ def test_the_rest_of_the_pass_still_runs():
         if argv[:2] != ["gh", "api"]:
             return 0, "", ""
         path = argv[2]
+        if "/contents/.github/bureau/conflict-paths.json" in path:
+            return 1, "", "gh: Not Found (HTTP 404)"  # no drawings (DRE-10898)
         if "/compare/" in path:
             if first_head in path:
                 return 1, "", RATE_LIMITED

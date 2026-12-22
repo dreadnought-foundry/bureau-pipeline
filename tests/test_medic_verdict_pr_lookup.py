@@ -31,7 +31,8 @@ was open: the lookup ran on the workflow's own `GITHUB_TOKEN`, which the
 product repo's medic stub grants no `pull-requests` read, so `gh pr list
 --head` failed with "Resource not accessible by integration", `find` exited
 3, and the step decided as if there were no pull request. The step's
-pull-request reads now run on the bot token the job mints (`steps.app`), and
+pull-request reads now run on an App token the job mints — since DRE-11450
+the read pool's (`steps.reader`), which falls back to the bot's own pair — and
 on an `agent/*` or `repair/*` head a failed `find`, or a failed closed read,
 passes `--has-open-pr`. Any other head keeps the fallback.
 
@@ -57,6 +58,7 @@ VERDICT = ".bureau-pipeline/medic-verdict.txt"
 REPORT = ".bureau-pipeline/medic-report.md"
 PORTICO = "dreadnought-foundry/portico"
 BOT_TOKEN = "bot-token"
+READER_TOKEN = "reader-token"
 
 
 def _step() -> dict:
@@ -143,16 +145,20 @@ def _run_verdict(*, target, head_branch, event="pull_request", verdict="bad-code
         "needs.classify.outputs.retry": retry,
         "github.token": "test-token",
         "steps.app.outputs.token": BOT_TOKEN,
+        "steps.reader.outputs.token": READER_TOKEN,
         "github.repository": repo,
         "secrets.LINEAR_API_KEY": "test-linear-key",
     }
 
     def render(text):
         def sub(m):
-            key = m.group(1).strip()
-            if key not in values:
-                raise AssertionError(f"the step reads {key!r}, which this test does not fake")
-            return values[key]
+            # `a || b` as Actions reads it: the first operand that is not
+            # empty — every operand still has to be one this test fakes.
+            parts = [p.strip() for p in m.group(1).split("||")]
+            for key in parts:
+                if key not in values:
+                    raise AssertionError(f"the step reads {key!r}, which this test does not fake")
+            return next((values[k] for k in parts if values[k]), "")
         return re.sub(r"\$\{\{\s*([^}]+?)\s*\}\}", sub, text)
 
     env = {k: render(str(v)) for k, v in (step.get("env") or {}).items()}
@@ -377,12 +383,12 @@ class TheFailedLookupReplayTest(unittest.TestCase):
         self.assertIn("--has-open-pr", run.decide)
         self.assertEqual("fix-path", run.outputs["step"])
 
-    def test_every_pull_request_read_runs_on_the_bot_token(self):
+    def test_every_pull_request_read_runs_on_the_reader_token(self):
         for kw in ({}, {"head_rc": 0, "head_prs": [], "closed_rc": 1}):
             with self.subTest(**{k: str(v) for k, v in kw.items()}):
                 run = self._replay(**kw)
                 self.assertTrue(run.tokens, run.log)
-                self.assertEqual({BOT_TOKEN}, set(run.tokens))
+                self.assertEqual({READER_TOKEN}, set(run.tokens))
 
     # ── the controls: off an agent or repair head, today's fallback holds ──
     def test_a_head_outside_agent_and_repair_still_falls_back(self):
@@ -417,17 +423,18 @@ class TheStepWiringTest(unittest.TestCase):
     def test_no_run_text_on_a_shell_line(self):
         self.assertNotIn("${{", self.step["run"])
 
-    def test_its_pull_request_reads_run_on_the_bot_token(self):
+    def test_its_pull_request_reads_run_on_the_reader_token(self):
         # DRE-8004: the workflow's GITHUB_TOKEN holds only what the product
         # repo's medic stub grants, and no stub grants `pull-requests` read.
-        self.assertEqual("${{ steps.app.outputs.token }}", self.env.get("GH_TOKEN"))
+        # DRE-11450: the reads ride the read pool's login, not the worker's.
+        self.assertEqual("${{ steps.reader.outputs.token || steps.app.outputs.token }}", self.env.get("GH_TOKEN"))
 
-    def test_the_fix_path_receipts_lookup_runs_on_the_bot_token(self):
+    def test_the_fix_path_receipts_lookup_runs_on_the_reader_token(self):
         with open(MEDIC, encoding="utf-8") as f:
             steps = yaml.safe_load(f)["jobs"]["diagnose"]["steps"]
         receipt = next(s for s in steps if s.get("id") == "receipt")
         self.assertIn('card_pr.py" find "$TARGET"', receipt["run"])
-        self.assertEqual("${{ steps.app.outputs.token }}",
+        self.assertEqual("${{ steps.reader.outputs.token || steps.app.outputs.token }}",
                          (receipt.get("env") or {}).get("GH_TOKEN"))
 
     def test_the_bot_token_is_the_one_the_job_mints(self):
@@ -436,6 +443,9 @@ class TheStepWiringTest(unittest.TestCase):
         ids = [s.get("id") for s in steps]
         self.assertEqual(0, ids.index("app"))
         self.assertLess(ids.index("app"), ids.index("verdict"))
+        # The reader the verdict reads on is minted before it, from the pick.
+        self.assertLess(ids.index("app"), ids.index("reader"))
+        self.assertLess(ids.index("reader"), ids.index("verdict"))
 
 
 if __name__ == "__main__":

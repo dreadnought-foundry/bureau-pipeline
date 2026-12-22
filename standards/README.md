@@ -13,14 +13,15 @@ learnings therefore live here as plain markdown that the workflows inject as
 context. Two consumers read these files:
 
 1. **CI agents** — read from the checkout at run time, **at the ref the calling
-   stub passes**. That is a RELEASE TAG (`@vN`, with a matching `pipeline_ref`)
-   for every product repo; only `agent-bureau` and `bureau-pipeline` ride
-   `@main`, as the canary. So a merge here is NOT live in the fleet: it is live
-   on the canary immediately, and everywhere else when a human cuts or
-   re-points `vN` (`docs/self-hosting.md`). Say so when you ship a standards
-   change — a lane change and a brief change do not land together, and assuming
-   they do is how the fleet spends a week operating the old model. If a change
-   is risky, point one repo's stub at a branch ref first.
+   stub passes**. That is the `expected_ref` agent-bureau's
+   `config/pipeline-channel.json` gives the repo (with a matching
+   `pipeline_ref`) — `stable` for the fleet; only `bureau-pipeline` itself
+   rides `@main`, as the canary. So a merge here is NOT live in the fleet: it
+   is live on the canary immediately, and everywhere else when `stable`
+   advances to a harness-proven commit (`docs/self-hosting.md`). Say so when
+   you ship a standards change — a lane change and a brief change do not land
+   together, and assuming they do is how the fleet spends a week operating the
+   old model. If a change is risky, point one repo's stub at a branch ref first.
 2. **The interactive plugin** — the operator-facing packaging of the same
    standards (epic DRE-1644, card DRE-1647), regenerated from `@main`.
 
@@ -39,16 +40,16 @@ commit (the channel note above). The per-role mapping:
 
 | Role | Standards injected (comms + untrusted-content are added to all) |
 |---|---|
-| engineer | engineering, architecture, card-quality, vendor-boundaries, console-honesty, design-system, sign-in, whats-new |
-| devops | engineering, architecture, card-quality, vendor-boundaries, sign-in, whats-new |
-| database-architect | engineering, architecture, card-quality, vendor-boundaries, whats-new |
-| frontend | engineering, architecture, card-quality, design, design-system, vendor-boundaries, console-honesty, sign-in, whats-new |
-| planner | card-quality, engineering, vendor-boundaries, design-parity, plan-artifact, sign-in |
-| critic | engineering, architecture, vendor-boundaries, console-honesty, design-parity, design-system, plan-artifact, verdict-evidence, sign-in, whats-new |
+| engineer | engineering, architecture, card-quality, vendor-boundaries, console-honesty, design-system, sign-in, release-stage, whats-new |
+| devops | engineering, architecture, card-quality, vendor-boundaries, sign-in, release-stage, whats-new |
+| database-architect | engineering, architecture, card-quality, vendor-boundaries, release-stage, whats-new |
+| frontend | engineering, architecture, card-quality, design, design-system, vendor-boundaries, console-honesty, sign-in, release-stage, whats-new |
+| planner | card-quality, engineering, vendor-boundaries, design-parity, plan-artifact, sign-in, release-stage |
+| critic | engineering, architecture, vendor-boundaries, console-honesty, design-parity, design-system, plan-artifact, verdict-evidence, sign-in, release-stage, whats-new |
 | verifier | design, design-parity, sign-in |
 | plan-critic-pre | card-quality, design-parity, plan-artifact, plan-critic, sign-in |
 | plan-critic-post | card-quality, engineering, architecture, vendor-boundaries, plan-artifact, plan-critic, sign-in |
-| fix | engineering, design-system, sign-in, whats-new |
+| fix | engineering, design-system, sign-in, release-stage, whats-new |
 | medic | engineering |
 | proof | card-quality, engineering |
 
@@ -72,6 +73,7 @@ commit (the channel note above). The per-role mapping:
 | `infra-deploy.md` | What a product repo owes the shared infrastructure deploy (DRE-10150) — the `infra` key in release.json, the infra script's plan mode (every nested stack's change set, a missing one stops the deploy) and apply mode, its `infra-apply-failed:` line, a registry sign-in made with the job's own OIDC token, the `infra-deploy` environment and the role that trusts only its subject, and the stub every caller carries. Written for whoever writes an infra script; it is not injected into an agent role. |
 | `whats-new.md` | The What's New contract — the one `What's new:` line every pull request body carries (most say `none`), its wording rules, who writes it and which branches owe none, how a held pull request is answered, the `config/whats-new-cutover.json` switch, and the `whats-new.json` file the train publishes as a GitHub Release asset. `scripts/whats_new.py` is the parser and validator every consumer imports. Written for whoever writes a pull request or builds a panel; injected into every role that writes or judges a pull request body — engineer, frontend, devops, database-architect, critic and fix (DRE-5510). |
 | `sign-in.md` | How every app we build signs people in, by the CEO's decisions of 2026-12-12 and 2026-12-13 — one Keel sign-in page for every product, password first with an emailed code and Google as the other ways, nobody emailed unless they ask, tokens only in HttpOnly cookies, one answer for every failed guess and a per-person limit, and what AWS says about who "Forgot password?" serves — then where it came from, who follows it (DeltaSolv first, epic DRE-10279) and the known departures. Injected into the nine roles that plan, build, fix, judge or verify sign-in — planner, plan-critic-pre, plan-critic-post, engineer, frontend, devops, critic, fix and verifier (DRE-10359). |
+| `release-stage.md` | A repo's stage, by the CEO's decision of 2026-12-14 (epic DRE-10702) — `prelaunch` (no customers yet: the gate merges on a green required build, the critic reviews after the merge and its findings become one follow-up card that blocks nothing, CI runs only the suites a change can reach, and a red `main` holds everything but its repair) or `live` (today's gate, unchanged, and the default); the mark, a `stage` field in `.github/bureau/release.json` read from the default branch beside the CEO's recorded `stage_decisions`, where every doubt reads `live`; what holds in both stages; and that only the CEO changes the mark, by a decision the gate checks with `scripts/release_stage.py verify-decision`. Injected into the seven roles that plan, build, review or fix — planner, engineer, frontend, devops, database-architect, critic and fix (DRE-10716). |
 | `console-honesty.md` | Badges derive from what actually happened — console state fetched from the source of truth, never inferred from adjacent signals; explicit stale/absent rendering; every state element ships a stale-data test; the critic checks all three on console cards. |
 
 ## How to add or update a standard

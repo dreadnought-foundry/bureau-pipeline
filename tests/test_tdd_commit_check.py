@@ -22,6 +22,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -1329,22 +1330,205 @@ class DocstringOnlyPythonChangeTest(unittest.TestCase):
     def test_both_versions_missing_is_not_documentation(self):
         self.assertFalse(check_tdd_commits.is_docs_only_python_change(None, None))
 
-    def test_unparseable_base_fails_closed_to_code(self):
+    def test_untokenizable_base_fails_closed_to_code(self):
         self.assertFalse(
             check_tdd_commits.is_docs_only_python_change("def (\n", _PY_BASE)
         )
 
-    def test_unparseable_head_fails_closed_to_code(self):
-        # Also the shape that matters most: a syntax error must never be
-        # waved through as "no AST difference we could find".
+    def test_untokenizable_head_fails_closed_to_code(self):
+        # `def (` leaves a bracket open at end of file, so neither `ast` nor
+        # `tokenize` can read it. Source that only fails to parse is compared
+        # by its tokens (DRE-11199); source neither reader can read is code.
         self.assertFalse(
             check_tdd_commits.is_docs_only_python_change(_PY_BASE, "def (\n")
         )
 
-    def test_both_unparseable_fails_closed_to_code(self):
+    def test_both_untokenizable_fails_closed_to_code(self):
         self.assertFalse(
             check_tdd_commits.is_docs_only_python_change("def (\n", "def (\n")
         )
+
+
+# DRE-11199: deltasolv `backend/app/company_sign_in.py` uses the
+# unparenthesized `except A, B, C:` (PEP 758), which the checker's own Python
+# could not parse, so a docstring-only edit to it was read as code.
+_PY_NEW_SYNTAX = '''"""Company sign-in."""
+
+
+def sign_in(token):
+    """Check the token."""
+    try:
+        return verify(token)
+    except KeyError, ValueError, TypeError:
+        return None
+'''
+
+_PY_NEW_SYNTAX_PROSE = '''"""Company sign-in.
+
+Rewritten prose about how a company signs in.
+"""
+
+# A comment nobody can test.
+
+
+def sign_in(token):
+    """Check the token.
+
+    Now with an explanation.
+    """
+    try:
+        return verify(token)  # the one call that matters
+    except KeyError, ValueError, TypeError:
+        return None
+'''
+
+_PY_NEW_SYNTAX_LOGIC = _PY_NEW_SYNTAX.replace(
+    "        return None\n", "        return False\n")
+
+_PY_NEW_SYNTAX_STATEMENT = _PY_NEW_SYNTAX.replace(
+    "        return verify(token)\n",
+    "        audit(token)\n        return verify(token)\n")
+
+_PY_NEW_SYNTAX_LITERAL = _PY_NEW_SYNTAX.replace(
+    "        return verify(token)\n", "        return verify(token, 3)\n")
+
+_PY_NEW_SYNTAX_PROSE_AND_CODE = _PY_NEW_SYNTAX_PROSE.replace(
+    "        return None\n", "        return False\n")
+
+
+def _parse_always_fails(*_args, **_kwargs):
+    raise SyntaxError("forced: the checker's Python cannot read this file")
+
+
+class UnparseablePythonFallbackTest(unittest.TestCase):
+    """DRE-11199: when `ast.parse` cannot read a version of a `.py` file —
+    the file uses syntax newer than the checker's interpreter — the
+    docs-only rule falls back to comparing the two versions' TOKENS with
+    comments and docstrings dropped, rather than calling every edit code.
+
+    Every test here forces the parse failure by patching `ast.parse`, so the
+    fallback is exercised on every interpreter, including 3.14 and later,
+    where `except A, B, C:` parses."""
+
+    def setUp(self):
+        patcher = mock.patch.object(
+            check_tdd_commits.ast, "parse", side_effect=_parse_always_fails)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def docs_only(self, before, after):
+        return check_tdd_commits.is_docs_only_python_change(before, after)
+
+    def test_the_patch_really_forces_the_parse_failure(self):
+        # Guard: if the patch stopped reaching the checker, every test below
+        # would be checking the AST path, not the fallback.
+        self.assertIsNone(check_tdd_commits._executable_shape(_PY_NEW_SYNTAX))
+
+    def test_docstring_and_comment_only_edit_is_documentation(self):
+        self.assertTrue(self.docs_only(_PY_NEW_SYNTAX, _PY_NEW_SYNTAX_PROSE))
+
+    def test_docstring_only_edit_is_documentation(self):
+        after = _PY_NEW_SYNTAX.replace(
+            '"""Check the token."""', '"""Check the token, then sign in."""')
+        self.assertTrue(self.docs_only(_PY_NEW_SYNTAX, after))
+
+    def test_comment_only_edit_is_documentation(self):
+        after = _PY_NEW_SYNTAX.replace(
+            "    try:\n", "    # Three errors mean a bad token.\n    try:\n")
+        self.assertTrue(self.docs_only(_PY_NEW_SYNTAX, after))
+
+    def test_adding_and_removing_a_docstring_is_documentation(self):
+        bare = _PY_NEW_SYNTAX.replace('    """Check the token."""\n', "")
+        self.assertTrue(self.docs_only(bare, _PY_NEW_SYNTAX))
+        self.assertTrue(self.docs_only(_PY_NEW_SYNTAX, bare))
+
+    def test_one_line_def_docstring_edit_is_documentation(self):
+        self.assertTrue(self.docs_only(
+            'def f(): "old"\nexcept_all = 1\n',
+            'def f(): "new"\nexcept_all = 1\n'))
+
+    def test_logic_change_is_code(self):
+        self.assertFalse(self.docs_only(_PY_NEW_SYNTAX, _PY_NEW_SYNTAX_LOGIC))
+
+    def test_changed_statement_is_code(self):
+        self.assertFalse(
+            self.docs_only(_PY_NEW_SYNTAX, _PY_NEW_SYNTAX_STATEMENT))
+
+    def test_changed_literal_is_code(self):
+        self.assertFalse(
+            self.docs_only(_PY_NEW_SYNTAX, _PY_NEW_SYNTAX_LITERAL))
+
+    def test_code_change_beside_a_docstring_change_is_code(self):
+        self.assertFalse(
+            self.docs_only(_PY_NEW_SYNTAX, _PY_NEW_SYNTAX_PROSE_AND_CODE))
+
+    def test_changed_exception_list_is_code(self):
+        after = _PY_NEW_SYNTAX.replace(
+            "except KeyError, ValueError, TypeError:",
+            "except KeyError, ValueError:")
+        self.assertFalse(self.docs_only(_PY_NEW_SYNTAX, after))
+
+    def test_reindented_block_is_code(self):
+        # `return None` moved out of the `except` body changes what runs.
+        after = _PY_NEW_SYNTAX.replace(
+            "        return None\n", "    return None\n")
+        self.assertFalse(self.docs_only(_PY_NEW_SYNTAX, after))
+
+    def test_string_that_is_not_a_docstring_is_code(self):
+        # A string statement after the first one, a string in an `if` body,
+        # and a string the code goes on to use are data, never docstrings.
+        self.assertFalse(self.docs_only(
+            'x = 1\n"old"\n', 'x = 1\n"new"\n'))
+        self.assertFalse(self.docs_only(
+            'if x:\n    "old"\n', 'if x:\n    "new"\n'))
+        self.assertFalse(self.docs_only(
+            'def f():\n    "old".join(y)\n',
+            'def f():\n    "new".join(y)\n'))
+        self.assertFalse(self.docs_only(
+            'def f():\n    "old"; y = 1\n',
+            'def f():\n    "new"; y = 1\n'))
+
+    def test_bytes_and_f_strings_in_docstring_position_are_code(self):
+        # The AST never strips them (a bytes or f-string first statement is
+        # not a docstring), so the fallback must not either.
+        self.assertFalse(self.docs_only(
+            'def f():\n    b"old"\n', 'def f():\n    b"new"\n'))
+        self.assertFalse(self.docs_only(
+            'def f():\n    f"{old}"\n', 'def f():\n    f"{new}"\n'))
+
+    def test_added_or_deleted_file_is_code(self):
+        self.assertFalse(self.docs_only(None, _PY_NEW_SYNTAX))
+        self.assertFalse(self.docs_only(_PY_NEW_SYNTAX, None))
+
+    def test_source_the_tokenizer_cannot_read_either_is_code(self):
+        # `def (` leaves a bracket open at end of file: `tokenize` raises
+        # TokenError, so the fallback has nothing to compare.
+        self.assertFalse(self.docs_only("def (\n", _PY_NEW_SYNTAX))
+        self.assertFalse(self.docs_only(_PY_NEW_SYNTAX, "def (\n"))
+        self.assertFalse(self.docs_only("def (\n", "def (\n"))
+
+
+class UnparseableEverywherePythonFallbackTest(unittest.TestCase):
+    """The same fallback with no patch: `x = = 1` is syntax no released
+    Python parses, but `tokenize` still reads it."""
+
+    _BASE = '"""Old prose."""\nx = = 1\n'
+
+    def test_docstring_only_edit_is_documentation(self):
+        self.assertIsNone(check_tdd_commits._executable_shape(self._BASE))
+        self.assertTrue(check_tdd_commits.is_docs_only_python_change(
+            self._BASE, '"""New prose."""\nx = = 1\n'))
+
+    def test_logic_change_is_code(self):
+        self.assertFalse(check_tdd_commits.is_docs_only_python_change(
+            self._BASE, '"""Old prose."""\nx = = 2\n'))
+
+    def test_a_dangling_def_or_class_keyword_does_not_arm_a_later_colon(self):
+        # `obj.class = 1` holds a `class` keyword with no header colon on its
+        # line. The `:` on the next line is an annotation, not a body start,
+        # so the string after it is a plain statement and its edit is code.
+        self.assertFalse(check_tdd_commits.is_docs_only_python_change(
+            'obj.class = 1\nwidth: "old"\n', 'obj.class = 1\nwidth: "new"\n'))
 
 
 class ClassifyPathWithContentTest(unittest.TestCase):

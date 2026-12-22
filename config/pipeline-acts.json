@@ -333,7 +333,7 @@
       "subscriber": "qa-review.yml",
       "cadence_s": 3900,
       "cadence_why": "The refreshed head re-runs the review, whose bound is the review job timeout-minutes: 65 in .github/workflows/qa-review.yml.",
-      "why": "DRE-3144, from agent-bureau #2240 and #2241 (2026-09-02). Both went red on `Console backend (pytest)` because of a fault on `main` (DRE-2962); the fix merged at 00:02 and both stayed red until an operator ran `gh pr update-branch` by hand at 00:23 — #2240 with a critic APPROVE already sitting behind a failure that no longer existed. A RERUN CANNOT FIX IT: `gh run rerun` re-runs the same jobs against the SAME merge commit, and the merge ref was computed before the fix, so only a new head helps. AT MOST ONCE PER `main` COMMIT: the receipt opens with `stale-merge-ref-refresh @<main sha>` and that marker is the idempotency key, backed by a lifetime cap per pull request whose zero is the operator's fleet-wide off switch. THE VERDICT CARRIES: an update-branch-only head change leaves the three-dot diff unchanged, so content binding (DRE-2340) keeps the standing critic verdict and `should_review_pr.py` skips the re-review — the receipt says so, and says when it will not carry. The next actor is the review stub because the refreshed head is what re-runs CI and, when the diff did change, the critic.",
+      "why": "DRE-3144, from agent-bureau #2240 and #2241 (2026-09-02). Both went red on `Console backend (pytest)` because of a fault on `main` (DRE-2962); the fix merged at 00:02 and both stayed red until an operator ran `gh pr update-branch` by hand at 00:23 — #2240 with a critic APPROVE already sitting behind a failure that no longer existed. A RERUN CANNOT FIX IT: `gh run rerun` re-runs the same jobs against the SAME merge commit, and the merge ref was computed before the fix, so only a new head helps. AT MOST ONCE PER `main` COMMIT: the receipt opens with `stale-merge-ref-refresh @<main sha>` and that marker is the idempotency key, backed by a lifetime cap per pull request whose zero is the operator's fleet-wide off switch. THE VERDICT CARRIES: an update-branch-only head change leaves the three-dot diff unchanged, so content binding (DRE-2340) keeps the standing critic verdict and `should_review_pr.py` skips the re-review — the card's receipt says so, and says when it will not carry; the pull request's one-line note carries the marker only (DRE-10707). The next actor is the review stub because the refreshed head is what re-runs CI and, when the diff did change, the critic.",
       "emits": {
         "file": "scripts/stale_merge_ref.py",
         "anchor": "refreshed the merge ref: the fault was on main, not in this pull request"
@@ -1175,14 +1175,14 @@
       "tag": "epic-waits",
       "adopted": true,
       "kind": "hold",
-      "means": "An epic still to be planned reached Planning while a formal blocker of it was open, so instead of asking the CEO whether to wait it waits in Queued, with each open blocker and its state named, and no planner runs.",
+      "means": "An epic held by an open formal blocker of its own waits instead of moving, with each blocker that holds it and its state named — one still to be planned that reached Planning waits in Queued and no planner runs, and, since DRE-11776, one the CEO already approved waits in Green Light and the sweep does not start it, so no plan run is spent on it.",
       "state": "held",
       "next_actor": "reconcile.py",
       "discharges": null,
       "subscriber": "plan.yml",
       "cadence_s": null,
       "cadence_why": "Null: the wait ends when no formal blocker of the epic still holds under the sweep's strict rule — each is Done, Canceled or Duplicate, an In Progress epic that is built out, or the proof of an epic that is Done or built out, except a blocker this hold names as `(planner-named: …)`, which must be Done (DRE-10019), or its relation was removed while this hold stood (DRE-9223) — and scripts/reconcile.py declares no bound on when that happens — a blocker is built and proved at its own pace — so there is no bound on the wait to read as stuck.",
-      "why": "DRE-6651. DRE-6589 reached Planning blocked by DRE-6587, In Progress, and the planner could only ask the CEO \"wait, or plan now?\" — a question the board already answered. `planning_route.py decide` reads an epic's formal `blocks` relations, its children and its lane history, and writes `wait=true` when it has no children, its history never moves it to In Progress (its green light) and a blocker still holds under the sweep's strict rule, `reconcile.epic_blockers_unmet(..., release_at_build_done=False)`, asked of the helpers it is built from (DRE-7962): a blocker that is Done, an In Progress epic that is built out, or the proof of an epic that is Done or built out does not hold. A failed read of the epic's relations, children or history writes `wait=false`; a failed built-out check or title-and-parent read of a blocker holds that blocker, as the sweep does. `plan.yml`'s `Epic waits on its blocker — Queued, no planner` step posts this receipt, `⏸️ epic-waits: …`, then moves the epic to Queued, and `Route — plan or activate` is skipped on `wait`, so no planner, no attempt boundary, no heartbeat and no critic follow. A HOLD: the auto-advance in `reconcile.py` returns the epic to Planning once no blocker holds under that same rule (DRE-6653, DRE-7831), so the epic it returns is planned, not parked again. The console learned the tag first (DRE-6672). It discharges nothing.",
+      "why": "DRE-6651. DRE-6589 reached Planning blocked by DRE-6587, In Progress, and the planner could only ask the CEO \"wait, or plan now?\" — a question the board already answered. `planning_route.py decide` reads an epic's formal `blocks` relations, its children and its lane history, and writes `wait=true` when it has no children, its history never moves it to In Progress (its green light) and a blocker still holds under the sweep's strict rule, `reconcile.epic_blockers_unmet(..., release_at_build_done=False)`, asked of the helpers it is built from (DRE-7962): a blocker that is Done, an In Progress epic that is built out, or the proof of an epic that is Done or built out does not hold. A failed read of the epic's relations, children or history writes `wait=false`; a failed built-out check or title-and-parent read of a blocker holds that blocker, as the sweep does. `plan.yml`'s `Epic waits on its blocker — Queued, no planner` step posts this receipt, `⏸️ epic-waits: …`, then moves the epic to Queued, and `Route — plan or activate` is skipped on `wait`, so no planner, no attempt boundary, no heartbeat and no critic follow. A HOLD: the auto-advance in `reconcile.py` returns the epic to Planning once no blocker holds under that same rule (DRE-6653, DRE-7831), so the epic it returns is planned, not parked again. The console learned the tag first (DRE-6672). It discharges nothing. Since DRE-11776 the sweep posts the same receipt for an epic already APPROVED: both of its start paths in `reconcile.py` — the cap's line (`start_queued_epics`) and the automatic start (`_start_auto_epics`) — ask `epic_start_blockers`, the epic gate's `release_at_build_done=True` rule, before moving an epic from Green Light to In Progress, leave one a blocker still holds in Green Light, and post this receipt once (`_say_epic_start_held`, composed with `pipeline_act.receipt`): `⏸️ epic-waits: … waits in Green Light on its formal blocker(s) … It is started once …`, naming each open blocker and its lane, and never again while a standing hold naming the same blockers is on the card (`_standing_hold`). That hold ends when a start path finds no blocker holding the epic and starts it.",
       "emits": {
         "file": ".github/workflows/plan.yml",
         "anchor": "\"$EPIC\" \"$WAITS\" --act=epic-waits-on-blocker"
@@ -1721,7 +1721,7 @@
       "tag": "infra-deploy-started",
       "adopted": true,
       "kind": "recovery",
-      "means": "A surface that declares `infra` deferred its release with a `deferred: infrastructure-changed:` line, so the release train started the caller's `infra-deploy.yml` at the same commit itself (DRE-10151) — once no open `RELEASE ROLLED BACK:` or `RELEASE BROKEN:` card held the repo and `infra_deploy.run_state` answered that a deploy was owed — and the open deferral card gets one comment opening `🚀 infra-deploy-started: <surface> at <short sha>`, once per surface and commit, saying in plain words that the deploy started by itself, that no one needs to run anything or should run a hand deploy, that only a delete would stop it for the CEO, and linking the run; on a card filed with the old instruction to run the tool it names, it also says that instruction no longer applies.",
+      "means": "A surface that declares `infra` deferred its release with a `deferred: infrastructure-changed:` line, so the release train started the caller's `infra-deploy.yml` at the same commit itself (DRE-10151) — once no open `RELEASE ROLLED BACK:` or `RELEASE BROKEN:` card held the repo and `infra_deploy.run_state` answered that a deploy was owed — and the open deferral card gets one comment opening `🚀 infra-deploy-started: <surface> at <short sha>`, once per surface and commit, saying in plain words that the deploy started by itself, that no one needs to run anything or should run a hand deploy, that a delete or a replacement that is not routine stops it for the CEO, and that a failure or a refusal by the surface's own deploy script is said in a `❌ infra-deploy-failed:` comment naming who acts next, and linking the run; on a card filed with the old instruction to run the tool it names, it also says that instruction no longer applies.",
       "state": "dispatched",
       "next_actor": "infra-deploy.yml",
       "discharges": null,
@@ -1768,6 +1768,114 @@
       "emits": {
         "file": "scripts/infra_approval.py",
         "anchor": "HELD_OPENER = \"⏸️ infra-delete-held:\""
+      }
+    },
+    {
+      "name": "review-follow-up",
+      "tag": "review-follow-up",
+      "adopted": false,
+      "kind": "progress",
+      "means": "A pull request merged and its latest critic verdict requests changes, or, with `--unreviewed`, it merged and no critic verdict is bound to the head it merged, so scripts/review_follow_up.py filed a follow-up card for it in Intake — titled `<repo slug>: review findings on #<pr> after it merged — <card>` or `<repo slug>: review never finished on #<pr> after it merged — <card>`, labeled `repo:<slug>` and `agent:engineer` — and posted one comment on the pull request whose first line opens `📋 review-follow-up: <DRE-n> — the critic's review of #<pr> ` and names that card. The card quotes the verdict's findings word for word, or asks for the merged change to be read against its card's acceptance criteria. In a `prelaunch` repo whose critic sorted its findings (DRE-10842), the findings under `### Polish` are filed on a second card, the polish card `<repo slug>: polish findings on #<pr> — <card>`, labeled `polish-list` as well, and the same comment names the polish card too. When the findings card was already open and the pull request carried no such comment yet, the comment names the open card(s) and nothing is filed.",
+      "state": "unchanged",
+      "next_actor": "groomer.py",
+      "discharges": null,
+      "subscriber": "groomer.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: nothing is expected to follow the comment on the pull request — the pull request has merged, and the card it names waits in Intake for scripts/groomer.py to propose it and the CEO to approve that batch, which nothing bounds; the console declares no cadence for it either (DRE-10731).",
+      "why": "DRE-10717, epic DRE-10701. In a `prelaunch` repo the gate merges a pull request on its green build, so the critic's review often finishes after the merge, and a verdict requesting changes on a merged pull request went nowhere: nothing fixes a merged pull request, so the findings were lost. PROGRESS: it holds nothing and repairs nothing on the pull request; the work goes on as a new card. Three callers run the one writer, and each decides only from what it reads when it runs: qa-review.yml after it posts a verdict, the merge gate after a prelaunch merge that skipped the review (DRE-10719), and the merged-review backstop (DRE-10732), which reads this act off the comment's trailer (`pipeline_act.read_trailer`) to know the follow-up was made. One card per pull request and title: never while the pull request carries this act's comment for the same mode, which outlives the card closing, else by `linear_ops.find_open`; a failed lookup files nothing. `adopted: false`: the tag is not a suppression key, and the writer reads its act off this row by its path, so no file in scripts/ or the workflows spells it. Nothing is discharged. The console learned the act first (DRE-10731).",
+      "emits": {
+        "file": "scripts/review_follow_up.py",
+        "anchor": "OPENER = \"{mark} {tag}: {card} — the critic's review of #{pr} \""
+      }
+    },
+    {
+      "name": "review-resent-after-cause-cleared",
+      "tag": "review-resend-after-clear",
+      "adopted": true,
+      "kind": "recovery",
+      "means": "The review for this head could not run — a rate limit, the account's usage limit, a refused credential or a token renewed mid-review — and its one immediate retry could not run either. The cause has since cleared, so the sweep sent the review again.",
+      "state": "dispatched",
+      "next_actor": "qa-review.yml",
+      "discharges": null,
+      "subscriber": "qa-review.yml",
+      "cadence_s": 3900,
+      "cadence_why": "The re-dispatched review's own bound: .github/workflows/qa-review.yml gives its review job timeout-minutes: 65.",
+      "why": "DRE-10708, from 2026-12-14: after a Claude outage from 6:47 to 7:47 AM PT about 14 DeltaSolv reviews were re-sent by hand, because a head whose one retry also crashed got a `reviewer-down` report and nothing ever sent its review again. `reconcile.recover_crashed_reviews` consults `review_resend.decide` only for a head `_report_crashed_review_cap` returned a `Capped` row for — after the runner-environment hold, limit recovery and the report, which all run as before. The cause is read off the critic's could-not-run notice posted after the head's newest `crashed-review-redispatch` receipt and newest note of this act; it clears on a critic verdict in the repository, the stated reset passing (`capped` with a reset), or an hour since the notice (never for `revoked`). The re-send is the same re-run or dispatch the retry makes, paced by the same per-sweep cap. The tag is a live key: the note opens `review-resend-after-clear @<head sha>:` and the tag plus the full sha, posted by any worker-pool slot, counts toward REVIEW_RESEND_CAP = 2 per head, and a new commit starts afresh. The note never carries `crashed-review-redispatch` or `runner-environment-hold`, so the retry's count and the hold's reading are what they were before it. The emitter is `scripts/review_resend.py`, which owns the note's text; reconcile.py composes it with this trailer. It discharges nothing.",
+      "emits": {
+        "file": "scripts/review_resend.py",
+        "anchor": "and was sent again because"
+      }
+    },
+    {
+      "name": "prelaunch-merge",
+      "tag": "merged-before-review",
+      "adopted": true,
+      "kind": "progress",
+      "means": "The merge gate merged a pull request in a `prelaunch` repo on its green build with no critic APPROVE bound to the merged head, so the review had not been waited for, and posted ONE note on the pull request whose first line opens `<tag> @<merged head>` and says the review follows after the merge and its findings become a follow-up card. Right after, in the same merged path, it ran scripts/review_follow_up.py once for that pull request.",
+      "state": "unchanged",
+      "next_actor": "qa-review.yml",
+      "discharges": null,
+      "subscriber": "qa-review.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, and declared rather than omitted: the merge is the end of the gate's journey for this pull request. What follows is the critic's review, which runs on its own events and is timed by its own act — `review-run`, bounded by .github/workflows/qa-review.yml's review job — and a REQUEST_CHANGES it posts is filed as a card by scripts/review_follow_up.py rather than answered here, so nothing is owed on THIS note and the console must read it as complete, never overdue; the console declares no cadence for it either (DRE-10731).",
+      "why": "DRE-10719, epic DRE-10701. The CEO decided on 2026-12-14 that a product with no customers runs hot and fast: in a `prelaunch` repo the gate merges on the required build and the critic reviews after (standards/release-stage.md). A merge that did not wait for review has to say so on the pull request, or the thread reads as an approved merge with no approval on it. PROGRESS: it holds nothing and repairs nothing, and it is a terminal progress act — the last thing the gate says on a merged head. Posted through scripts/gate_note.py, once per merged head. ADOPTED, like `roll-up-activated`: the tag IS a live key — `<tag> @<merged head>` is gate_note.py's marker, counted before it posts, so a second wake on the same merged head posts nothing twice — and scripts/evaluate_and_merge.sh, the merge gate's step, spells it. Nothing is discharged. The console learned the act first (DRE-10731).",
+      "emits": {
+        "file": ".github/workflows/merge-gate.yml",
+        "anchor": "The review follows after the merge. If it asks for changes, its findings become one follow-up card, which blocks nothing."
+      }
+    },
+    {
+      "name": "stage-change",
+      "tag": "stage-changed",
+      "adopted": true,
+      "kind": "progress",
+      "means": "The merge gate merged a pull request that changes `stage` or `stage_decisions` in the repo's `.github/bureau/release.json` — one the decision check read as the CEO's `verified` decision — and announced it, opening with `<tag> @<merged head> — ` and then `release_stage.announcement`'s paragraph: the stage it now reads, the one it read before, the decision's time, words and source card, and why it reads as it does. Posted once on the pull request and once on its card.",
+      "state": "unchanged",
+      "next_actor": "merge-gate.yml",
+      "discharges": null,
+      "subscriber": "merge-gate.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, and declared rather than omitted: the announcement is the whole act — the merged pull request has nothing left to do, and the gate reads the new stage off the default branch through scripts/release_stage.py on its next evaluation of any pull request, which nothing about this act bounds; the console declares no cadence for it either (DRE-10731).",
+      "why": "DRE-10719, epic DRE-10701. Only the CEO changes a repo's stage, by a recorded decision (standards/release-stage.md), and every change is announced by the gate when it merges, so a repo going `prelaunch` — the gate no longer waiting for review — is never a silent edit to one JSON file. PROGRESS: it holds nothing and repairs nothing, and it is a terminal progress act — the last thing the gate says on a merged head. The pull request's note goes through scripts/gate_note.py, once per merged head; the card's through `linear_ops.py comment --act=`. ADOPTED: the tag IS a live key — `<tag> @<merged head>` is gate_note.py's marker, counted before it posts — and scripts/evaluate_and_merge.sh, the merge gate's step, spells it. Nothing is discharged. The console learned the act first (DRE-10731).",
+      "emits": {
+        "file": ".github/workflows/merge-gate.yml",
+        "anchor": "release_stage.announcement("
+      }
+    },
+    {
+      "name": "red-main-breaker",
+      "tag": "broke-main",
+      "adopted": true,
+      "kind": "progress",
+      "means": "Red-main repair named this pull request as a merge that broke `main`: it merged after the newest earlier green run of the failed workflow on the default branch, and the failed run is at or after it. One comment on the pull request, opening with `<tag> @<failed head, 12 characters> — ` and saying `main` went red after it merged, which run, and which repair card is fixing it; two or more pull requests named together are each told, and each comment names the others. Posted once per pull request per failed head.",
+      "state": "unchanged",
+      "next_actor": "red-main-repair.yml",
+      "discharges": null,
+      "subscriber": "red-main-repair.yml",
+      "cadence_s": null,
+      "cadence_why": "Null, and declared rather than omitted: the repair card, not this comment, carries the work — scripts/repair_card.py files it before the repair agent starts and the repair pull request's merge closes it — so nothing is expected to follow this comment on the pull request it names; the console declares no cadence for it either (DRE-10731).",
+      "why": "DRE-10718, epic DRE-10701. On 2026-12-14 DeltaSolv's `main` went red twice in two days on pairs of merges (#224 with #226, then #245 with #246), and every open pull request stalled while people worked out which merge did it. `red_main_repair.py breakers` names the merges, the repair card's body and the repair agent's prompt carry the `Broke main:` line, and `tell-breakers` tells each named pull request. PROGRESS: it holds nothing and repairs nothing — it changes nothing about whether, when or how often a repair is dispatched, and holding other work back while `main` is red is the gate's (DRE-10733). ADOPTED: the tag IS a live key — `<tag> @<failed head>` is the marker `gate_note.post_once` counts before it posts, so a re-run of the workflow tells nobody twice — and the card's `--broke-main-file` flag spells it in scripts/repair_card.py and the workflow, so it could not honestly be declared as emitted nowhere. Nothing is discharged. The console learned the act first (DRE-10731).",
+      "emits": {
+        "file": "scripts/red_main_repair.py",
+        "anchor": "went red after this pull request merged."
+      }
+    },
+    {
+      "name": "polish-follow-up",
+      "tag": "polish-follow-up",
+      "adopted": false,
+      "kind": "progress",
+      "means": "In a `prelaunch` repo the latest critic verdict on a pull request sorted findings under `### Polish` inside `## For the fixing agent`, and scripts/review_follow_up.py filed ONLY the polish card for them in Intake — titled `<repo slug>: polish findings on #<pr> — <card>`, labeled `repo:<slug>`, `agent:engineer` and the polish list's label (`polish_list.LABEL`) — and posted one comment on the pull request whose first line opens `📋 polish-follow-up: <DRE-n> — the critic sorted its findings on #<pr> under Polish` and names that card. The card's body opens `Polish list: findings on #<pr> the critic sorted under Polish.` and quotes those findings word for word. A run that also files the findings card posts `review-follow-up` instead, naming both.",
+      "state": "unchanged",
+      "next_actor": "groomer.py",
+      "discharges": null,
+      "subscriber": "groomer.yml",
+      "cadence_s": null,
+      "cadence_why": "Null: nothing is expected to follow the comment on the pull request — the polish card it names waits frozen on the polish list until the project is marked live or a person removes the label, which nothing bounds (scripts/polish_list.py); the console declares no cadence for it either (DRE-10834).",
+      "why": "DRE-10842, epic DRE-10828 (\"group and freeze\", key `group-prs`, the CEO 2026-12-14). Until a `prelaunch` project's first version ships, a follow-up is built only when a first-version flow needs it, and the rest goes on the polish list. A polish-only verdict is `APPROVE` (DRE-10830), so qa-review's own step is the one caller that meets it, often while the pull request is still open. The comment is its OWN act, never `review-follow-up`, because the merged-review backstop (DRE-10732) reads a `review-follow-up` trailer as proof that a merged pull request's findings were filed, and a polish card filed before the merge proves nothing about a later head's review: the backstop must still watch the pull request. PROGRESS: it holds nothing on the pull request; the card is frozen work. One polish card per pull request: never while a findings card or a polish card is open for it (`linear_ops.find_open`, both titles looked up before anything is filed), nor once the pull request carries this act's comment or the findings mode's `review-follow-up` comment; a failed lookup files nothing. An open polish card never stops the findings card. `adopted: false`: the tag is not a suppression key, and the writer reads its act off this row by its path and anchor, so no file in scripts/ or the workflows spells it. Nothing is discharged. The console learned the act first (DRE-10834).",
+      "emits": {
+        "file": "scripts/review_follow_up.py",
+        "anchor": "POLISH_LINE = \"{mark} {tag}: {card} — the critic sorted its findings on #{pr} under Polish"
       }
     },
     {
@@ -1844,6 +1952,22 @@
     },
     {
       "file": ".github/workflows/agent-fix.yml",
+      "step": "Report the conflict stop",
+      "anchor": "gh pr comment \"$PR\" --repo \"$REPO\" --body-file \"$BODY\"",
+      "kind": "undeclared-act",
+      "means": "A conflict round the declared merge stopped (a drawing both sides changed, a failed rebuild, a broken declaration) started no agent and pushed nothing; the pull request is told why and what to do (DRE-10639).",
+      "why": "Act-shaped, and the registry has no row for it. The body is the report conflict_paths.py prepare wrote, posted unchanged: its first line, `✋ conflict-stop @<head8> on <base8> — <cause>:`, is the key `conflict_paths.py standing` reads to post it once, so a trailer composed around it would be a second key for the same stop. Giving it a row is a REGISTRY change — a tag, a kind, a state, a next actor and a subscriber — and the report's wording is DRE-10607's, which this card does not own."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
+      "step": "Report the conflict stop",
+      "anchor": "linear_ops.py comment \"$CARD\" \"$MSG\"",
+      "kind": "undeclared-act",
+      "means": "The card side of the same conflict stop: one plain comment naming the pull request and the cause in words, the hand-off — the card is not moved and gets no label (DRE-10639).",
+      "why": "Act-shaped, and the registry has no row for it — the card half of the pull request comment declared above, posted only when that comment is. Giving the conflict stop a row is a REGISTRY change for both halves together, not an emission change."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
       "anchor": "--body-file \"$TMPD/fix-no-work-note.md\"",
       "kind": "undeclared-act",
       "means": "A dispatch that did no work says so, instead of posting a hold that would outrank a standing operator answer (DRE-2813).",
@@ -1858,10 +1982,24 @@
     },
     {
       "file": ".github/workflows/agent-fix.yml",
+      "anchor": "🛑 Conflict rounds refused",
+      "kind": "undeclared-act",
+      "means": "Two conflict rounds on the PR were refused by the pre-push hook before anything was pushed, each either not a real merge with the base or a result that fails the repo's declared check; the conflict loop is held for an operator decision (DRE-10750, DRE-10810).",
+      "why": "Act-shaped, and the registry has no row for it — the same hold as `🛑 Conflict-resolution budget exhausted` above, stopped by its other cause, and posted through the same hold path with the same release sentences and commit line. Giving the conflict hold a row is a REGISTRY change for both arms together, not an emission change this card makes for one. Named here so the debt is countable rather than invisible."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
       "anchor": "--body \"$NOTE$NO_CARD_TAIL",
       "kind": "undeclared-act",
-      "means": "A conflict round was not started because the branch carries another open pull request's head, or because whether it does could not be read (DRE-10760). It begins `⏸️ Conflict round not started:` and ends with the commit it was posted at.",
+      "means": "A conflict round was not started because the branch carries another open pull request's head, or because whether it does could not be read (DRE-10760). It begins `⏸️ Conflict round not started:` and ends with the commit it was posted at. The same prefix is also posted when the pull request is a draft (DRE-10791), from its own site in step 6b (the row beside this one); this note's once-per-head read skips that draft note.",
       "why": "Act-shaped, and the registry has no row for it, like the conflict hold beside it. It is a notice, not a hold: it spends no conflict round, writes no held=true, touches no card, and the parent merging is what changes the answer, so nothing downstream acts on it. It carries its own idempotency key (the commit line and the answer), read back by resolve_fix_pr.sh before it posts again. Giving it a row is a REGISTRY change this card does not own; named here so the debt is countable rather than invisible."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
+      "anchor": "--body \"$DRAFT_NOTE$NO_CARD_TAIL",
+      "kind": "undeclared-act",
+      "means": "A conflict round was not started because the pull request is a draft, a person's work in progress (DRE-10791). It begins `⏸️ Conflict round not started: this pull request is a draft` and says the conflict with the base waits until the pull request is marked ready for review. It is posted once, never once per commit, and again only after a conflict round ran or another not-started note was posted.",
+      "why": "Act-shaped, and the registry has no row for it, like DRE-10760's not-started note beside it, whose prefix it shares. It is a notice, not a hold: it is posted before the attempt budget is read, spends no conflict round, writes no held=true and touches no card, and marking the pull request ready is what changes the answer, so nothing downstream acts on it. Its idempotency key is the thread itself: fix_budget.draft_conflict_note_standing reads it standing while the newest Bot-authored not-started note or `🔀 Conflict resolution` round marker is a draft note, and both resolve_fix_pr.sh (before it posts) and reconcile's conflict sweep (before it dispatches a draft) ask that one reader. Giving it a row is a REGISTRY change this card does not own; named here so the debt is countable rather than invisible."
     },
     {
       "file": ".github/workflows/agent-fix.yml",
@@ -2078,6 +2216,13 @@
       "why": "Act-shaped, and the registry has no row for it. DRE-2825 declared thirteen acts by reading reconcile.py's ten tag constants, the fix loop's three notices and the medic; this receipt was not among them. Giving it a row is a REGISTRY change — a tag, a kind, a state, a next actor, a subscriber, and the reasoning that fixes each — not an emission change, and this card converts what the registry declares. Named here so the debt is countable rather than invisible. Its debt is already counted a second way — `report_break_glass()` in the sweep reads these notices as a KPI — so a trailer here would need to agree with that reader rather than replace it."
     },
     {
+      "file": "scripts/batch_cards.py",
+      "anchor": "linear_ops.cmd_comment(card, text)",
+      "kind": "undeclared-act",
+      "means": "A `prelaunch` merge whose `Batch closes:` line was refused (more than one such line, no card named, text that is not a card id, or more cards than the ceiling) closes only the branch's own card, and that card is told why, with the body's verdict markers stripped, so a person closes by hand whatever the merge delivered (DRE-10829).",
+      "why": "Act-shaped — a refusal that hands the named cards to a person — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md): a tag, a kind, a state, a next actor and a subscriber. It is not an emission change, and this card owns the closer, not the registry. It posts at most once per merge, because the step runs once when the pull request merges, so it needs no idempotency key a trailer would have to agree with. Named here so the debt is countable rather than invisible."
+    },
+    {
       "file": "scripts/critic_score.py",
       "anchor": "lops.cmd_comment(row[\"card\"], alert(row))",
       "kind": "undeclared-act",
@@ -2188,6 +2333,13 @@
       "kind": "not-an-act",
       "means": "The merge→Done seam's confirmation that the PR merged and the card closed with it.",
       "why": "It reports an outcome of the work — the gate merged, or a human did — rather than a refusal, a recovery, a hold or a progress act the pipeline chose for itself. Its only reader is a person looking at the card."
+    },
+    {
+      "file": "scripts/linear_ops.py",
+      "anchor": "cmd_comment(identifier, proof_note)",
+      "kind": "not-an-act",
+      "means": "The merge→Done seam's note that a `no-code` documents card closed on its merged document, posted before the Done.",
+      "why": "It reports an outcome of the work — a documents card's pull request merged, and its deliverable was the merged document — rather than a refusal, a recovery, a hold or a progress act the pipeline chose for itself (DRE-11324). It is posted BEFORE the Done so agent-bureau's relay lane guard finds a record in the hour before the move; that guard matches the note's opening, `linear_ops.DOCS_MERGE_CLOSE_OPENING`, and nothing else reads it."
     },
     {
       "file": "scripts/linear_ops.py",
@@ -2369,9 +2521,18 @@
       "anchor": "cmd_comment(identifier, notice)",
       "kind": "not-an-act",
       "opener": "🧾 promotion-wait:",
-      "reasons": ["wip-cap", "held", "epic-not-active", "epic-gate", "epic-cap-queued", "observe-after", "observe-after-release"],
-      "means": "Why a Queued card whose blockers are all finished has not moved: the WIP budget is spent, a person put `needs-human` on it by hand, its epic is not active, the epic gate holds the epic, or the epic cap has queued the epic (DRE-8646) — or, for a card bound for Hand-work, its own `Observe after:` time has not come, or the release that line counts from has not happened on this repo (DRE-9882). Said once per card per reason, its first line `🧾 promotion-wait: <reason> — <card id> <plain sentence>`.",
-      "why": "A REPORT about a gate that was already holding the card, not something the pipeline did on its own. It moves no lane, adds or removes no label, dispatches nobody and creates no obligation. Each of the first five exits held the card before this comment existed and holds it the same way now; the sixth, `observe-after`, reports a wait the card declares on its own `Observe after:` line, which the first pass at or after that time ends, and the seventh, `observe-after-release`, reports the same line counting from a release that has not happened on this repo yet, which a build card of its epic merging here ends. The three questions a trailer answers all read 'not applicable'. It is posted through `_surface_once`, the seam declared just above, and this row names that same one site: the seam row says the site decides only whether to post, and this row declares the report that rides it, its opener and its seven reasons, which `scripts/promotion_wait.py` holds as `OPENER` and `REASONS`. The once-only key is the first line's own head, `🧾 promotion-wait: <reason> —`, read back off the card's thread, and no act's tag is inside it."
+      "reasons": [
+        "wip-cap",
+        "held",
+        "epic-not-active",
+        "epic-gate",
+        "epic-cap-queued",
+        "observe-after",
+        "observe-after-release",
+        "waits-for-stable"
+      ],
+      "means": "Why a Queued card whose blockers are all finished has not moved: the WIP budget is spent, a person put `needs-human` on it by hand, its epic is not active, the epic gate holds the epic, or the epic cap has queued the epic (DRE-8646) — or, for a card bound for Hand-work, its own `Observe after:` time has not come, or the release that line counts from has not happened on this repo (DRE-9882) — or its own `Waits for stable:` line names a merge bureau-pipeline's `stable` tag does not carry yet (DRE-10856). Said once per card per reason, its first line `🧾 promotion-wait: <reason> — <card id> <plain sentence>`.",
+      "why": "A REPORT about a gate that was already holding the card, not something the pipeline did on its own. It moves no lane, adds or removes no label, dispatches nobody and creates no obligation. Each of the first five exits held the card before this comment existed and holds it the same way now; the sixth, `observe-after`, reports a wait the card declares on its own `Observe after:` line, which the first pass at or after that time ends, and the seventh, `observe-after-release`, reports the same line counting from a release that has not happened on this repo yet, which a build card of its epic merging here ends, and the eighth, `waits-for-stable`, reports a wait the card declares on its own `Waits for stable:` line, which `stable` carrying the named card's merge ends. The three questions a trailer answers all read 'not applicable'. It is posted through `_surface_once`, the seam declared just above, and this row names that same one site: the seam row says the site decides only whether to post, and this row declares the report that rides it, its opener and its eight reasons, which `scripts/promotion_wait.py` holds as `OPENER` and `REASONS`. The once-only key is the first line's own head, `🧾 promotion-wait: <reason> —`, read back off the card's thread, and no act's tag is inside it."
     },
     {
       "file": "scripts/reconcile.py",
@@ -2452,6 +2613,13 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "linear_ops.cmd_comment(ident, proof_note)",
+      "kind": "not-an-act",
+      "means": "The sweep's backstop posts the same documents close note before it moves the card to Done, at most once — counted first by its opening.",
+      "why": "It reports an outcome of the work — a documents card's pull request merged, and its deliverable was the merged document — rather than a refusal, a recovery, a hold or a progress act the pipeline chose for itself (DRE-11324). It is posted BEFORE the Done so agent-bureau's relay lane guard finds a record in the hour before the move; that guard matches the note's opening, `linear_ops.DOCS_MERGE_CLOSE_OPENING`, and nothing else reads it. The same note as the `linear_ops.py` site above, mirrored here because linear-sync can be down — one row cannot cover two files, so both are named."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "f\"🧹 Reconcile: {_TODO_REDISPATCH_NOTE}.\"",
       "kind": "undeclared-act",
       "means": "A promoted card with no start receipt newer than its entry into its start lane — one of lane_contract.START_LANES — is re-dispatched as a build once its start window has passed and nothing says it is alive (no run in flight, no standing runner-line hold), and the receipt follows the dispatch's real outcome (DRE-7108).",
@@ -2522,6 +2690,20 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "sent back to the merge gate — {slot}, and ",
+      "kind": "undeclared-act",
+      "means": "Where the current-main switch is on, the sweep hands a free or stale merge slot to the longest-waiting pull request (DRE-10713): one waiter is sent back to the merge gate per pass, a red-main repair first. Its first line, `🔁 regate @<head> for the merge slot at main <tip>:`, is the once-per-head-and-tip key `_hand_off` reads, so a waiter is sent again only when main has moved.",
+      "why": "Act-shaped — the sweep dispatched the gate by itself — and the registry has no row for it, as for the regate receipt just above. A new act must reach the console's receipts.py:ACTS BEFORE the pipeline declares it (DRE-3091), which is a change in another repository this card does not own, so the receipt ships as an undeclared act. Named here so the debt is countable rather than invisible."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "holds the merge slot \"",
+      "kind": "undeclared-act",
+      "means": "Where the current-main switch is on, the sweep sends the merge slot's fresh holder back to the merge gate once every gating check on its current head has finished, whatever the conclusions (DRE-10713). Its first line, `🔁 regate @<head> for the merge slot holder:`, is the once-per-head key `_send_holder_back` reads, beside the plain regate opener.",
+      "why": "Act-shaped — the sweep dispatched the gate by itself — and the registry has no row for it, as for the regate receipt above. A new act must reach the console's receipts.py:ACTS BEFORE the pipeline declares it (DRE-3091), which is a change in another repository this card does not own, so the receipt ships as an undeclared act. Named here so the debt is countable rather than invisible."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "linear_ops.cmd_comment(ident, epic_growth.closing_comment(",
       "kind": "undeclared-act",
       "means": "The sweep closes a growth question the CEO answered (DRE-6414): on his signed `re-approve` or `split`, the question card about an epic grown past the size he approved is moved to Done under one comment, `✅ epic-growth-question: re-approved at <M> cards on <PT time>`, or `split asked at <M> cards on <PT time> — amendment filed on <epic>`. Read back off the card's own thread before it is posted, so a pass that stopped part-way posts no second one.",
@@ -2540,6 +2722,13 @@
       "kind": "undeclared-act",
       "means": "At the merge-gate nudge cap, a head the critic approved whose only non-green checks were stopped rather than failed — a canceled CI job, a summary job red only because of one, a Verify run that finished without posting a verdict — has each of those runs re-run once, and the card says so under `review-nudge-cap-rerun @<head>`, naming the jobs and run ids, instead of being parked in Green Light with a question nobody can answer (DRE-9191).",
       "why": "Act-shaped — it reports a recovery — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change. Its `review-nudge-cap-rerun @<head>` key is the once-per-head count the next sweep reads back before it would re-run that head again, and the run ids it names are what that sweep waits on, so a trailer is a change to that key; the card that declares the act owns both. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "f\"🧹 Reconcile: {ORPHAN_DRAFT_READY_KEY} #{number} — {ended} and no run \"",
+      "kind": "undeclared-act",
+      "means": "A review-lane card whose open pull request is a draft the worker bot opened, on the card's own branch, with no build run for the card queued or in progress, no `needs-human` or open `🔬 proof-waiting` hold, never converted to draft by a person and not the sweep's held-branch draft, has that draft marked ready for review (read back as `isDraft: false`) and the critic started on it; the card says so once under `orphan-draft-ready #<pr>`, linking the build run that opened the draft (DRE-11613). A pull request whose line the card already carries is not picked up again, so a later trip back to draft keeps the one `review-nudge-draft` note, as any other draft does.",
+      "why": "Act-shaped — the sweep marked a pull request ready and started the critic by itself — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first in agent-bureau (docs/pipeline-acts.md), which this card does not own. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act, and with no `@<head> (` so review_nudges_spent never counts it as a review spend. Named here so the debt is countable rather than invisible."
     },
     {
       "file": "scripts/reconcile.py",
@@ -2609,7 +2798,7 @@
       "anchor": "🛑 Five conflict-resolution rounds couldn't keep this PR mergeable",
       "step": "Notify hold on Linear",
       "kind": "undeclared-act",
-      "means": "The card-side half of the fix loop's budget-exhausted hold — the review loop stopped converging (or hit its attempt ceiling), or five conflict rounds are spent, and the work waits on a person.",
+      "means": "The card-side half of the fix loop's budget-exhausted hold — the review loop stopped converging (or hit its attempt ceiling), or five conflict rounds are spent, or two conflict rounds were refused before anything was pushed, as non-merges or as results that fail the repo's declared check (DRE-10750, DRE-10810), and the work waits on a person.",
       "why": "Act-shaped, and the registry has no row for it. DRE-2825 declared thirteen acts by reading reconcile.py's ten tag constants, the fix loop's three notices and the medic; this receipt was not among them. Giving it a row is a REGISTRY change — a tag, a kind, a state, a next actor, a subscriber, and the reasoning that fixes each — not an emission change, and this card converts what the registry declares. Named here so the debt is countable rather than invisible. Its two PR-side halves are declared above (`🛑 Fix budget exhausted`, `🛑 Conflict-resolution budget exhausted`); this is the same hold, said where the CEO's queue reads it."
     },
     {
@@ -2707,6 +2896,46 @@
       "kind": "not-an-act",
       "means": "A fix run committed its fix, but the branch moved to a head that differs from its commit while it worked, so the commit was not delivered (DRE-6351).",
       "why": "A stand-down, not something the pipeline did. It creates no obligation and hands the work to nobody: the review of the new head is already the next step, and the three questions a trailer answers all read 'not applicable'. The line names the run's commit, the new head and the artifact the commit is preserved in, and nothing reads it back."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
+      "anchor": "fix route: refused",
+      "step": "Report",
+      "kind": "not-an-act",
+      "means": "A conflict round's commit was refused by the pre-push hook, either as not a real merge with the base or as a result that fails the repo's declared check, and the pull request's head did not move; the one `⛔ Conflict round N refused:` line names the commit and the rule, with the check's first failing line (DRE-10750, DRE-10810).",
+      "why": "A refusal the pipeline's own guard already made at the push, reported where the pull request reads it. It creates no obligation and hands the work to nobody: the merge gate's next pass dispatches the next conflict round on the still-conflicted pull request as it does today. Its one reader is fix_budget.count_refusals, which reads the line's own fixed opening off worker-authored comments, as it reads the round markers — never a trailer."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
+      "anchor": "--body-file \"$GUARD_BODY\"",
+      "step": "Report",
+      "kind": "not-an-act",
+      "means": "The declared-file guard refused the run's merge, which kept one whole side of a file the repo declares, so the rescue pushed and saved nothing; the one comment opens the mode's own attempt marker, quotes the guard's line and says the work must not be pushed by hand (DRE-10641).",
+      "why": "A refusal the pipeline's own guard already made at the push and again in Push rescue, reported where the pull request reads it. It creates no obligation and hands the work to nobody: nothing was saved to deliver, and the next conflict round merges by the declaration as the sweep already dispatches it. Its one reader is fix_budget.count_markers, which reads the mode's own attempt marker in its body off worker-authored comments, as it reads every round marker — never a trailer."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
+      "anchor": "refused by the declared-file guard because its merge kept",
+      "step": "Report",
+      "kind": "not-an-act",
+      "means": "The card-side sentence of a fix run whose merge the declared-file guard refused: nothing was pushed or kept, it must not be pushed by hand, and the next conflict round merges by the declaration (DRE-10641).",
+      "why": "A report of where the round went, beside the pull request comment that says the same. The card is not moved and gets no label; it creates no obligation, hands the work to nobody, and nothing reads it back."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
+      "anchor": "--body-file \"$FAILED_BODY\"",
+      "step": "Report",
+      "kind": "not-an-act",
+      "means": "The declared-file guard died before it judged the run's merge, exiting non-zero with no refusal line, so the rescue pushed nothing but kept the round's work as the `rescue-<card>.patch` run artifact, with no credential in hand; the one comment opens the mode's own attempt marker, quotes the error's last line, says the guard could not judge the work, never that the merge kept one whole side, and names that artifact when the patch was written — only the push was withheld (DRE-10641).",
+      "why": "A report of a guard that failed, where the pull request reads it. It creates no obligation and hands the work to nobody: nothing was saved to deliver, and the next round runs as the sweep already dispatches it. Its one reader is fix_budget.count_markers, which reads the mode's own attempt marker in its body off worker-authored comments, as it reads every round marker — never a trailer."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
+      "anchor": "stopped because the declared-file guard failed before it could check",
+      "step": "Report",
+      "kind": "not-an-act",
+      "means": "The card-side sentence of a fix run whose declared-file guard died before it judged the merge: nothing was pushed, the work is kept as a run artifact when the rescue wrote its patch, and the error is in the run log (DRE-10641).",
+      "why": "A report of where the round went, beside the pull request comment that says the same. The card is not moved and gets no label; it creates no obligation, hands the work to nobody, and nothing reads it back."
     },
     {
       "file": ".github/workflows/agent-fix.yml",
@@ -2954,6 +3183,38 @@
       "kind": "undeclared-act",
       "means": "The gate looked at this PR and declined to merge it — a verifier FAIL, a critic rejection, a stale verdict or a stack it could not read — and says so once per head and reason, quoting the decision script's own reason (DRE-5228).",
       "why": "A status note, not an act: it records a decline the gate already made, and has the same standing as the gate's waiting-for-human, stack and refresh notes beside it, none of which shipped as a registry row. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change. It is posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the marker is the head and the reason, so a trailer is a change to that idempotence key, and the card that converts the human note owns this one with it."
+    },
+    {
+      "file": ".github/workflows/merge-gate.yml",
+      "anchor": "--body-file /tmp/red-main-held-note.md",
+      "step": "Evaluate and merge",
+      "kind": "undeclared-act",
+      "means": "In a prelaunch repo the gate held this PR because main is red and its repair is in flight, so only the repair merges; it says so once per head and main sha, naming the repair it waits on (DRE-10733).",
+      "why": "A status note, not an act: it records a wait the gate already decided, and has the same standing as the gate's hold note beside it, which shipped as no registry row either. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change, and the console learns nothing first. It is posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the marker is the head and the main sha, and red_main_hold.standing_hold reads it back for the gate and for the sweep (DRE-10737), so a trailer is a change to both, and the card that converts the human note owns this one with it."
+    },
+    {
+      "file": ".github/workflows/merge-gate.yml",
+      "anchor": "--body-file /tmp/red-main-lifted-note.md",
+      "step": "Evaluate and merge",
+      "kind": "undeclared-act",
+      "means": "The red-main hold on this PR lifted: main is green, main is still red but no repair is in flight, main could not be read, the repo's stage reads live, or the repo's stage could not be read. The gate says which, once, and evaluates the PR as usual (DRE-10733).",
+      "why": "A status note, not an act: it records that a wait the gate decided no longer holds, the same standing as the held note it answers and the gate's hold note beside them, none of which shipped as a registry row. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change, and the console learns nothing first. It is posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the marker is the head and the held note's main sha, and it is what stops the sweep (DRE-10737) sending the PR back to the gate again, so a trailer is a change to both contracts, and the card that converts the human note owns this one with it."
+    },
+    {
+      "file": ".github/workflows/merge-gate.yml",
+      "anchor": "--body-file /tmp/server-merge-note.md",
+      "step": "Evaluate and merge",
+      "kind": "undeclared-act",
+      "means": "The gate did not merge a Dependabot pull request because a declared drawing or generated file changed on both sides since the merge base, or GitHub's 300-file compare limit hides whether one did; no fix agent works on a Dependabot branch, so it says once per head that a person clears it with `@dependabot recreate` or by closing the pull request (DRE-10897).",
+      "why": "A status note, not an act: it records a decline the gate already made, and has the same standing as the gate's hold note beside it, which shipped as no registry row either. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change, and the console learns nothing first. It is posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the marker is the head, so a trailer is a change to that idempotence key, and the card that converts the human note owns this one with it."
+    },
+    {
+      "file": ".github/workflows/merge-gate.yml",
+      "anchor": "--body-file /tmp/current-main-note.md",
+      "step": "Evaluate and merge",
+      "kind": "undeclared-act",
+      "means": "In a repo that merges on the current main (DRE-10712), the gate's merge-slot notes: waiting for the slot while another pull request holds it (once per head), testing against main after it updated the branch onto main's tip (once per tip, naming the merges main gained), and held after the checks failed against main (naming the failing checks and those merges). One site posts all three.",
+      "why": "Status notes, not acts: each records a wait, a refresh or a hold the gate already decided, the same standing as the gate's hold, refresh and red-main notes beside them, none of which shipped as a registry row. Giving them a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change. They are posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the markers are also read back: the waiting note is the record the sweep hands a free slot by (merge_slot.waiting_head, DRE-10713), and the testing note is the receipt order_sensitive_refresh.py's rule 7 reads to refresh once per tip, so a trailer is a change to those contracts, and the card that converts the human note owns these with it."
     },
     {
       "file": ".github/workflows/merge-gate.yml",
@@ -3534,8 +3795,8 @@
       "file": "scripts/reviewer_environment.py",
       "anchor": "evidence_note(signature, args.sha, args.run_url)",
       "kind": "not-an-act",
-      "means": "Which environment failure this runner hit on this commit, named in plain English with the one check that confirms it, after the FIRST crash.",
-      "why": "A REPORT about the commit, not something the pipeline did on its own. Nothing is held, nothing is re-dispatched and nothing moves — the sweep's ordinary retry still runs — so the three questions a trailer answers (what obligation does this create, who has the work now, what does it discharge) all read 'not applicable'. The act on this path is the HOLD that follows a second identical crash, and that one has a row (`reviewer-environment-hold`) and composes through the writer. This note also opens with `CRITIC_UNAVAILABLE_MARKER`, which epic DRE-3420's fleet-wide detector counts as one could-not-run outcome from this repository; a trailer would not break that, but declaring the note an act would make the pipeline claim it had stopped when it had not."
+      "means": "Which environment failure this runner hit on this commit, named in plain English with the one check that confirms it, after the FIRST crash. The same post writes the renewed-mid-review note in its place when the review was cut off by our own Claude token renewal (DRE-10862): nothing is broken, nothing was rejected and no credential action is needed.",
+      "why": "A REPORT about the commit, not something the pipeline did on its own. Nothing is held, nothing is re-dispatched and nothing moves — the sweep's ordinary retry still runs — so the three questions a trailer answers (what obligation does this create, who has the work now, what does it discharge) all read 'not applicable'. The act on this path is the HOLD that follows a second identical crash, and that one has a row (`reviewer-environment-hold`) and composes through the writer. This note also opens with `CRITIC_UNAVAILABLE_MARKER`, which epic DRE-3420's fleet-wide detector counts as one could-not-run outcome from this repository; a trailer would not break that, but declaring the note an act would make the pipeline claim it had stopped when it had not. The renewed-mid-review note is the same report: it opens with the same phrase, carries no evidence marker, and carries the `review-ended: token-renewed-mid-review` line below its first line, which the fleet alarm's witness reads to count it as no outcome."
     },
     {
       "file": "scripts/reconcile.py",
@@ -3640,6 +3901,13 @@
       "kind": "not-an-act",
       "means": "A planner run's planner-hold receipt (DRE-8616): `held` while the planners' Linear allowance is below the threshold and the run waits to read it again, `started` when it starts after that wait — the record the sweep and the console read a held planner by.",
       "why": "It is already machine-readable, in its own single-definition grammar — `🪫 planner-hold:`, owned by scripts/planner_allowance.py and read back through its one reader, `planner_allowance.held` — the same reason the model-attempt heartbeat gives. It hands the work to nobody: the run that posts it is the run that starts the planner. Two grammars on one line would give its readers two keys to disagree over, and a new act ships console-first in agent-bureau, which this card does not reach into."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "linear_ops.cmd_comment(ident, note)",
+      "kind": "not-an-act",
+      "means": "A confirmed P0 to P2 bug, or a card raised to Urgent, that the Intake fast path would otherwise move is left in Intake for the person building it — it carries `hand-built`, an open pull request in a repository of config/repo-map.json already names it, or an owner's open pull requests could not be read — and the card is told why, once, ever (DRE-11319). The unread case has a note of its own, which says the sweep could not check and never that a person is building the card.",
+      "why": "A REPORT that the fast path did nothing, not something the pipeline did on its own: it moves no lane, adds or removes no label, dispatches nobody and creates no obligation — the card stays exactly where the person put it. Its key is the fixed phrase reconcile.LEFT_FOR_PERSON_NOTE — reconcile.UNREAD_NOTE for the unread case, so that note never stands in for the one naming the pull request — read back off the card's own thread before it is posted, which keeps it to one note per card across every repo's sweep. It deliberately carries no `urgent-fast-path:` opener and no trailer: that opener is the move receipt, counted toward a card's attempts and the fleet-wide cap, and a note carrying it would spend both on a move that never happened."
     },
     {
       "file": "scripts/reconcile.py",

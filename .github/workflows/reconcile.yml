@@ -85,9 +85,10 @@ on:
       sweep_reason:
         description: >-
           WHY this pass was asked for (DRE-3640) — the scope the sweep reads
-          off `SWEEP_REASON`. The words it recognises are `card-done` and
-          `epic-activated`; anything else, EMPTY INCLUDED, means a full board
-          pass. Empty is the whole safety of it: on `schedule` and
+          off `SWEEP_REASON`. The words it recognises are `card-done`,
+          `epic-activated` and `merge-slot` (DRE-10713: the merge gate's wake,
+          the merge slot's pass alone, in its own concurrency group);
+          anything else, EMPTY INCLUDED, means a full board pass. Empty is the whole safety of it: on `schedule` and
           `workflow_dispatch` the `inputs` context is empty, both this and
           `sweep_card` interpolate to "", and the sweep does exactly what it
           does today. A caller that knows why it fired — the relay's
@@ -149,20 +150,26 @@ on:
 
 jobs:
   sweep:
-    # The SHORT-job lane (DRE-3887, widened to the sweeps by DRE-4276). This
-    # job is `reconcile.py` and nothing else — no Claude call, no test suite,
-    # no build — and until now it drew from the same `BUREAU_RUNS_ON` pool as
-    # the 20-minute agent, critic and verifier jobs: on 2026-09-18 at 13:47 PT
-    # the mini's six runners were all busy, 38 jobs were queued, the oldest
-    # reviews had waited about 100 minutes, and three of the queued jobs were
-    # agent-bureau Reconcile sweeps taking a turn ahead of them. A repo routes
-    # its short jobs elsewhere by setting `BUREAU_SHORT_RUNS_ON`; with it unset
-    # this is the same chain it has always been, so nothing changes until a
-    # repo opts in (`tests/test_short_runs_on_lane.py`).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT (DRE-4276, DRE-10979). This job is `reconcile.py` and nothing else —
+    # no Claude call, no test suite, no build.
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn at `runs-on`, Blacksmith at `blacksmith`, and our own
+    # light machines at anything else (DRE-10979,
+    # `tests/test_runner_order.py`).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 10
+    # The merge slot's wake runs in a group of its own (DRE-10713). GitHub
+    # keeps at most one PENDING run per concurrency group, and a newer
+    # pending run replaces the older one — so a `merge-slot` wake arriving
+    # while a sweep runs would otherwise replace a pending scheduled FULL
+    # pass with the scoped one, and every step gated on an empty
+    # `sweep_reason` (the proof dispatch, the Green Light replies, the deploy
+    # start) would wait for the next cron. Every other reason, empty
+    # included, stays in `reconcile` exactly as before; a pending wake
+    # replaced by a newer wake loses nothing, because both run the same pass.
     concurrency:
-      group: reconcile
+      group: ${{ inputs.sweep_reason == 'merge-slot' && 'reconcile-merge-slot' || 'reconcile' }}
       cancel-in-progress: false
     # Whose Linear hour this sweep spends (DRE-3321). Linear's 2,500/hour
     # limit is PER USER and there are three non-human users (DRE-3172,
@@ -342,6 +349,56 @@ jobs:
           permission-metadata: read
           permission-pull-requests: read
 
+      # THE OPEN-PULL-REQUEST READS' TOKENS (DRE-11319). The Urgent fast path
+      # leaves a card in Intake when an open pull request in ANY repository of
+      # config/repo-map.json already names it — a person is building it — and
+      # every repo's sweep reads the same Intake, so each one searches every
+      # owner. None of the Sweep step's tokens can: GH_TOKEN is its WRITE
+      # token and stays so, GH_READ_TOKEN sees this repository alone and
+      # GH_SIBLING_READ_TOKEN this organization alone. So one read-only mint
+      # per owner in the map, exactly as groomer.yml mints them for its
+      # merged-PR reads (DRE-5746), handed to the Sweep step under
+      # `groom_context.token_env(owner, base="GH_OPEN_PR_TOKEN")` —
+      # GH_OPEN_PR_TOKEN_<OWNER> for every owner, this one's included.
+      # tests/test_reconcile_open_pr_tokens.py reads the map and fails when an
+      # owner has no mint here or no name on the Sweep step.
+      #
+      # `continue-on-error`: a mint that fails renders an empty token, the
+      # sweep names that owner unread on a DEGRADED line, leaves the card in
+      # Intake for that pass, and the run stays green.
+      - name: Mint a read-only token for dreadnought-foundry (open-PR reads)
+        id: open_pr_dreadnought_foundry
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: dreadnought-foundry
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Mint a read-only token for EveryBite (open-PR reads)
+        id: open_pr_everybite
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: EveryBite
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Mint a read-only token for DeltaSolv (open-PR reads)
+        id: open_pr_deltasolv
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          owner: DeltaSolv
+          permission-contents: read
+          permission-pull-requests: read
+
       # The read door's identity check (Stage 2 item 38, review M1). The door
       # trusts this job's OIDC token for `reconcile.yml@<the ref the stub
       # called>`, but the scripts below were checked out at `pipeline_ref`.
@@ -401,6 +458,13 @@ jobs:
           # declared sandbox. Only reconcile.py's `sandbox_of` reads it, and
           # only when a stall entry is to be filed.
           GH_SIBLING_READ_TOKEN: ${{ steps.sibling_reader.outputs.token }}
+          # The open-pull-request reads (DRE-11319), one read-only token per
+          # owner in config/repo-map.json, minted above. Only the fast path out
+          # of Intake reads them, only for a card still eligible to move, and
+          # never in place of each other or of the three tokens above.
+          GH_OPEN_PR_TOKEN_DREADNOUGHT_FOUNDRY: ${{ steps.open_pr_dreadnought_foundry.outputs.token }}
+          GH_OPEN_PR_TOKEN_EVERYBITE: ${{ steps.open_pr_everybite.outputs.token }}
+          GH_OPEN_PR_TOKEN_DELTASOLV: ${{ steps.open_pr_deltasolv.outputs.token }}
           # Workflow-dispatch needs actions:write, which the calling stub
           # grants to the workflow's own token — the App token gets HTTP 403
           # on the dispatch API (the silent DRE-1254 stall, 2026-06-12).
@@ -442,10 +506,10 @@ jobs:
           # a re-run while the column its job reads still names the runner
           # service the job just hung, was killed or lost its runner on
           # (scripts/runner_service.py). Read when this job starts, so a
-          # console move in the minutes since is not seen.
-          CI_RUNS_ON: ${{ vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]' }}
-          SHORT_RUNS_ON: ${{ vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]' }}
-          LONG_RUNS_ON: ${{ vars.BUREAU_RUNS_ON || '["ubuntu-latest"]' }}
+          # column move in the minutes since is not seen.
+          CI_RUNS_ON: ${{ (github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]' }}
+          SHORT_RUNS_ON: ${{ (github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]' }}
+          LONG_RUNS_ON: ${{ (github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]' }}
         run: |
           # Cards carry `**Repo:** <slug>` — reconcile.py compares against the
           # lowercase repo basename.
@@ -490,6 +554,77 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$STATUS"
+
+      # ---- A merged pull request's dead review (DRE-10732) ----
+      # In a `prelaunch` repo the gate merges before the review, so a review
+      # usually runs on a merged pull request, and `recover_crashed_reviews`
+      # reads only open ones. This phase reads the card-branch pull requests
+      # merged in the last 72 hours: a crashed review run on its first attempt
+      # is re-run once (`gh run rerun --failed`) after an hour or a critic
+      # verdict in this repository, a second death or no review at all files
+      # one card through `review_follow_up.py --unreviewed`, and a bound
+      # REQUEST_CHANGES with no follow-up comment runs the findings filer.
+      # It never dispatches, merges or comments itself.
+      #
+      # The Sweep's own tokens: the re-run and the Actions reads on
+      # GH_DISPATCH_TOKEN (the stub grants `actions: write`), the filer's card
+      # and comment on GH_TOKEN and the sweep's Linear key. Its own process,
+      # so `reconcile.py` is not edited, and `continue-on-error: true`, so a
+      # failure here never fails the sweep — the run log shows it red. Bounded
+      # at 5 minutes so it cannot spend the job's 10 on the phases after it,
+      # and no lower: the read door's ask-again wait (90 s plus a 60 s floor
+      # lag) must fit twice in every timeout (`test_read_door_ask_again.py`).
+      # A cut pass is read again by the next full sweep.
+      - name: Re-run a merged pull request's dead review
+        if: ${{ !cancelled() && inputs.sweep_reason == '' && (steps.sweep.outcome == 'success' || steps.sweep.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          LINEAR_API_KEY: ${{ vars.LINEAR_SWEEP_BUCKET != 'fleet' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+          # The door, as the Sweep reads it: the card comment read and the
+          # filer's card reads go through it, and their fallback and budget
+          # lines are copied to the one file the Settle step counts (DRE-9251).
+          BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
+          BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+          BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+          BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          BUREAU_READ_LINES_FILE: ${{ runner.temp }}/sweep-read-lines.log
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_READ_TOKEN: ${{ steps.reader.outputs.token }}
+          GH_DISPATCH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          export REPO_SLUG
+          python3 .bureau-pipeline/scripts/merged_review_resend.py sweep --repo "$REPO"
+
+      # ---- The red-main wake (DRE-10737) ----
+      # In a prelaunch repo the gate holds every pull request but the repair
+      # while main is red and its repair is in flight (DRE-10733), and nothing
+      # else wakes a held pull request when that hold lifts: the gate never
+      # wakes on main's CI, and the regate sends back only an APPROVE, twice
+      # at most. Once main reads green or unrepaired, this step dispatches the
+      # gate once for every open pull request whose newest red-main note for
+      # its head is a held note, however its review stands. The gate run posts
+      # the lifted note, so the next pass does not send it again. Its own
+      # process, so `reconcile.py` is not edited, and `continue-on-error:
+      # true`, so a failure here never fails the sweep. Reads on the App token;
+      # main's Actions reads and the dispatch on GH_DISPATCH_TOKEN (the stub
+      # grants `actions: write`, the Sweep step's arrangement).
+      - name: Send a held pull request back once the red-main hold lifts
+        if: ${{ !cancelled() && inputs.sweep_reason == '' && (steps.sweep.outcome == 'success' || steps.sweep.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_READ_TOKEN: ${{ steps.reader.outputs.token }}
+          GH_DISPATCH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          REPO_SLUG=$(basename "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          export REPO_SLUG
+          python3 .bureau-pipeline/scripts/red_main_wake.py sweep --repo "$REPO"
 
       # ---- The proof run's dispatch (DRE-5926) ----
       # An epic whose build cards are Done and whose release is live gets its
@@ -1020,7 +1155,7 @@ jobs:
   # `id-token: write` and the read door can check its OIDC token.
   arm:
     if: ${{ inputs.sweep_reason == '' }}
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 10
     concurrency:
       group: reconcile-arm

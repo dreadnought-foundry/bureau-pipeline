@@ -208,6 +208,7 @@ WALKED = {
     ("reconcile", "card_relation_blockers"),
     ("auto_start_replay", "_is_epic"),
     ("self_answer", "_is_epic"),
+    ("batch_cards", "skip_reason"),
 }
 
 
@@ -568,6 +569,28 @@ class TestEveryCallerIsWalked:
         assert self_answer._is_epic(
             {"title": "[EPIC] the front door", "children": {"nodes": []}}
         ) is True
+
+    def test_the_batch_closer_does_not_read_a_planner_owned_one_off_as_an_epic(self):
+        """`batch_cards.skip_reason` (DRE-10829) — a prelaunch merge's
+        `Batch closes:` line skips epics, which reach Done through their
+        children. Read as an epic, a one-off wearing `agent:planner` would
+        never be closed by the merge that delivered it."""
+        import batch_cards
+
+        card = {"identifier": "DRE-3018", "title": PROBE_TITLE,
+                "state": {"name": "Queued", "type": "unstarted"},
+                "labels": {"nodes": [{"name": n} for n in PROBE_LABELS]},
+                "children": {"nodes": []}}
+        assert batch_cards.skip_reason(card, "agent-bureau-demo") is None
+
+    def test_the_batch_closer_still_skips_a_card_with_children_as_an_epic(self):
+        import batch_cards
+
+        card = {"identifier": "DRE-3018", "title": PROBE_TITLE,
+                "state": {"name": "Queued", "type": "unstarted"},
+                "labels": {"nodes": [{"name": n} for n in PROBE_LABELS]},
+                "children": {"nodes": [{"identifier": "DRE-3019"}]}}
+        assert "an epic" in batch_cards.skip_reason(card, "agent-bureau-demo")
 
     def _card_blocked_by(self, title: str, *, children: int = 0) -> tuple:
         """`reconcile.card_relation_blockers` over a card blocked by DRE-3018,

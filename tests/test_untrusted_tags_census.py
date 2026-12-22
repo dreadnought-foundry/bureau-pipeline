@@ -68,6 +68,30 @@ def base_source(case: unittest.TestCase, rel: str) -> str:
             case.fail(f"no merge base with origin/main for {rel}, and this job requires it")
         case.skipTest(f"no merge base with origin/main for {rel} (a shallow checkout)")
 
+def base_config(case: unittest.TestCase) -> dict[str, str | None]:
+    """Every `config/` file this branch changed against its merge base with
+    `main`, mapped to its text at that base — None for a file the base does
+    not have. Empty on `main`, where the base is HEAD. Without history, as
+    `base_source`."""
+    try:
+        base = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=ROOT,
+                              capture_output=True, text=True, check=True,
+                              timeout=60).stdout.strip()
+        changed = subprocess.run(["git", "diff", "--name-only", base, "--", "config/"],
+                                 cwd=ROOT, capture_output=True, text=True, check=True,
+                                 timeout=60).stdout.split()
+        files: dict[str, str | None] = {}
+        for rel in changed:
+            shown = subprocess.run(["git", "show", f"{base}:{rel}"], cwd=ROOT,
+                                   capture_output=True, text=True, timeout=60)
+            files[rel] = shown.stdout if shown.returncode == 0 else None
+        return files
+    except (OSError, subprocess.SubprocessError):
+        if os.environ.get("BUREAU_REQUIRE_GIT_HISTORY"):
+            case.fail("no merge base with origin/main for config/, and this job requires it")
+        case.skipTest("no merge base with origin/main for config/ (a shallow checkout)")
+
+
 FROM = "2026-11-16"
 BEFORE = ("2026-11-02", "2026-11-15")
 AFTER = ("2026-11-16", "2026-11-29")
@@ -91,14 +115,23 @@ def _env(**extra) -> dict:
     return env
 
 
-def layout(dest: Path, model_fallback_source: str | None = None) -> Path:
+def layout(dest: Path, model_fallback_source: str | None = None,
+           config: dict[str, str | None] | None = None) -> Path:
     """bureau-pipeline's `scripts/` and `config/` under
     `<dest>/.bureau-pipeline/`, the switch off and no sweep declared; with
-    `model_fallback_source`, that text in place of `model_fallback.py`."""
+    `model_fallback_source`, that text in place of `model_fallback.py`; with
+    `config`, each `config/…` path it names written with its text, or removed
+    where the text is None (`base_config`)."""
     pipeline = dest / ".bureau-pipeline"
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
     shutil.copytree(SCRIPTS, pipeline / "scripts", ignore=ignore)
     shutil.copytree(ROOT / "config", pipeline / "config", ignore=ignore)
+    for rel, text in (config or {}).items():
+        if text is None:
+            (pipeline / rel).unlink(missing_ok=True)
+        else:
+            (pipeline / rel).parent.mkdir(parents=True, exist_ok=True)
+            (pipeline / rel).write_text(text)
     (pipeline / "config" / "effort-sweep.json").unlink(missing_ok=True)
     (pipeline / "config" / "planner-sweep.json").unlink(missing_ok=True)
     (pipeline / "config" / "untrusted-tags.json").write_text('{"from": null}\n')
@@ -192,9 +225,17 @@ class TheLineTest(unittest.TestCase):
         THIS card adds — out of both sides, because once it is on `main` the
         merge base prints them too (DRE-9930). A later card that adds its own
         line to `select` extends the filter for its own tag — it never
-        deletes this test."""
+        deletes this test.
+
+        Both sides read the merge base's `config/` (DRE-11848). What this
+        compares is the CODE: a card that changes `config/models.yaml` changes
+        `select`'s output by design — DRE-11848 moved the Builders' level —
+        and the base's code may refuse a file written to a newer rule, so the
+        base's code on the branch's config is not the output `main` printed."""
         before_source = base_source(self, "scripts/model_fallback.py")
-        before = layout(self.tmp / "before", before_source)
+        config = base_config(self)
+        before = layout(self.tmp / "before", before_source, config)
+        now = layout(self.tmp / "now-on-base-config", config=config)
         rest = lambda err: [ln for ln in err.splitlines()
                             if not ln.startswith("untrusted-tags:")]
         for extra, env in ((("--card", "DRE-1"), {}),
@@ -202,7 +243,7 @@ class TheLineTest(unittest.TestCase):
                            ((), {})):
             with self.subTest(extra=extra, env=env):
                 was_out, was_err = select(before, *extra, **env)
-                now_out, now_err = select(self.product, *extra, **env)
+                now_out, now_err = select(now, *extra, **env)
                 self.assertEqual(was_out, now_out)
                 self.assertEqual(rest(was_err), rest(now_err))
                 self.assertEqual(len(tag_lines(now_err)), 1 if extra else 0)

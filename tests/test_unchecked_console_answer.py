@@ -493,6 +493,8 @@ OTHER_READERS = {
     "test_an_answer_that_could_not_be_checked_discharges_nothing",
     "reconcile.py": "tests/test_hand_work_age.py::"
     "test_an_unchecked_answer_after_it_spends_nothing_and_says_why",
+    "release_stage.py": "tests/test_release_stage.py::"
+    "test_an_unchecked_console_answer_is_unknown_not_unverified",
     "self_answer.py": "tests/test_self_answer.py::"
     "test_an_unchecked_console_answer_after_the_question_is_never_answered_over",
 }

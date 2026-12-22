@@ -1,8 +1,10 @@
 """RED-first: the epic cap counts a second Linear team's epics (DRE-7162).
 
 Each company gets its own Linear team. The cap stays ONE fleet-wide number —
-`config/epic-cap.json`, 15, the CEO's decision of 2026-09-28 — and this card
-adds no per-repo cap. What changes is which epics it sees: its three reads
+`config/epic-cap.json` — and this card adds no per-repo cap. The committed
+file holds 999 since the CEO took the cap out of the way on 2026-12-19
+(DRE-11631); these tests read the copy holding 15 that `tests/conftest.py`
+puts in its place. What changes is which epics it sees: its three reads
 (`IN_MOTION_QUERY`, `WAITING_QUERY`, `LABELED_QUERY`) ask Linear for every
 team `config/linear-teams.json` names, passed as the `$teams` variable, so an
 In Progress `DSV` epic is counted among the epics in motion exactly like a

@@ -1,0 +1,15 @@
+{
+  "card": "DRE-11784",
+  "kind": "variable",
+  "step": "Set the repository variable KEEL_AGENT_READ to on, on dreadnought-foundry/quartermaster.",
+  "reason": "Quartermaster is the first repository whose build and fix agents read Keel's registry (DRE-11764). The variable is what opts its agent runs in to the sign-in this card adds.",
+  "ops": [
+    {
+      "op": "variable-set",
+      "repo": "dreadnought-foundry/quartermaster",
+      "name": "KEEL_AGENT_READ",
+      "value": "on"
+    }
+  ],
+  "continues": null
+}

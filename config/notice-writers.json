@@ -330,6 +330,18 @@
       "title": "SANDBOX FIXTURE (<…>",
       "disposition": "kept",
       "reason": "work: the sandbox-card-file op stages one fixture card in Intake on agent-bureau-demo, which sandbox-card-cancel cancels (DRE-9719)"
+    },
+    {
+      "id": "review-follow-up-card",
+      "repo": "bureau-pipeline",
+      "file": "scripts/review_follow_up.py",
+      "title": [
+        "<repo>: review findings on #<pr> after it merged — <card>",
+        "<repo>: review never finished on #<pr> after it merged — <card>",
+        "<repo>: polish findings on #<pr> — <card>"
+      ],
+      "disposition": "kept",
+      "reason": "work: the follow-up card a merged pull request's requested changes, or its review that never finished, are filed as in Intake (review_follow_up.file, DRE-10717); in a prelaunch repo whose critic sorted its findings, the ones under Polish go on a second card in Intake, labeled polish-list, which waits on the project's polish list (DRE-10842)"
     }
   ]
 }

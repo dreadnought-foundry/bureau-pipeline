@@ -17,9 +17,11 @@ agent-bureau repo; the third clause added by DRE-2103).
   matching `pipeline_ref: v1`. Since DRE-2553 (2026-08-23) every consumer
   stub rides `@stable` with `pipeline_ref: stable` — see the `stable` entry
   below.
-- **agent-bureau and bureau-pipeline itself ride `@main`** — the canary
-  channel. Every merge to main soaks on the canaries' real traffic before
-  the fleet sees it.
+- **bureau-pipeline itself rides `@main`** — the canary channel. Every
+  merge to main soaks on this repo's own real traffic before the fleet sees
+  it. Which ref any other repo rides is its `expected_ref` in agent-bureau's
+  `config/pipeline-channel.json`, which `make check-channel-fleet` compares
+  against every repo live; this page names none (DRE-10502).
 - **A merge to main here is not live for the fleet until the harness
   proves it.** The fleet rides `stable`, which advances by itself to the
   newest proven commit on `main` (DRE-2551, DRE-2553) — see the `stable`
@@ -85,6 +87,17 @@ agent-bureau repo; the third clause added by DRE-2103).
     DRE-6053. Still set `CHANNEL_HOLD` to `who=<name> since=<ISO date>
     <why>`: GitHub will not say who set a variable or when, so the reason is
     the only record of who owns a hold.
+
+  - **A stale channel turns Promote Channel red (DRE-10930).** A run on
+    `main` or a dispatch that did not promote fails, with one `::error::`
+    line opening `channel-stale:`, when the oldest first-parent commit
+    `stable` lacks was committed more than `STALE_AFTER_HOURS` (24) hours
+    ago and no commit newer than `stable` carries a green
+    `integration-harness` status. The time is `channel_hold.py since`, read
+    through GitHub's API; a `CHANNEL_HOLD` pause stays green, and so does a
+    run that could not read the time (one warning). The medic reads the
+    line as `channel_stale` — the alarm, not a crash — and neither retries
+    nor diagnoses the run.
 
   - **A hung job is re-run, and a hold is diagnosed (DRE-8655).**
     `channel-watch.yml` (`Channel Watch`) runs every 10 minutes. A hung
@@ -279,7 +292,7 @@ harness run, and its conclusion is the suite's: a red suite reads
 | `by-hand-candidate-not-on-main` | the named sha is not reachable from `main` | name a merged commit; a green PR head is not one |
 | `by-hand-force-needs-reason` | `force` with no reason | dispatch again with the reason that makes it safe |
 | `by-hand-force-not-operator` | `force` asked for by a bot login | forcing is operator-only; a person dispatches it |
-| `mirror-tests-failed` | agent-bureau's mirror tests pass on `stable` and fail on the candidate (DRE-6496); the reason counts the failing tests and names the first few with the file each mirrors; the full list is the run's `mirror-result` artifact (DRE-6683) | agent-bureau's mirror follows first — the run filed one card there (`card owed` if Linear refused it); the next run re-evaluates |
+| `mirror-tests-failed` | agent-bureau's mirror tests pass on `stable` and fail on the candidate (DRE-6496); the reason counts the failing tests and names the first few with the file each mirrors; the full list is the run's `mirror-result` artifact (DRE-6683) | agent-bureau's mirror follows first — the run filed one card there (`card owed` if Linear refused it); the next run re-evaluates. The tests ran, so the refusal offers no `force`: forcing past it promotes the break (DRE-11449). The one case `force` is still the way past is the agent-bureau drift deadlock — see "The companion this does not build" below |
 | `mirror-check-blocked` | the mirror check could not run — a token, clone or install that failed, pytest that would not start, a run past its time limit, or no result at all | nothing proven either way; on a `main` or by-hand run the run fails so the hold is seen (DRE-6622) — read its reason, and `force` is the way past it |
 | `unit-suite-red` | the commit's own `Pipeline Tests` run on `main` ended `failure` or `timed_out` (DRE-6968); the reason names the run | a red trunk; Red-Main Repair owns it — `stable` moves to the next commit whose suite is green |
 | `unit-suite-not-finished` | the commit's own `Pipeline Tests` run on `main` has not finished; `stable` waits for it, and the decision record files it as `channel-advancing` (DRE-6993) | nothing — the suite's end starts the promotion again |
@@ -459,7 +472,9 @@ promotion never clones agent-bureau. `scripts/mirror_check.py` does the work:
   one process with the console's tests that stub ended run 38072065598's
   candidate run with 1238 `'jwt' is not a package` setup errors. agent-bureau's
   own CI runs the two as separate jobs and never meets it. Each suite runs its
-  files in sorted order, inside the check's one 14-minute budget.
+  files in sorted order, inside the check's one 25-minute budget
+  (14 minutes until DRE-11042, which held `stable` when a slow runner ran out
+  of it; `BUDGET_SECONDS` names the runs it was measured from).
 - **A failure is judged against an identical run on `stable`** before it
   counts. Every suite with a red test on the candidate — a failure, or a setup,
   teardown or collection error — runs again, whole: the same files, in the same

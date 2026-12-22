@@ -144,7 +144,8 @@ class EveryFixRunGetsItTest(unittest.TestCase):
     def test_the_step_is_gated_as_before_and_on_no_role(self):
         gate = step().get("if", "")
         self.assertEqual(
-            "steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'",
+            "steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true'"
+            " && steps.conflict_paths.outputs.answer != 'stop'",
             gate)
         self.assertIn("design_parts.py catalog", step()["run"])
         self.assertNotIn("--repo-root", step()["run"])

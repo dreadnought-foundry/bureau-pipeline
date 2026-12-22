@@ -11,6 +11,10 @@
 # WHAT IT DOES, IN ORDER. `scripts/infra_deploy.py` is the driver, and its
 # docstring is the full contract:
 #
+#   0. The `chip` job, ahead of `deploy` (DRE-11236) — reads the surface's
+#      `arch` from release.json with `release_train.py arch`. `x64` sends
+#      `deploy` to an Intel machine; an unknown value fails `chip`, and
+#      `deploy`, which needs it, never starts.
 #   1. `Pass the train's gates` — the commit is newer than the surface's
 #      newest tag, on the default branch's first-parent line and green at its
 #      SHA, and the surface declares `infra` in release.json. A refusal is one
@@ -116,11 +120,60 @@ on:
         required: false
 
 jobs:
+  # The surface's chip, read before anything else (DRE-11236). `deploy` has
+  # no matrix, so the chip travels as this job's output, which `deploy`'s
+  # runner line reads. LIGHT: it only reads release.json — no environment,
+  # no secret, no role. An `arch` the schema refuses fails this job with the
+  # refusal naming the surface and the value, so `deploy` never starts and
+  # the role is never assumed.
+  chip:
+    name: Read ${{ inputs.surface }}'s chip
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
+    timeout-minutes: 10
+    outputs:
+      arch: ${{ steps.chip.outputs.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dreadnought-foundry/bureau-pipeline
+          ref: ${{ inputs.pipeline_ref || 'main' }}
+          path: .bureau-pipeline
+
+      # `arch=<value>` into this step's outputs, empty for a surface that
+      # declares none, and one plain line for an x64 surface saying where
+      # `deploy` is sent. An unknown value exits 1 here.
+      - name: Read the surface's chip
+        id: chip
+        env:
+          # Through env, never interpolated into the shell line (tests.yml).
+          SURFACE: ${{ inputs.surface }}
+        run: |
+          python3 .bureau-pipeline/scripts/release_train.py \
+            --repo "$GITHUB_REPOSITORY" arch --surface "$SURFACE" \
+            > "$RUNNER_TEMP/release-arch.txt"
+          cat "$RUNNER_TEMP/release-arch.txt"
+          grep -E '^arch=' "$RUNNER_TEMP/release-arch.txt" >> "$GITHUB_OUTPUT"
+
   deploy:
     name: Infra deploy ${{ inputs.surface }}
-    # The long chain, as the train's release job: it assumes a role and
-    # changes production for up to sixty minutes.
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    needs: chip
+    # HEAVY_DEPLOY (DRE-10979, DRE-11233, DRE-11236), as the train's release
+    # job writes HEAVY_RELEASE: it sets up the product's
+    # Node and runs the product's own deploy script, which builds what it ships.
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn's on-demand 4-CPU Intel machine at `runs-on`,
+    # Blacksmith's 4-vCPU Intel machine at `blacksmith`, and our own heavy
+    # machines at anything else (`tests/test_runner_order.py`). A surface
+    # whose release.json says `"arch": "x64"` — read by `chip` above — asks
+    # for RunsOn's Intel machine wherever the switch does not name Blacksmith,
+    # and never lands on ours, which are ARM. With no `arch`, or `arm64`, this
+    # line puts the job exactly where HEAVY_INTEL does.
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404"]' || needs.chip.outputs.arch == 'x64' && '["runs-on/runner=4cpu-linux-x64/spot=false"]' || '["self-hosted","bureau-heavy"]') }}
     timeout-minutes: 60
     environment: infra-deploy
     concurrency:

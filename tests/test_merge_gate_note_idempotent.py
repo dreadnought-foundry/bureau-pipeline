@@ -589,7 +589,9 @@ class WorkflowWiringTest(unittest.TestCase):
 
     def test_the_human_arm_delegates_to_the_atomic_poster(self):
         human = self.block.find('"$DECISION" = "human"')
-        poster = self.block.find("python3 .bureau-pipeline/scripts/gate_note.py")
+        # DRE-10733: the red-main notes post through gate_note.py ahead of
+        # every arm, so the human arm's post is the first one after it.
+        poster = self.block.find("python3 .bureau-pipeline/scripts/gate_note.py", human)
         self.assertGreater(human, -1, "no human-decision arm")
         self.assertGreater(poster, human, "the human arm no longer posts")
 

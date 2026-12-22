@@ -144,6 +144,14 @@ if args[:2] == ["run", "list"]:
 if args[:2] == ["workflow", "run"]:
     emit("")
 
+if args[:2] == ["api", "graphql"]:
+    # DRE-10779: condition S's candidate listing — only this pull request is
+    # filed, so the page holds nothing else.
+    emit({"data": {"repository": {
+        "pullRequest": {"headRefName": fx["view"]["headRefName"]},
+        "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                         "nodes": []}}}})
+
 if args[0] == "api":
     if opt("--jq") == ".default_branch":
         # DRE-8503: condition B reads the repository's default branch.
@@ -251,8 +259,9 @@ class Run:
         return [c for c in self.calls if c[:2] == ["pr", "merge"]]
 
     def api_paths(self):
-        return [next(a for a in c[1:] if "/" in a and not a.startswith("-"))
-                for c in self.calls if c[:1] == ["api"]]
+        # `api graphql` names no path; its endpoint stands in (DRE-10779).
+        return [next((a for a in c[1:] if "/" in a and not a.startswith("-")),
+                     c[1]) for c in self.calls if c[:1] == ["api"]]
 
     def before_merge(self):
         out = []
@@ -378,14 +387,25 @@ class OneReadOfThePullRequestTest(unittest.TestCase):
         self.assertNotIn(f"repos/{REPO}/pulls/{PR}", self.gate.api_paths(),
                          self.gate.explain())
 
-    def test_ten_github_reads_reach_the_merge(self):
+    def test_thirteen_github_reads_reach_the_merge(self):
         """The view, check runs, runs listing, compare, comments, commits, the
         repository's default branch (condition B, DRE-8503), the fix lane,
         the open pull requests and the base branch's rules — ten where
-        sixteen were before (seven views and the REST author read)."""
+        sixteen were before (seven views and the REST author read). Then the
+        stage look a merge makes since DRE-10733, whose condition R can hold
+        an approved pull request: `release_stage.py read`'s own two reads,
+        the default branch and its release.json. Last, since DRE-10897, the
+        drawing reader's declaration read before the merge: a 404 here, so
+        nothing more is read."""
         self.assertIn(["api", f"repos/{REPO}", "--jq", ".default_branch"],
                       self.gate.before_merge())
-        self.assertEqual(len(self.gate.before_merge()), 10, self.gate.explain())
+        self.assertEqual(len(self.gate.before_merge()), 13, self.gate.explain())
+        self.assertEqual(self.gate.before_merge()[-2][:2],
+                         ["api", f"repos/{REPO}/contents/.github/bureau/release.json?ref=main"],
+                         self.gate.explain())
+        self.assertEqual(self.gate.before_merge()[-1][:2],
+                         ["api", f"repos/{REPO}/contents/.github/bureau/conflict-paths.json?ref=main"],
+                         self.gate.explain())
 
     def test_the_card_comment_link_comes_from_the_one_read(self):
         """The url the merge comment carries is in the view; no read after
@@ -856,10 +876,11 @@ class AProofRecordIsReadOnceAtTheHeadTest(unittest.TestCase):
         self.assertIn(f"repos/{REPO}/contents/{RECORD_PATH}?ref={HEAD}",
                       run.api_paths())
         # The eleventh and twelfth: the record, and the repository's squash
-        # setting the record's merge method follows (DRE-8195).
+        # setting the record's merge method follows (DRE-8195). The
+        # thirteenth: the drawing reader's declaration read (DRE-10897).
         self.assertIn(["api", f"repos/{REPO}", "--jq", ".allow_squash_merge"],
                       run.before_merge())
-        self.assertEqual(len(run.before_merge()), 12, run.explain())
+        self.assertEqual(len(run.before_merge()), 13, run.explain())
 
     def test_off_a_proof_record_branch_the_record_is_never_read(self):
         fx = green_fixture(files=RECORD_FILES)
@@ -867,7 +888,9 @@ class AProofRecordIsReadOnceAtTheHeadTest(unittest.TestCase):
         run = run_gate(fx)
         self.assertEqual(run.decision(), "merge", run.explain())
         self.assertFalse(any("/contents/architecture/" in p for p in run.api_paths()))
-        self.assertEqual(len(run.before_merge()), 10, run.explain())
+        # The ten reads, the merge's stage look (DRE-10733): two more, and
+        # the drawing reader's declaration read (DRE-10897): one more.
+        self.assertEqual(len(run.before_merge()), 13, run.explain())
 
 
 # --------------------------------------------------------------------------
@@ -882,7 +905,7 @@ CRITIC_RUN_LIVE = {"id": 12, "name": "QA Review",
                    "path": ".github/workflows/qa-review.yml",
                    "event": "pull_request", "status": "in_progress",
                    "check_suite_id": 2}
-LATE_READS = ("/compare/", "/comments", "/commits?", "pulls?state=open",
+LATE_READS = ("/compare/", "/comments", "/commits?", "graphql",
               "/rules/branches/")
 
 

@@ -1,5 +1,5 @@
 {
-  "_doc": "The groomer's readiness rules (DRE-6665). One record per rule, in the order a card's rows are listed. `applied_by` names what applies the rule: `groom_readiness` for the five evaluated in scripts/groom_readiness.py, `held_repo_rows` for the parked repo, which scripts/groomer.py removes from the offer under DRE-3403. `reason` and `condition` are plain English, rendered once per card the rule found and joined with `; ` and ` and ` (roll-up-parent renders once, naming every child epic). Placeholders: {names} the card id the rule found, {state} that card's lane, {files} the shared paths in backticks, each as the card wrote it (DRE-6908: the same path in the same repo, never the bare name), {why} why a named card could not be read, {question} the quoted question of undecided-question, {repo} the parked repo. `python3 scripts/groom_readiness.py check` fails when these ids and the evaluators disagree.",
+  "_doc": "The groomer's readiness rules (DRE-6665). One record per rule, in the order a card's rows are listed. `applied_by` names what applies the rule: `groom_readiness` for the seven evaluated in scripts/groom_readiness.py (rides-in-batch and polish-list, DRE-10833, trip only in a repo whose stage is prelaunch), `held_repo_rows` for the parked repo, which scripts/groomer.py removes from the offer under DRE-3403. `reason` and `condition` are plain English, rendered once per card the rule found and joined with `; ` and ` and ` (roll-up-parent renders once, naming every child epic). Placeholders: {names} the card id the rule found, {state} that card's lane, {files} the shared paths in backticks, each as the card wrote it (DRE-6908: the same path in the same repo, never the bare name), {why} why a named card could not be read, {question} the quoted question of undecided-question, {repo} the parked repo, or the pre-launch repo of a polish-list card. `python3 scripts/groom_readiness.py check` fails when these ids and the evaluators disagree.",
   "rules": [
     {
       "id": "read-waits-on-open-card",
@@ -39,6 +39,18 @@
       "applied_by": "held_repo_rows",
       "reason": "its repo {repo} is switched off",
       "condition": "{repo} is switched back on"
+    },
+    {
+      "id": "rides-in-batch",
+      "applied_by": "groom_readiness",
+      "reason": "closed by {names}'s pull request, which names it on its Batch closes: line",
+      "condition": "{names} is closed or drops it from its line"
+    },
+    {
+      "id": "polish-list",
+      "applied_by": "groom_readiness",
+      "reason": "on {repo}'s polish list while it is pre-launch",
+      "condition": "the project is marked live, or a person removes the polish-list label"
     }
   ]
 }

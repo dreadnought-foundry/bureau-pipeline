@@ -362,14 +362,17 @@ class AnnounceReadsTheReasonFirstTest(unittest.TestCase):
 
 # The step as it stands on `main` at the branch point. `advance … "In Review"
 # "Triage"` moves nothing for a card in Green Light, which is now the intended
-# answer for a review-cap park — so this step does not change.
+# answer for a review-cap park — so this step does not change. Its one edit
+# since is DRE-10639's stop conjunct: a conflict round the declared merge
+# stopped started no agent, so it releases no card.
 RELEASE_STEP = {
     "name": "Release the card the operator answered",
     "if": (
         "steps.decision.outputs.start == 'decision' && "
         "steps.pr.outputs.go == 'true' && "
         "steps.unfixable.outputs.escalate != 'true' && "
-        "steps.pr.outputs.card != ''"
+        "steps.pr.outputs.card != '' && "
+        "steps.conflict_paths.outputs.answer != 'stop'"
     ),
     "env": {
         "LINEAR_API_KEY": (

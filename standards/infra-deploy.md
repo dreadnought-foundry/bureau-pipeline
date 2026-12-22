@@ -137,6 +137,20 @@ private registry signs in itself with the job's own OIDC token. DeltaSolv's
 `release.sh` is the example: it assumes `KEEL_READ_ROLE_ARN` with
 `aws sts assume-role-with-web-identity` and never prints the token (DRE-9287).
 
+A product's CI signs in by its own variable, `KEEL_READ_ROLE_ARN` (DRE-8157).
+The build agent and the fix agent sign in by a different one (DRE-11784). To
+opt a repository's agent runs in, set its repository variable
+`KEEL_AGENT_READ` to `on`; the repository's existing
+`KEEL_CODEARTIFACT_DOMAIN_OWNER` and `KEEL_AWS_REGION` say where the registry
+is. `agent-task.yml` and `agent-fix.yml` then run
+`scripts/keel_agent_read.py` before `Product environment setup (optional)`.
+It assumes `keel-read-agent-sandbox` from the run's OIDC token, leaves no AWS
+session in the job, and writes `KEEL_INDEX_URL` to `$GITHUB_ENV`, in the
+form product CI writes it. The role admits only repositories foundry's
+`infra/keel-registry/agent-readers.json` lists, so a second repository is one
+entry there plus the variable. A refused sign-in is one line in the run, and
+the run goes on without the variable.
+
 ## 4. The environment and the role
 
 - An `infra-deploy` GitHub Environment, whose deployment rule admits only the
@@ -200,9 +214,10 @@ jobs:
 The run name is load-bearing: the train finds the runs at a commit by it, and
 counts their tries with `infra_deploy.run_state`.
 
-A repository on the canary channel writes the ref its other stubs ride in both
-`uses:` and `pipeline_ref`, as agent-bureau rides `@main`
-(`docs/self-hosting.md`).
+A repository whose other stubs ride a ref other than `stable` writes that ref
+in both `uses:` and `pipeline_ref`. The ref a repository rides is its
+`expected_ref` in agent-bureau's `config/pipeline-channel.json`, never a ref
+this page names.
 
 ## 6. What the deploy does, so the script need not
 
@@ -211,17 +226,29 @@ A repository on the canary channel writes the ref its other stubs ride in both
 - It sets up the surface's Node from its `node_dir` in release.json, as the
   train's release job does, and installs nothing: `Read the surface's node`
   and `Set up the surface's node`, after the gates and before the role. A
-  surface with no `node_dir` gets no Node step, and a failed Node step never
-  stops the deploy.
+  surface with no `node_dir`, or one that declares it null, gets no Node
+  step, and a failed Node step never stops the deploy.
 - It shares the train's `release:<repo>:<surface>` concurrency lane, so a
   deploy and a release never run on one surface at once.
 - A change that deletes or replaces a resource applies nothing and asks the
   CEO on a Green Light card of its own (DRE-10165); it applies only on his
-  `deploy`, and that yes is spent by the release it was asked for.
+  `deploy`, and that yes is spent by the release it was asked for. A replaced
+  ECS task definition is routine and asks nothing; removing one still asks
+  (`docs/infra-stop-rule.md`, DRE-10948). So is a replaced
+  `AWS::CDK::Metadata`, CDK's record of which construct types a stack uses:
+  it holds no data and nothing reads it at run time, so the CEO's decision of
+  2026-12-17 (DRE-11244) lets it go ahead; removing it still asks, and so
+  does anything else deleted or replaced beside it.
 - A failed plan or apply posts one `❌ infra-deploy-failed:` comment on the
   open deferral card saying what failed, whether production is as it was, and
   who acts next. While this path owns the surface, a hand deploy would change
   the same stacks. No comment tells anyone to deploy by hand, except when the
   infra script's own `infra-needs: operator` line names a hand step: plan mode
-  then applied nothing, and the comment passes on the script's words. The one
-  such line today is agent-bureau's console stack bound (DRE-10489).
+  then applied nothing, and the comment passes on the script's words. The
+  section names agent-bureau's three such lines today, all printed by the
+  console's plan mode (DRE-10489): a release that changes the console's network
+  or database (`NetworkStack` or `BureauConsoleData`), which goes out alone in a
+  window chosen for it (DRE-7474); a release that changes more stacks than one
+  deploy can apply and restore within the hour; and a release the train's
+  CloudFormation read says changes a stack while CloudFormation makes no change
+  set for it.

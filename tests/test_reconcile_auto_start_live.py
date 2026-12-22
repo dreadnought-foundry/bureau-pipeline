@@ -56,7 +56,9 @@ import linear_ops  # noqa: E402
 import pipeline_act  # noqa: E402
 import reconcile  # noqa: E402
 
-CAP = epic_cap.load()["cap"]
+#: The cap every test reads: `tests/conftest.py` points `epic_cap.CAP_PATH` at
+#: a copy holding 15, whatever the committed file holds (DRE-11631).
+CAP = 15
 ADMISSION_CAP = admission.load()["cap"]
 
 
@@ -443,10 +445,12 @@ def test_the_last_line_is_the_requests_the_phase_made(capsys):
     lines = _tagged(_live(linear, capsys))
     made = linear.requests - BEFORE
     # the shadow's nine Linear reads (its mandates read is the door's, no
-    # Linear request: DRE-10263), then the fresh re-read, the move, the
-    # confirming read and the receipt for DRE-105
+    # Linear request: DRE-10263), the three reads of DRE-105's epic record its
+    # own-blocker gate asks (DRE-11776: its card, its lane moves, its
+    # children), then the fresh re-read, the move, the confirming read and
+    # the receipt for DRE-105
     assert "mandates" in linear.asked
-    assert made == len([a for a in linear.asked if a != "mandates"]) + 4 == 13
+    assert made == len([a for a in linear.asked if a != "mandates"]) + 4 == 16
     assert lines[-1] == f"auto-start: live read made {made} Linear request(s)"
 
 

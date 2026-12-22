@@ -1312,8 +1312,11 @@ def test_the_sweep_step_hands_the_three_columns():
     (step,) = [s for job in doc["jobs"].values() for s in job.get("steps", ())
                if "scripts/reconcile.py" in str(s.get("run") or "")]
     env = step["env"]
-    assert env["CI_RUNS_ON"] == (
-        "${{ vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]' }}")
-    assert env["SHORT_RUNS_ON"] == (
-        "${{ vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]' }}")
-    assert env["LONG_RUNS_ON"] == "${{ vars.BUREAU_RUNS_ON || '[\"ubuntu-latest\"]' }}"
+
+    # The value forms (DRE-10979): HEAVY's in `ci`, LIGHT's in the other two.
+    def value(line):
+        return "${{ " + line[len("${{ fromJSON("):-len(") }}")] + " }}"
+
+    assert env["CI_RUNS_ON"] == value(runner_service.HEAVY)
+    assert env["SHORT_RUNS_ON"] == value(runner_service.LIGHT)
+    assert env["LONG_RUNS_ON"] == value(runner_service.LIGHT)

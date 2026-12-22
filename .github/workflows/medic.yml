@@ -90,7 +90,11 @@
 # `standing_defect` the medic neither retries (the rerun reports the same
 # defect) nor diagnoses (there is no crash to diagnose): one ::notice::, and
 # the medic run ENDS GREEN. The sweep's own run stays red — a board that is
-# stuck must still say so.
+# stuck must still say so. DRE-10930 gives Promote Channel's stale-channel
+# alarm the same shape: on class `channel_stale` (its `::error::` line opens
+# with `promote_channel.STALE_MARKER`) no retry, no diagnosis, one ::notice::
+# from the `channel_stale` job, and the Promote Channel run stays red. Any
+# other Promote Channel failure keeps its retry and diagnosis.
 #
 # SEVENTH EXCEPTION (DRE-6851): A CHANGE SET REFUSED BY DESIGN. A `Model config
 # change` run that fails at "Validate the change set" with the validator's
@@ -116,9 +120,18 @@
 # gate declines it (`rule == superseded-on-default`, medic_retry.py),
 # `retry_declined` and `diagnose` are gated off the same rule, and
 # `superseded` says so in one sentence in this run's summary and ENDS GREEN.
-# A commit still at the tip, a tip that could not be read (a ::warning:: on
-# the gate step), and every `pull_request`, `schedule` or `workflow_dispatch`
-# run keep the retry.
+# DRE-10783 widened the same rule to a `pull_request` run whose head
+# repository is this one. On 2026-12-14 the medic parked DeltaSolv's DRE-10544
+# over CI run 49433656299, which tested the branch's red test-first commit
+# when the pull request was already at its next head. Such a run's commit is
+# no longer its head BRANCH's tip, so the gate step reads that branch's tip
+# instead (one call, on github.token) and the same rule declines it: no
+# rerun, no receipt, no diagnosis, no word on the card. The diagnosis can run
+# twenty minutes, so `diagnose` asks again after its verdict (step `moved`),
+# and a newer head found then skips every step that acts on the card. A
+# commit still at the tip, a tip that could not be read (a ::warning:: on the
+# step), a fork's `pull_request` run, and every `schedule` or
+# `workflow_dispatch` run keep the retry.
 #
 # NINTH EXCEPTION (DRE-8817): THE RETRY WOULD GO BACK ONTO THE SERVICE THAT
 # FAILED IT. On 2026-11-01 agent-bureau #4499's `Console backend shard 3` hung
@@ -175,6 +188,23 @@ on:
         required: false
       BUREAU_QA_APP_PRIVATE_KEY:
         required: false
+      # Dispatch-pool spares (DRE-2013), wired in here by DRE-11450: the
+      # diagnose job's pull-request READS go out as the spare login with the
+      # most headroom instead of the worker's, which ran out at 11:11 AM PT on
+      # 2026-12-18. ALL optional: a repo without these pairs reads on the
+      # worker exactly as before, with one `dispatch-pool:` log line.
+      BUREAU_APP_ID_2:
+        required: false
+      BUREAU_APP_PRIVATE_KEY_2:
+        required: false
+      BUREAU_APP_ID_3:
+        required: false
+      BUREAU_APP_PRIVATE_KEY_3:
+        required: false
+      BUREAU_APP_ID_4:
+        required: false
+      BUREAU_APP_PRIVATE_KEY_4:
+        required: false
 
 jobs:
   # Classify the failed run BEFORE any retry/diagnose fires (DRE-1921). A QA
@@ -183,18 +213,17 @@ jobs:
   # the failed run's logs once and exposes `infra_crash` to gate the jobs below.
   classify:
     if: (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out')
-    # The SHORT-job lane (DRE-3887, widened to the sweeps by DRE-4276). Every
-    # job in this file but `diagnose` is a sub-minute script — the classifier,
-    # one `gh run rerun`, and nine that write a note or a receipt and end — and
-    # until now each drew from the same `BUREAU_RUNS_ON` pool as the 20-minute
-    # agent, critic and verifier jobs: on 2026-09-18 at 13:47 PT the mini's six
-    # runners were all busy, 38 jobs were queued, the oldest reviews had waited
-    # about 100 minutes, and fifteen of the queued jobs were agent-bureau
-    # Pipeline Medic runs taking a turn ahead of them. A repo routes its short
-    # jobs elsewhere by setting `BUREAU_SHORT_RUNS_ON`; with it unset this is
-    # the same chain it has always been, so nothing changes until a repo opts
-    # in (`tests/test_short_runs_on_lane.py`).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT (DRE-4276, DRE-10979). Every job in this file but `diagnose` is a
+    # sub-minute script — the classifier, one `gh run rerun`, and the jobs that
+    # write a note or a receipt and end — and `diagnose` is an agent that reads
+    # code, cards and logs and runs only this repository's scripts, never a
+    # product's suite, app or build, so it is LIGHT too.
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn at `runs-on`, Blacksmith at `blacksmith`, and our own
+    # light machines at anything else (DRE-10979,
+    # `tests/test_runner_order.py`).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     # Whose Linear hour this job spends (DRE-3321; Stage 2 fix #23).
     # Job level, beside every job here that reads secrets.LINEAR_API_KEY,
@@ -227,7 +256,7 @@ jobs:
       infra_crash: ${{ steps.c.outputs.infra_crash }}
       # DRE-2488/DRE-2923: the failure's class — environment_crash |
       # stalled_no_stream | out_of_memory | critic_infra_crash | upstream_5xx |
-      # linear_ratelimited | standing_defect | normal. The classifier prints both lines;
+      # linear_ratelimited | standing_defect | channel_stale | normal. The classifier prints both lines;
       # infra_crash stays as-is so the DRE-1921 gates below are untouched.
       class: ${{ steps.c.outputs.class }}
       # DRE-2954: the retry gate — is this failure one the medic's single
@@ -254,6 +283,11 @@ jobs:
       stall_step: ${{ steps.c.outputs.stall_step }}
       stall_last_event: ${{ steps.c.outputs.stall_last_event }}
       stall_silence: ${{ steps.c.outputs.stall_silence }}
+      # DRE-10862: did the failed review print
+      # `credential_rotation.RENEWED_MID_REVIEW_LINE` — cut off because our
+      # own token renewal revoked its sign-in? `true|false` on every class,
+      # and it changes none of them: only `backoff`'s note reads it.
+      renewed_mid_review: ${{ steps.c.outputs.renewed_mid_review }}
       # DRE-3171: was this a WALL rather than a death — the Claude account's
       # usage limit or Linear's request budget? `true` blocks the retry AND
       # the diagnosis: a rerun walks into the same wall, and the marker the
@@ -327,15 +361,19 @@ jobs:
           EVENT: ${{ github.event.workflow_run.event }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          # DRE-10783: a pull-request run's head repository — this one's own
+          # branch is read; a fork's cannot be, and keeps the retry. env, not
+          # inline (DRE-1996).
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
           # DRE-8817: what the runner-service rule reads — the failed run's
           # own workflow file, read at its head on github.token (the stub
           # grants `contents: read`), and the three runner columns' effective
           # values, the very expressions GitHub evaluates for the retry (a
           # reusable's `vars` are its caller's). env, not inline (DRE-1996).
           WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
-          CI_RUNS_ON: ${{ vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]' }}
-          SHORT_RUNS_ON: ${{ vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]' }}
-          LONG_RUNS_ON: ${{ vars.BUREAU_RUNS_ON || '["ubuntu-latest"]' }}
+          CI_RUNS_ON: ${{ (github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]' }}
+          SHORT_RUNS_ON: ${{ (github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]' }}
+          LONG_RUNS_ON: ${{ (github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]' }}
         run: |
           # DRE-6851: the failed step's name off the Jobs API — the same read
           # the limit step below makes — so a change set refused by its
@@ -346,13 +384,22 @@ jobs:
             --jq '[.jobs[] | select(.conclusion=="failure") | .steps[] | select(.conclusion=="failure") | .name] | first // ""' \
             2>/dev/null) || FAILED_STEP=""
           # DRE-6882: the default branch's tip, read only for a push run on
-          # that branch — a pull request, schedule or dispatch run makes no
-          # call. `|| TIP_SHA=""`: a failed read (a blip, or a stub whose
-          # token has no `contents: read`) is an empty value and never a
-          # failed step; the gate then keeps the retry and says so.
+          # that branch. DRE-10783: and a pull-request run's own head
+          # branch's tip, when its head repository is this one. A fork's
+          # pull request, a schedule or a dispatch run makes no call.
+          # `|| TIP_SHA=""`: a failed read (a blip, or a stub whose token has
+          # no `contents: read`) is an empty value and never a failed step;
+          # the gate then keeps the retry and says so.
           TIP_SHA=""
+          TIP_BRANCH=""
           if [ "$EVENT" = "push" ] && [ -n "$DEFAULT_BRANCH" ] && [ "$HEAD_BRANCH" = "$DEFAULT_BRANCH" ]; then
-            TIP_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq .object.sha \
+            TIP_BRANCH="$DEFAULT_BRANCH"
+          elif [ "$EVENT" = "pull_request" ] && [ -n "$HEAD_BRANCH" ] && [ -n "$HEAD_REPOSITORY" ] \
+              && [ "$HEAD_REPOSITORY" = "$GITHUB_REPOSITORY" ]; then
+            TIP_BRANCH="$HEAD_BRANCH"
+          fi
+          if [ -n "$TIP_BRANCH" ]; then
+            TIP_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$TIP_BRANCH" --jq .object.sha \
               2>/dev/null) || TIP_SHA=""
           fi
           # `|| OUT=""`: this gate must never be able to take the whole medic
@@ -412,6 +459,7 @@ jobs:
             --workflow "$WORKFLOW_NAME" --failed-step "$FAILED_STEP" \
             --event "$EVENT" --head-sha "$HEAD_SHA" \
             --default-branch "$DEFAULT_BRANCH" --tip-sha "$TIP_SHA" \
+            --head-repository "$HEAD_REPOSITORY" --repository "$GITHUB_REPOSITORY" \
             --jobs "$JOBS_FILE" --prior-log "$PRIOR_LOG" \
             --workflow-file "$WORKFLOW_FILE" --annotations "$NOTES_FILE" \
             --ci-runs-on "$CI_RUNS_ON" --short-runs-on "$SHORT_RUNS_ON" \
@@ -601,7 +649,9 @@ jobs:
   # …and UNLESS the run's commit is no longer the default branch's tip
   # (DRE-6882, `rule == superseded-on-default`): a failed push run on the
   # default branch that the branch has moved past is not retried, because a
-  # rerun of that commit, red or green, says nothing about the branch.
+  # rerun of that commit, red or green, says nothing about the branch — nor,
+  # since DRE-10783, a same-repository pull-request run its branch has moved
+  # past.
   # `!= 'false'` rather than `== 'true'` on purpose — the gate answers every
   # decision, so an ABSENT output means the step never ran at all, and that must
   # leave the long-standing behaviour of every watched workflow untouched.
@@ -651,10 +701,11 @@ jobs:
       needs.classify.outputs.class != 'upstream_5xx' &&
       needs.classify.outputs.class != 'linear_ratelimited' &&
       needs.classify.outputs.class != 'standing_defect' &&
+      needs.classify.outputs.class != 'channel_stale' &&
       needs.classify.outputs.limit != 'true' &&
       needs.classify.outputs.retry != 'false'
-    # The short lane, same as `classify` above (DRE-4276).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `classify` above (DRE-10979).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     # Whose Linear hour the receipt spends: see `classify`.
     env:
@@ -772,8 +823,8 @@ jobs:
       needs.classify.outputs.rule != 'superseded-on-default' &&
       needs.classify.outputs.card != '' &&
       needs.classify.outputs.limit != 'true'
-    # The short lane, same as `classify` above (DRE-4276).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `classify` above (DRE-10979).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     # Whose Linear hour this job spends: see `classify`.
     env:
@@ -837,8 +888,8 @@ jobs:
       needs.classify.outputs.class == 'stalled_no_stream' &&
       needs.classify.outputs.rule != 'stalled-no-stream-repeat' &&
       needs.classify.outputs.card != ''
-    # The short lane, same as `classify` above (DRE-4276).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `classify` above (DRE-10979).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     # Whose Linear hour this job spends: see `classify`.
     env:
@@ -880,6 +931,7 @@ jobs:
             needs.classify.outputs.class != 'upstream_5xx' &&
             needs.classify.outputs.class != 'linear_ratelimited' &&
             needs.classify.outputs.class != 'standing_defect' &&
+            needs.classify.outputs.class != 'channel_stale' &&
             needs.classify.outputs.limit != 'true' &&
             needs.classify.outputs.retry != 'false' }}
           LIMIT: ${{ needs.classify.outputs.limit }}
@@ -932,6 +984,14 @@ jobs:
   #
   # Not while the card waits out a limit: a `🔌` note closes the marker
   # (DRE-7805 — see `retry_declined`).
+  #
+  # …and a review our own token renewal cut off says THAT (DRE-10862). On
+  # 2026-12-15 four such reviews got the evidence note or the rate-limit
+  # literal, the fleet alarm counted all four as crashes and filed DRE-10860.
+  # When the classifier read the review's own `review-ended:` line, the note
+  # is `reviewer_environment.renewed_mid_review_note`, ahead of both branches:
+  # the same opening phrase, so still one note per failed run, plus the line
+  # the alarm's witness skips. Composed in Python, never here.
   backoff:
     needs: classify
     if: >
@@ -939,8 +999,8 @@ jobs:
       github.event.workflow_run.run_attempt == 1 &&
       needs.classify.outputs.infra_crash == 'true' &&
       needs.classify.outputs.limit != 'true'
-    # The short lane, same as `classify` above (DRE-4276).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `classify` above (DRE-10979).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     # Whose Linear hour this job spends: see `classify`.
     env:
@@ -952,6 +1012,10 @@ jobs:
       BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
       BUREAU_READ_CARD_MAX_AGE: "300"
       BUREAU_READ_CARD_SEEN_AFTER: ${{ github.event.workflow_run.updated_at }}
+      # DRE-10862: the classifier's renewed-mid-review reading, a fact about
+      # the failed run, so it is set for the whole job beside the other
+      # run-wide values here. `true` takes the note's first branch below.
+      RENEWED_MID_REVIEW: ${{ needs.classify.outputs.renewed_mid_review }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -989,7 +1053,17 @@ jobs:
           if [ -z "$CARD" ]; then
             exit 0
           fi
-          if [ "${CLASS:-}" = "environment_crash" ] && [ -n "${SIGNATURE:-}" ]; then
+          if [ "${RENEWED_MID_REVIEW:-}" = "true" ]; then
+            # OUR OWN TOKEN RENEWAL CUT THIS REVIEW OFF (DRE-10862). Not a
+            # broken runner and not a rate limit, so neither note below: the
+            # same phrase leads this one, and the line it carries tells the
+            # fleet alarm not to count it. `|| true`: a note is not worth a
+            # red medic run.
+            echo "review cut off by a token renewal mid-review — the renewed-mid-review note, not the ${CLASS:-unknown} note"
+            python3 .bureau-pipeline/scripts/reviewer_environment.py renewed-note \
+              --card "$CARD" --run-url "$RUN_URL" \
+              || echo "::warning title=Renewed-mid-review note not written::$CARD's review was cut off by a token renewal and the note could not be posted. Nothing was retried and nothing was rejected."
+          elif [ "${CLASS:-}" = "environment_crash" ] && [ -n "${SIGNATURE:-}" ]; then
             # THIS RUNNER CANNOT RUN CLAUDE (DRE-3428/DRE-3430). Name the
             # cause and the check on the card; the same phrase leads the note,
             # so DRE-3420's witness counts it exactly as it counts the literal
@@ -1025,8 +1099,8 @@ jobs:
     if: >
       (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out') &&
       needs.classify.outputs.class == 'upstream_5xx'
-    # The short lane, same as `classify` above (DRE-4276).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `classify` above (DRE-10979).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     steps:
       - name: Note the upstream GitHub outage — no rerun, no diagnosis
@@ -1054,8 +1128,8 @@ jobs:
     if: >
       (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out') &&
       needs.classify.outputs.class == 'linear_ratelimited'
-    # The short lane, same as `classify` above (DRE-4276).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `classify` above (DRE-10979).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     steps:
       - name: Note the Linear rate limit — no rerun, no diagnosis
@@ -1081,8 +1155,8 @@ jobs:
     if: >
       (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out') &&
       needs.classify.outputs.class == 'standing_defect'
-    # The short lane, same as `classify` above (DRE-4276).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `classify` above (DRE-10979).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     steps:
       - name: Note the standing card defect — no rerun, no diagnosis
@@ -1093,6 +1167,34 @@ jobs:
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
           echo "::notice::Standing card defect — ${FAILED_WORKFLOW} is red because a card defect it reported is still standing, and nothing the sweep tried failed. This is the alarm, not a crash: not retrying (the rerun reports the same defect) and not diagnosing (there is no crash to diagnose). The ERROR lines in the failed run name the cards, and a person must act on them; the run goes green once they are fixed. Failed run: ${RUN_URL}"
+
+  # A stale channel (DRE-10930). Promote Channel is red because `stable` has
+  # stood more than a day behind `main` with no proven commit — the alarm
+  # working as designed, not a crash, the shape `standing_defect` has above.
+  # There is nothing to retry (the rerun reads the same channel and goes red
+  # again) and nothing to diagnose (a diagnosis agent would spend up to twenty
+  # minutes of Claude to repeat the error line). One ::notice::, and this job
+  # ENDS GREEN. The Promote Channel run itself stays red: that red is the
+  # signal. Any other failure of Promote Channel classifies as before and
+  # keeps its retry and diagnosis. No attempt gate: a notice is a per-run
+  # annotation.
+  channel_stale:
+    needs: classify
+    if: >
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out') &&
+      needs.classify.outputs.class == 'channel_stale'
+    # LIGHT, same as `classify` above (DRE-10979).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
+    timeout-minutes: 5
+    steps:
+      - name: Note the stale channel — no rerun, no diagnosis
+        env:
+          # env, not inline ${{ }} (DRE-1996): keep run-supplied text out of
+          # the shell line.
+          FAILED_WORKFLOW: ${{ github.event.workflow_run.name }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          echo "::notice::Stale channel — the stable channel is stale: ${FAILED_WORKFLOW} is red because stable has stood more than a day behind main with no commit the harness proved. This is the alarm, not a crash: not retrying (the rerun reads the same channel) and not diagnosing (there is no crash to diagnose). The run goes green once a proven commit moves stable. Failed run: ${RUN_URL}"
 
   # A change set refused by design (DRE-6851). The retry gate read a `Model
   # config change` run that failed at "Validate the change set" with the
@@ -1107,8 +1209,8 @@ jobs:
     if: >
       (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out') &&
       needs.classify.outputs.rule == 'refused-by-design'
-    # The short lane, same as `classify` above (DRE-4276).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `classify` above (DRE-10979).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     steps:
       - name: Say the change set was refused by design — no rerun, no card
@@ -1121,25 +1223,29 @@ jobs:
           printf '%s Failed run: %s\n' "$DETAIL" "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n' "$DETAIL"
 
-  # A failed default-branch run the branch has moved past (DRE-6882). The
-  # retry gate read the branch's tip, found it is no longer the run's commit,
-  # and declined the retry; `retry_declined` and `diagnose` are gated off the
+  # A failed run the branch has moved past (DRE-6882): a default-branch run,
+  # or — DRE-10783 — a same-repository pull-request run whose head branch has
+  # moved on, such as a test-first branch's red first commit. The retry gate
+  # read the branch's tip, found it is no longer the run's commit, and
+  # declined the retry; `retry_declined` and `diagnose` are gated off the
   # same rule, so no receipt is written and no diagnosis agent is spent on a
-  # fault the branch may already have fixed. Such a run has no card — `main`
-  # names none — so this job says so in ONE sentence in the medic's own run
-  # summary and as a ::notice::, the sentence the gate composed, and ENDS
-  # GREEN. No attempt gate: a person re-running the superseded run by hand
-  # gets the same answer and the same sentence.
+  # fault the branch may already have fixed. A run on `main` has no card, and
+  # a pull request's card is not this run's to touch — the newer head's own
+  # run is the one that counts — so this job says so in ONE sentence in the
+  # medic's own run summary and as a ::notice::, the sentence the gate
+  # composed, posts nothing on any card, and ENDS GREEN. Schedule, dispatch
+  # and fork runs never reach it. No attempt gate: a person re-running the
+  # superseded run by hand gets the same answer and the same sentence.
   superseded:
     needs: classify
     if: >
       (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out') &&
       needs.classify.outputs.rule == 'superseded-on-default'
-    # The short lane, same as `classify` above (DRE-4276).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `classify` above (DRE-10979).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     steps:
-      - name: Say the default branch has moved past this run — no rerun, no card
+      - name: Say the branch has moved past this run — no rerun, nothing on the card
         env:
           # env, not inline ${{ }} (DRE-1996): keep run-supplied text out of
           # the shell line.
@@ -1178,8 +1284,8 @@ jobs:
       github.event.workflow_run.run_attempt >= 2 &&
       needs.classify.outputs.class == 'environment_crash' &&
       needs.classify.outputs.limit != 'true'
-    # The short lane, same as `classify` above (DRE-4276).
-    runs-on: ${{ fromJSON(vars.BUREAU_SHORT_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT, same as `classify` above (DRE-10979).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 5
     # Whose Linear hour this job spends: see `classify`.
     env:
@@ -1242,17 +1348,20 @@ jobs:
       needs.classify.outputs.class != 'upstream_5xx' &&
       needs.classify.outputs.class != 'linear_ratelimited' &&
       needs.classify.outputs.class != 'standing_defect' &&
+      needs.classify.outputs.class != 'channel_stale' &&
       needs.classify.outputs.rule != 'refused-by-design' &&
       needs.classify.outputs.rule != 'superseded-on-default' &&
       needs.classify.outputs.rule != 'credential-rotation-rerun' &&
       needs.classify.outputs.limit != 'true'
-    # NOT the short lane (DRE-4276): this is the one job in the file that
-    # spends a Claude run — the diagnosis agent below, up to twenty minutes
-    # and sixty turns of it. It belongs with the agent, critic and verifier
-    # jobs on `BUREAU_RUNS_ON`; routing it to the short pool would recreate
-    # DRE-3875 with the lanes swapped. `tests/test_short_runs_on_lane.py`
-    # pins it here by name.
-    runs-on: ${{ fromJSON(vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # LIGHT (DRE-10979): the one job in the file that spends a Claude run — the
+    # diagnosis agent below, up to twenty minutes and sixty turns of it — reads
+    # code, cards and logs and runs only this repository's scripts, never a
+    # product's suite, app or build. LIGHT_ON_DEMAND (DRE-11189): LIGHT byte
+    # for byte, except that RunsOn gives it an on-demand machine
+    # (`spot=false`) — a job that runs a model agent never runs on spot,
+    # because RunsOn's re-run after a spot reclaim spends the agent's tokens
+    # again, which costs more than the spot machine saves (DRE-11182).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     timeout-minutes: 20
     # Whose Linear hour this job spends: see `classify`.
     env:
@@ -1280,26 +1389,142 @@ jobs:
           ref: ${{ inputs.pipeline_ref || 'main' }}
           path: .bureau-pipeline
 
+      # ---- Read-pool pick (DRE-2013's selector, wired here by DRE-11450) ----
+      # reconcile.yml's `sweep` shape, with ONE departure. This job's three
+      # pull-request readers (DRE-8004) — `Read the diagnosis verdict`, `Hold
+      # the card on an inherited red main` and `Write the medic's receipt` —
+      # read on the token this pick mints, because none of them writes to
+      # GitHub: their GitHub calls are `card_pr.py find`, `gh pr list` and
+      # `gh api` GETs, and their writes go to Linear. Every other step, and the
+      # diagnosis agent's `github_token`, keeps the token it had: the App has
+      # no `actions:read` (DRE-1346). No comment, rerun or dispatch changes
+      # login, so nothing that recognizes the pipeline's own writes by slot 1
+      # (`reconcile.is_worker_bot_comment`) is touched.
+      #
+      # THE DEPARTURE: the probe gate is this step, not a job-env mirror.
+      # reconcile.yml gates each probe on `BUREAU_APP_ID_<n>` in job `env:`,
+      # and every step inherits job `env:` — the `Diagnosis agent` step too.
+      # agents.yaml gives that agent exactly two credentials, and
+      # tests/test_agents_registry.py holds it to them. So the three ids live in
+      # this one step's `env:` (ids only, never a key) and leave it only as
+      # `slot_<n>=true|false` on its outputs. Nothing in the pick writes
+      # `$GITHUB_ENV`. Pinned by tests/test_readers_on_the_pool.py.
+      - name: Which pool slots are configured
+        id: pool_slots
+        env:
+          BUREAU_APP_ID_2: ${{ secrets.BUREAU_APP_ID_2 }}
+          BUREAU_APP_ID_3: ${{ secrets.BUREAU_APP_ID_3 }}
+          BUREAU_APP_ID_4: ${{ secrets.BUREAU_APP_ID_4 }}
+        run: |
+          for n in 2 3 4; do
+            var="BUREAU_APP_ID_$n"
+            if [ -n "${!var}" ]; then echo "slot_$n=true"; else echo "slot_$n=false"; fi
+          done >> "$GITHUB_OUTPUT"
+      # One probe token per CONFIGURED spare (an absent pair skips its probe
+      # and shrinks the pool; continue-on-error, so a broken spare can never
+      # fail the medic). dispatch_pool.py ranks each on one real call's
+      # x-ratelimit-remaining header (DRE-4290).
+      - name: Mint pool probe token (2)
+        id: probe_2
+        if: steps.pool_slots.outputs.slot_2 == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_2 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_2 }}
+      - name: Mint pool probe token (3)
+        id: probe_3
+        if: steps.pool_slots.outputs.slot_3 == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_3 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_3 }}
+      - name: Mint pool probe token (4)
+        id: probe_4
+        if: steps.pool_slots.outputs.slot_4 == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID_4 }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY_4 }}
+
+      # The selector sees app ids and probe tokens, never keys, in its own
+      # step `env:` — never the job's.
+      - name: Select dispatch-pool app
+        id: pool
+        env:
+          BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
+          BUREAU_POOL_TOKEN: ${{ steps.app.outputs.token }}
+          BUREAU_APP_ID_2: ${{ secrets.BUREAU_APP_ID_2 }}
+          BUREAU_POOL_TOKEN_2: ${{ steps.probe_2.outputs.token }}
+          BUREAU_APP_ID_3: ${{ secrets.BUREAU_APP_ID_3 }}
+          BUREAU_POOL_TOKEN_3: ${{ steps.probe_3.outputs.token }}
+          BUREAU_APP_ID_4: ${{ secrets.BUREAU_APP_ID_4 }}
+          BUREAU_POOL_TOKEN_4: ${{ steps.probe_4.outputs.token }}
+          # Deterministic fallback key on read failure: this run, so a re-run
+          # of the same diagnosis picks the same slot.
+          BUREAU_POOL_KEY: medic:${{ github.run_id }}
+          # The read pool (DRE-4576): this pick only ever feeds the `reader`
+          # mint below, and that token only reads. So slot 1 — the worker,
+          # whose hour the writes need — is held back and taken only when no
+          # spare is readable.
+          BUREAU_POOL_READ_ONLY: "1"
+        run: |
+          python3 .bureau-pipeline/scripts/dispatch_pool.py select >> "$GITHUB_OUTPUT"
+
+      # Read token: minted from the SELECTED pool app. Explicit per-N map
+      # (Actions can't index secrets dynamically); each clause yields '' when
+      # not selected, so the chain always falls through to the original pair.
+      # The one SOFT reader mint (DRE-11450 review): `diagnose` diagnoses every
+      # other failed run and nothing re-runs a red medic, so a mint that fails
+      # (a 5xx, a spare whose installation changed after its probe) leaves the
+      # three readers on the worker's token — `|| steps.app.outputs.token`,
+      # what they read on before this card — rather than losing the diagnosis.
+      - name: Mint read token (selected pool app)
+        id: reader
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+
       # THE GITHUB CALLS BEFORE POINT (DRE-6916, epic DRE-6911): agent-task.yml's
-      # step, on the one login this job mints — the main bot, `Mint bot token`
+      # step, on the two logins this job mints — the main bot, `Mint bot token`
       # on `BUREAU_APP_ID` (agent-bureau-bot, the login that reached 4,999 on
-      # 2026-10-10). After the checkouts rather than directly after the mint,
-      # because the script lives in the pipeline checkout. One point on the
-      # meter here and one at the end of the job (`emit`, beside the working
-      # log); the console attributes the climb between them. The token is a
-      # NAMED env var, never an argument, and every `${{ }}` is in env:.
-      # continue-on-error: a point not taken is a log line, never a red job.
-      # Pinned by tests/test_github_calls_wiring_agents.py.
+      # 2026-10-10), first, then the read pool's `reader` (DRE-11450), so the
+      # spend moved onto a spare login is recorded rather than left
+      # unattributed. When the pick falls back to slot 1 the two are one
+      # installation and the script keeps the first. After the checkouts and
+      # the pick rather than directly after the mint, because the script lives
+      # in the pipeline checkout. One point on the meter here and one at the
+      # end of the job (`emit`, beside the working log); the console
+      # attributes the climb between them. Each token is a NAMED env var,
+      # never an argument, and every `${{ }}` is in env:. continue-on-error: a
+      # point not taken is a log line, never a red job. Pinned by
+      # tests/test_github_calls_wiring_agents.py.
       - name: Take the GitHub calls before point
         continue-on-error: true
         env:
           GH_CALLS_BOT_APP: ${{ steps.app.outputs.app-slug }}
           GH_CALLS_BOT_INSTALLATION: ${{ steps.app.outputs.installation-id }}
           GH_CALLS_BOT_TOKEN: ${{ steps.app.outputs.token }}
+          GH_CALLS_READER_APP: ${{ steps.reader.outputs.app-slug }}
+          GH_CALLS_READER_INSTALLATION: ${{ steps.reader.outputs.installation-id }}
+          GH_CALLS_READER_TOKEN: ${{ steps.reader.outputs.token }}
         run: |
           python3 .bureau-pipeline/scripts/github_calls_reading.py before \
             --out "${RUNNER_TEMP:-/tmp}/github-calls-before.json" \
-            --login "$GH_CALLS_BOT_APP:$GH_CALLS_BOT_INSTALLATION:GH_CALLS_BOT_TOKEN"
+            --login "$GH_CALLS_BOT_APP:$GH_CALLS_BOT_INSTALLATION:GH_CALLS_BOT_TOKEN" \
+            --login "$GH_CALLS_READER_APP:$GH_CALLS_READER_INSTALLATION:GH_CALLS_READER_TOKEN"
 
       # Assemble the medic's context = the engineering standard (to ground its
       # diagnosis) + the comms standard (its report is CEO-facing) (DRE-1646).
@@ -1805,8 +2030,11 @@ jobs:
           TARGET: ${{ steps.target.outputs.target }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           RETRY: ${{ needs.classify.outputs.retry }}
-          # The bot, not GITHUB_TOKEN: no medic stub grants `pull-requests` read (DRE-8004).
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # An App token, not GITHUB_TOKEN: no medic stub grants
+          # `pull-requests` read (DRE-8004). The read pool's (DRE-11450), or the
+          # worker's when that soft mint failed: this step only reads GitHub;
+          # its writes go to Linear.
+          GH_TOKEN: ${{ steps.reader.outputs.token || steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           # env, not inline (DRE-1996): the branch name is agent-influenced text.
@@ -1885,6 +2113,65 @@ jobs:
           echo "step=$STEP" >> "$GITHUB_OUTPUT"
           echo "diagnosis class: $CLASS, step: ${STEP:-none}"
 
+      # HAS THE PULL REQUEST MOVED PAST THE FAILED RUN? (DRE-10783.) The retry
+      # gate read the head branch's tip before this job started, and the
+      # diagnosis above can take twenty minutes, so the newer head of a
+      # test-first branch can land during it. This step makes the same read
+      # on the same workflow token and asks the same rule (`medic_retry.py
+      # superseded`). On `superseded=true` it writes the rule's one sentence
+      # to this run's summary and as a ::notice::, and every step below that
+      # acts on the card — the resume, the delivery, the two moves, the
+      # question and the receipt — stands down: no move, no note and no
+      # re-run on a card for a failure that no longer describes its pull
+      # request. The diagnosis already spent is the one cost left. A read
+      # that fails is `superseded=false` with a ::warning::, so the diagnosis
+      # is delivered as before. Only for a pull-request run from this
+      # repository; a fork's branch cannot be read here.
+      - name: Has the pull request moved past the failed run?
+        id: moved
+        if: >
+          always() &&
+          github.event.workflow_run.event == 'pull_request' &&
+          github.event.workflow_run.head_repository.full_name == github.repository
+        env:
+          # The workflow token, as the gate's own tip read: a branch ref is a
+          # `contents: read` read, which the stub grants. The bot is kept for
+          # the pull-request reads no stub grants (DRE-8004).
+          GH_TOKEN: ${{ github.token }}
+          # env, not inline (DRE-1996): the branch name is agent-influenced text.
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          TIP_SHA=""
+          if [ -n "$HEAD_BRANCH" ]; then
+            TIP_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$HEAD_BRANCH" --jq .object.sha \
+              2>/dev/null) || TIP_SHA=""
+          fi
+          OUT=$(python3 .bureau-pipeline/scripts/medic_retry.py superseded \
+            --event "$EVENT" --branch "$HEAD_BRANCH" --head-sha "$HEAD_SHA" \
+            --tip-sha "$TIP_SHA" --default-branch "$DEFAULT_BRANCH" \
+            --head-repository "$HEAD_REPOSITORY" --repository "$GITHUB_REPOSITORY" \
+            --run-id "$RUN_ID") || OUT=""
+          SUPERSEDED=$(printf '%s\n' "$OUT" | sed -n 's/^superseded=//p')
+          DETAIL=$(printf '%s\n' "$OUT" | sed -n 's/^detail=//p')
+          if [ "$SUPERSEDED" != true ] || [ -z "$DETAIL" ]; then
+            if [ -z "$OUT" ]; then
+              echo "::warning title=Branch tip not read::Whether the pull request has moved past run ${RUN_ID} could not be decided, so the diagnosis is delivered as it would be."
+            fi
+            echo "superseded=false" >> "$GITHUB_OUTPUT"
+            echo "the pull request's branch has not moved past run ${RUN_ID}, or its tip was not read"
+            exit 0
+          fi
+          echo "superseded=true" >> "$GITHUB_OUTPUT"
+          printf 'detail=%s\n' "$DETAIL" >> "$GITHUB_OUTPUT"
+          printf '%s Failed run: %s\n' "$DETAIL" "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
+          printf '::notice::%s\n' "$DETAIL"
+
       # A PLAN RUN IS RESUMED ONLY IF NOBODY ELSE HAS RE-RUN IT (DRE-9487).
       # This job can take twenty minutes before the resume fires, and in that
       # time a person — or the sweep, once DRE-9492 builds its restart, which
@@ -1929,6 +2216,7 @@ jobs:
           needs.classify.outputs.retry != 'false' &&
           steps.verdict.outputs.step == 'requeue-once' &&
           steps.waiting.outputs.waiting != 'true' &&
+          steps.moved.outputs.superseded != 'true' &&
           (github.event.workflow_run.name != 'Agent Plan' ||
            steps.current.outputs.current == 'true')
         env:
@@ -2062,6 +2350,7 @@ jobs:
         if: >
           always() &&
           steps.waiting.outputs.waiting != 'true' &&
+          steps.moved.outputs.superseded != 'true' &&
           (steps.resume.outputs.resumed != 'true' || steps.target.outputs.kind == 'card')
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
@@ -2175,6 +2464,7 @@ jobs:
           steps.target.outputs.kind == 'card' &&
           steps.verdict.outputs.step == 'send-to-planning' &&
           steps.waiting.outputs.waiting != 'true' &&
+          steps.moved.outputs.superseded != 'true' &&
           github.event.workflow_run.name != 'Agent Plan'
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
@@ -2235,11 +2525,14 @@ jobs:
           steps.target.outputs.kind == 'card' &&
           steps.verdict.outputs.step == 'ask-person' &&
           steps.waiting.outputs.waiting != 'true' &&
+          steps.moved.outputs.superseded != 'true' &&
           github.event.workflow_run.name != 'Agent Plan'
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
-          # The bot, for the pull-request and check-run reads (DRE-8004).
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The read pool's App token, for the pull-request, compare and
+          # check-run reads (DRE-8004, DRE-11450) — the worker's when that soft
+          # mint failed; the hold is written to Linear.
+          GH_TOKEN: ${{ steps.reader.outputs.token || steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           TARGET: ${{ steps.target.outputs.target }}
           # The commit whose checks failed: the failed run's own head.
@@ -2371,6 +2664,7 @@ jobs:
           steps.target.outputs.kind == 'card' &&
           steps.verdict.outputs.step == 'ask-person' &&
           steps.waiting.outputs.waiting != 'true' &&
+          steps.moved.outputs.superseded != 'true' &&
           steps.redmain.outputs.held != 'true' &&
           github.event.workflow_run.name != 'Agent Plan'
         env:
@@ -2472,11 +2766,14 @@ jobs:
            steps.verdict.outputs.step == 'send-to-planning' ||
            steps.verdict.outputs.step == 'fix-path' ||
            steps.verdict.outputs.step == 'ask-person') &&
-          steps.waiting.outputs.waiting != 'true'
+          steps.waiting.outputs.waiting != 'true' &&
+          steps.moved.outputs.superseded != 'true'
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
-          # The bot, for the `fix-path` pull-request read (DRE-8004).
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          # The read pool's App token, for the `fix-path` pull-request read
+          # (DRE-8004, DRE-11450) — the worker's when that soft mint failed;
+          # the receipt is written to Linear.
+          GH_TOKEN: ${{ steps.reader.outputs.token || steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           TARGET: ${{ steps.target.outputs.target }}
           CLASS: ${{ steps.verdict.outputs.class }}
@@ -2597,10 +2894,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
-      # THE GITHUB CALLS READING (DRE-6916): the after point on the main bot,
-      # written as one document and put in the agent-log store over the run's
-      # OIDC login. This job is capped at twenty minutes and has no re-mint, so
-      # the bot's own token is the freshest there is. `always()` +
+      # THE GITHUB CALLS READING (DRE-6916): the after point on the main bot
+      # and the read pool's login (DRE-11450), written as one document and put
+      # in the agent-log store over the run's OIDC login. This job is capped at
+      # twenty minutes and has no re-mint, so each login's own mint is the
+      # freshest token there is. `always()` +
       # `continue-on-error`, and the script exits 0 on every path: keeping a
       # reading never changes the job's conclusion. `--workflow` names this
       # reusable, because inside a called workflow `$GITHUB_WORKFLOW_REF`
@@ -2613,11 +2911,15 @@ jobs:
           GH_CALLS_BOT_APP: ${{ steps.app.outputs.app-slug }}
           GH_CALLS_BOT_INSTALLATION: ${{ steps.app.outputs.installation-id }}
           GH_CALLS_BOT_TOKEN: ${{ steps.app.outputs.token }}
+          GH_CALLS_READER_APP: ${{ steps.reader.outputs.app-slug }}
+          GH_CALLS_READER_INSTALLATION: ${{ steps.reader.outputs.installation-id }}
+          GH_CALLS_READER_TOKEN: ${{ steps.reader.outputs.token }}
         run: |
           python3 .bureau-pipeline/scripts/github_calls_reading.py emit \
             --before "${RUNNER_TEMP:-/tmp}/github-calls-before.json" \
             --out "${RUNNER_TEMP:-/tmp}/github-calls-reading.json" \
             --login "$GH_CALLS_BOT_APP:$GH_CALLS_BOT_INSTALLATION:GH_CALLS_BOT_TOKEN" \
+            --login "$GH_CALLS_READER_APP:$GH_CALLS_READER_INSTALLATION:GH_CALLS_READER_TOKEN" \
             --workflow medic.yml \
             --github-output "$GITHUB_OUTPUT"
 
@@ -2657,7 +2959,13 @@ jobs:
           SCRUB_GITHUB_TOKEN: ${{ github.token }}
           SCRUB_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           SCRUB_BUREAU_APP_ID: ${{ secrets.BUREAU_APP_ID }}
+          SCRUB_BUREAU_APP_ID_2: ${{ secrets.BUREAU_APP_ID_2 }}
+          SCRUB_BUREAU_APP_ID_3: ${{ secrets.BUREAU_APP_ID_3 }}
+          SCRUB_BUREAU_APP_ID_4: ${{ secrets.BUREAU_APP_ID_4 }}
           SCRUB_BUREAU_APP_PRIVATE_KEY: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+          SCRUB_BUREAU_APP_PRIVATE_KEY_2: ${{ secrets.BUREAU_APP_PRIVATE_KEY_2 }}
+          SCRUB_BUREAU_APP_PRIVATE_KEY_3: ${{ secrets.BUREAU_APP_PRIVATE_KEY_3 }}
+          SCRUB_BUREAU_APP_PRIVATE_KEY_4: ${{ secrets.BUREAU_APP_PRIVATE_KEY_4 }}
           SCRUB_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           SCRUB_LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
         run: |

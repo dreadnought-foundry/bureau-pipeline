@@ -466,15 +466,18 @@ def test_the_committed_cap_is_a_positive_whole_number_with_its_pt_time():
     assert doc["why"].strip()
 
 
-def test_the_committed_cap_is_the_ceos_approval_of_the_plan():
-    """No console-signed answer naming a cap is on DRE-9942 or DRE-9938, so
-    the CEO accepted the plan's recommended 70 when he approved DRE-9942 —
-    its move from Green Light to In Progress, 2026-12-09 07:26 PT."""
+def test_the_committed_cap_is_the_ceos_own_number():
+    """The cap was 70 from 2026-12-09 07:26 PT, the plan's recommendation,
+    accepted when the CEO approved DRE-9942. On 2026-12-15 08:38 PT he raised
+    it to 87 by name (DRE-10857), so the epics he had approved could start
+    while 74 were open. The file keeps both: the number now, and where the
+    old one came from."""
     doc = admission.load()
-    assert doc["cap"] == 70
-    assert doc["decided"] == "2026-12-09 07:26 PT"
+    assert doc["cap"] == 87
+    assert doc["decided"] == "2026-12-15 08:38 PT"
     assert doc["decided_by"] == "the CEO"
-    assert "DRE-9942" in doc["why"]
+    assert "DRE-10857" in doc["why"]
+    assert "DRE-9942" in doc["why"] and "70" in doc["why"]
 
 
 def test_load_reads_the_default_path():

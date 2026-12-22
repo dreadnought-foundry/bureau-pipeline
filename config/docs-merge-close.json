@@ -1,0 +1,5 @@
+{
+  "_readme": "The documents close's switch (DRE-11324). Read only through scripts/linear_ops.py docs_merge_close_live. While live is not JSON true, merge_close_ruling never asks the documents case and a no-code card stays open on merge exactly as before. Live, a no-code card that is not a person's step, whose merged pull request changed documents only and was approved at the merged head on its own branch, gets the '✅ Merged, documents only:' note and then moves to Done. A committed file, not a repository variable: both callers (linear-sync's card-done and reconcile's merged-PR backstop) run in every product repo's workflows, and a variable reaches only its own repo.",
+  "live": false,
+  "why": "Off until agent-bureau's relay lane guard (DRE-7327) treats the pipeline's '✅ Merged, documents only:' close as a record. Until then a card this rule closed would be sent back to Queued. The guard change and turning this switch on are separate cards."
+}

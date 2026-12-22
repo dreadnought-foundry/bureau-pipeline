@@ -93,7 +93,7 @@
     "build": "dedupe_dispatch.decide(), asked by dedupe_dispatch.cmd_gate before a build run moves its own card: the build run is skipped and the card stays where it is (DRE-9340)."
   },
   "stamp": "🔒 hold: reason=<code> at=<qualifier or none> lifts=<lift-kind> by=<writer-file>",
-  "lift_line": "🔓 hold lifted: reason=<code> because=<lift-kind or card-closed or operator or triage-repair> by=<writer-file>",
+  "lift_line": "🔓 hold lifted: reason=<code> because=<lift-kind or card-closed or operator or triage-repair or deferral-routed> by=<writer-file>",
   "sites": [
     {
       "file": "scripts/reconcile.py",
@@ -463,12 +463,31 @@
       "file": "scripts/release_deferral.py",
       "scope": "<module>",
       "anchor": "a person finishes it, nothing builds it",
-      "note": "CARD_LABELS: the deferred-release notice card is created in Green Light already held, with no stamp — a person reads it, and the surface's next verified tag closes it Done (DRE-5235), as does a current lap at a tag cut by hand that contains the deferred commit (DRE-7900).",
+      "note": "CARD_LABELS: the deferred-release notice card is created in Green Light already held, with no stamp — a person reads it, and the surface's next verified tag closes it Done (DRE-5235), as does a current lap at a tag cut by hand that contains the deferred commit (DRE-7900). On a surface that declares `infra`, the train itself lifts the hold when the card's newest line becomes routed — one the train deploys by itself — through `hold.lift` with because=deferral-routed, as it turns the card automatic (DRE-11538).",
       "reasons": [
         {
           "reason": "manual",
           "lifts": "manual",
           "tried_first": "none — a person, or a writer creating a card already held, chose it"
+        }
+      ],
+      "readers": [
+        "sweep",
+        "fix-dispatch",
+        "medic",
+        "limit-recovery"
+      ]
+    },
+    {
+      "file": "scripts/release_deferral.py",
+      "scope": "file_deferral",
+      "anchor": "This card now needs a person:",
+      "note": "The turn of an open deferral card to a hand card (DRE-11538): on a surface that declares `infra`, a changed reason whose newest line is deployed by hand, on an open card the train deploys by itself, puts the hold on through `hold.apply` with reason manual — the reason a card filed held already reads — replaces the description with the hand card's and posts the one \"The reason changed.\" comment, whose paragraph opens `This card now needs a person:`. The surface's next verified tag closes it Done, and a later routed line lifts it with because=deferral-routed.",
+      "reasons": [
+        {
+          "reason": "manual",
+          "lifts": "manual",
+          "tried_first": "none — the newest line is one only a person can deploy, so the card is held for a person as a card newly filed for that line is"
         }
       ],
       "readers": [

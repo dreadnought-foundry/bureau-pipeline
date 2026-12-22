@@ -78,9 +78,12 @@ repository checked out at `RELEASE_SHA`. In return:
    The deferral card it files then carries `repo:<repo>`, `no-code` and
    `agent:ops`, without `needs-human`, and tells no one to deploy by hand: a
    hand deploy would change the same stacks the automatic deploy is
-   changing. A card already open from before keeps its words and its label,
-   and the train's one `🚀 infra-deploy-started:` comment on it says that its
-   instruction no longer applies. An open `RELEASE ROLLED BACK:` or `RELEASE
+   changing. An open card follows its newest line (DRE-11538): when its
+   reason changes, a routed line makes it an automatic card and a hand line
+   makes it a hand card, with its label, its description and a comment
+   saying which, and the train's one `🚀 infra-deploy-started:` comment on a
+   card filed with the old instruction says that it no longer applies. An
+   open `RELEASE ROLLED BACK:` or `RELEASE
    BROKEN:` card on the repo, or a Linear read that fails, starts nothing,
    and the next lap tries again. The train is the one owner of every retry
    at a commit, and it decides through `infra_deploy.run_state`: a run that
@@ -88,8 +91,8 @@ repository checked out at `RELEASE_SHA`. In return:
    cancelled deploy is started again, because GitHub cancels a pending
    deploy when a newer train lap queues behind it; and a commit is tried at
    most twice, a deploy the CEO's yes started included, after which the next
-   merge is tried by itself. Of everything a deploy can meet, only a delete
-   waits for the CEO. Every outcome is one `release-train: [<surface>] infra
+   merge is tried by itself. Of everything a deploy can meet, a delete or a
+   replacement that is not routine waits for the CEO. Every outcome is one `release-train: [<surface>] infra
    deploy …` line in the surface job's `Run the surface` step, and a
    dispatch that fails is one more warning, never a red run. A surface that
    declares no `infra` is unchanged.
@@ -131,7 +134,89 @@ this seam) declares no pipeline here and is untouched: it gets the file and no
 Every surface declares a `rollback` command that puts it back, in the data,
 written out. It is not run by anything: it is there so that the person reading
 a red run at 2am does not have to derive it. A surface whose `auto` is true
-declares one; only an `auto: false` surface may leave it null.
+declares one; only an `auto: false` surface may leave it null. What the train
+itself runs to roll a surface back is a different field, `rollback_script`,
+and only on a hand dispatch — the next section.
+
+## Rolling one surface back, by hand (DRE-10627)
+
+The CEO's decision on epic DRE-10224: he ships OR rolls back one surface by
+starting the release train for that surface, and the train never ignores the
+release brake. The train still never rolls back on its own — only a hand
+dispatch naming `rollback_to` does.
+
+**The input.** `rollback_to` is a dispatch input of the stub above, passed
+through to the reusable workflow, and read only beside a non-empty `surface`.
+It names the tag to go back to. `rollback_to` with no `surface` is refused in
+the plan job, naming both inputs, and nothing runs or is recorded. Empty is
+today's hand dispatch, unchanged. A stub that does not declare it makes GitHub
+reject a dispatch that passes it with a 422 before any run.
+
+**The field.** A surface the train may roll back declares `rollback_script` in
+`.github/bureau/release.json` — a path in the caller, or null, checked exactly
+as `script` is: a file the repository does not carry is refused by the schema
+check. A surface without it cannot be rolled back by the train, and a rollback
+asked of it is refused as `no-rollback-script`, naming the field. The
+`rollback` command above is unchanged.
+
+**The brake rule.** Either brake — the repository's `RELEASE_HOLD` or the
+organization's — holds a rollback in the plan job exactly as it holds a
+release: the existing `held` decision, and the script never runs. The surface
+job asks again before it runs anything.
+
+**What else is asked, and what is not.** `rollback_to` must be a tag in one of
+the surface's `tag_series` globs that is OLDER than its newest tag; anything
+else is refused as `rollback-target`, quoting the tag and the newest. The
+train cannot tell which tag is running, so the newest tag is never a target. A
+rollback is NOT held by the surface's spacing, window or `auto` — it cuts no
+tag, and the spacing is the gap between releases — and NOT by green-at-SHA,
+because it releases nothing new.
+
+**What runs.** The `Release <surface>` job checks out the default branch's
+head, assumes the caller's release role exactly as a release does, and runs
+`bash <rollback_script>` in the `Run the surface` step with `VERSION` set to
+`rollback_to`. It cuts no tag and advances nothing. That step holds the job's
+`GH_TOKEN` — `github.token`, carrying the stub's `deployments: write` — which a
+rollback script needs to record its own rollback deployment; agent-bureau's
+console reads that record to mark the rolled-off release rolled back. The
+script's output, both streams in the order written, is the job's log. Exit 0
+records `rolled-back` (a `no-op`: nothing new is live), and the receipt reads
+`release-train: no-op <repo> <surface> — rolled back to <tag>: …`.
+
+**A rollback script may refuse, and the train never overrides that refusal.**
+The console's refuses when a database migration shipped in the versions being
+rolled off. The train hands the script no `ALLOW_SCHEMA_DRIFT` or any other
+override — it removes `ALLOW_SCHEMA_DRIFT` from the script's environment, and
+nothing in the reusable workflow sets one — so a script that exits non-zero
+fails the surface job with its own words, and nothing changes. Which override
+a script honors, and when it is safe, is that script's to say; crossing a
+migration is a person's decision.
+
+**What a `rollback-failed` record offers a person.** Its reason quotes the
+script's `STOP:` line — the first line it printed that opens `STOP:`, verbatim
+— or says its own words are in the run's log. Its hand act says to settle what
+that line names first (an override it names is a person's decision, which the
+train never makes), then run the surface's declared `rollback` from a terminal
+with it. Never the bare `rollback` alone: for the console that is the same
+script, and it stops the same way.
+
+**What a rollback does not undo.** A rollback runs only the surface's
+`rollback_script`: it undoes neither database changes nor infrastructure
+changes the rolled-off releases made. A surface's `infra` path, where it
+declares one, has its own rollback outside this mode.
+
+**What keeps a rollback rolled back: nothing in the train.** A rollback cuts
+no tag and records no hold, so the train's next run that finds a green commit
+newer than the surface's newest tag ships the default branch forward again —
+on an `auto` surface whose train runs on every CI completion, such as
+agent-bureau's `console`, within minutes of the next merge touching its paths.
+Until such a merge, the surface reads `current` and a hand dispatch ships
+nothing, and `rollback_to` cannot name the newest tag, so undoing a rollback
+takes a new merge touching the surface's paths or a person at a terminal. The
+only hold is the release brake (`RELEASE_HOLD`, repository or organization),
+put on AFTER the rollback has landed — never before, because the brake refuses
+the rollback itself — and taken off when the surface should ship forward
+again.
 
 ## The stub, in every repo
 
@@ -161,6 +246,11 @@ on:
         type: string
         required: false
         default: ""
+      rollback_to:
+        description: With surface, roll that surface back to this older tag of its series (DRE-10627).
+        type: string
+        required: false
+        default: ""
 
 permissions:
   id-token: write
@@ -182,6 +272,7 @@ jobs:
     with:
       pipeline_ref: stable
       surface: ${{ inputs.surface }}
+      rollback_to: ${{ inputs.rollback_to }}
 ```
 
 **The train is never stopped, and that is why the trigger is CI completing —
@@ -322,6 +413,38 @@ never prints either value. A stub maps them, one per line from its own
 repository secrets and never with `inherit`, only when its surface publishes a
 phone app. A stub that passes neither hands the train empty strings and runs
 exactly as before, which is why the stub above carries neither.
+
+**The two Slack webhook secrets are optional too, and only the Slack step
+reads them (DRE-11823).** `SLACK_RELEASES_MOBILE_WEBHOOK` and
+`SLACK_RELEASES_WEB_WEBHOOK` are the Slack incoming webhooks of the product's
+release channels, one for its phone app and one for the web. They reach the
+`Post the release to Slack` step's `env:` only — not `Run the surface`, and no
+other step, job or `with:` — and nothing prints either address. A stub maps
+them, one per line from its own repository secrets and never with `inherit`,
+only for a product that wants release posts. A surface opts in by declaring
+`kind` in `release.json`: `mobile` posts with the first secret, `web` with the
+second, and a surface that declares no `kind` is never posted. Once its tag is
+cut and verified, the post names the product, the surface, what it was, the
+tag, the publish time in PT and the release's What's-new titles, under one
+plain `Summary:` line that never says nothing changed (DRE-12132). A `mobile`
+surface's script may leave a `published.json` report beside its run log, in
+`<runner temp>/release-artifacts/<surface>/`, holding
+`{"publish": "update" | "build", "runtime_version": "<text>"}`: `update` is
+posted as a phone update with the runtime it reaches, `build` as a phone
+build, and with no readable report it is a phone release. A post that is
+refused, fails or times out never fails the release. A stub that passes
+neither gets no post, which is why the stub above carries neither. A phone
+build with one What's-new item is posted as:
+
+```
+deltasolv mobile — phone build
+Summary: 1 change people will see, starting with: Pause your day from Home.
+On its way to TestFlight
+Tag: deltasolv-mobile-v1.4.0
+Published: Dec 22, 2026, 4:38 PM PT
+What changed:
+• Pause your day from Home.
+```
 
 **The worker App pair is optional too, and it is what lets a tag cover a
 workflow change (DRE-5949).** `BUREAU_APP_ID` and `BUREAU_APP_PRIVATE_KEY` are

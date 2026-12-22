@@ -1,6 +1,6 @@
 {
-  "cap": 70,
-  "decided": "2026-12-09 07:26 PT",
+  "cap": 87,
+  "decided": "2026-12-15 08:38 PT",
   "decided_by": "the CEO",
-  "why": "The plan of DRE-9942 asked the CEO to set the admission cap and recommended 70: 58 open when the plan was written (35 open person-steps and 23 unproven epics), which leaves room for about 12 starts. He approved that plan without naming another number, so he accepted 70; the time is DRE-9942's move from Green Light to In Progress. No comment from him naming a cap is on DRE-9942 or DRE-9938. scripts/admission.py is the one reader."
+  "why": "The CEO raised the cap from 70 to 87 by name on 2026-12-15 (DRE-10857), so the epics he approved on 2026-12-14 could start: 74 were open that morning (44 open person-steps and 30 unproven epics) and nothing had started under 70. The line opens while the total is under the cap, so 87 leaves 13 of headroom; it does not admit a counted number of epics. Before that the cap was 70 from 2026-12-09 07:26 PT: the plan of DRE-9942 recommended it when 58 were open, and he accepted it by approving that plan without naming another number. scripts/admission.py is the one reader."
 }

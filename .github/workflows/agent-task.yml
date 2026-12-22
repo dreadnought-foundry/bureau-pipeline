@@ -113,31 +113,20 @@ jobs:
     # `dedupe_dispatch.job_names_this_card` — the same matcher plan.yml's own
     # duplicate guard uses, so there is one parse of the convention, not two.
     name: "bureau-card: ${{ github.event.client_payload.identifier }}"
-    # The BUILD lane (DRE-4846): the caller's own CI variable in front of the
-    # long chain, because this job runs the product's test suite and is bounded
-    # by it. On 2026-09-24 four of these runs were SIGKILLed (exit 137) on a
-    # `bureau-mini-light-*` runner — 1 CPU, 2 GB, no swap — at 17-26 minutes:
+    # HEAVY (DRE-4846, DRE-10979): this job runs the product's test suite and is
+    # bounded by it. On 2026-09-24 four of these runs were SIGKILLed (exit 137) on
+    # a `bureau-mini-light-*` runner — 1 CPU, 2 GB, no swap — at 17-26 minutes:
     # portico run 35950845844 attempts 1 and 2, portico fix run 35954619710 and
     # agent-bureau run 36093192182. The first of those had reached
-    # `⏳ 3/5 implementation green` and that work was lost. `BUREAU_CI_RUNS_ON`
-    # is not a new variable: it is the one each repo's own `ci.yml` already
-    # reads (portico and agent-bureau both name `bureau-heavy`), so the
-    # console's pool fail-back — which deletes exactly the three BUREAU_*_RUNS_ON
-    # variables when no runner is online — already covers this lane. A repo that
-    # sets neither variable renders exactly what it rendered before. It asks
-    # RunsOn for a machine AWS cannot take back (DRE-8890): this is among the
-    # longest jobs in the fleet, so a Spot reclaim costs the most here, and the
-    # variable stays on Spot for the repo's CI — a RunsOn label gains
-    # `spot=false` as agent-bureau's `ci.yml` adds it on `push` (DRE-6879),
-    # one that already says `spot=` is used as it stands, and any other value
-    # renders as before. `tests/test_build_runs_on_lane.py` pins it.
-    runs-on: >-
-      ${{ fromJSON(startsWith(fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]')[0], 'runs-on')
-      && !contains(join(fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]'), ','), 'spot=')
-      && (fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]')[1]
-      && format('["{0}","spot=false"]', join(fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]'), '","'))
-      || format('["{0}/spot=false"]', fromJSON(vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]')[0]))
-      || vars.BUREAU_CI_RUNS_ON || vars.BUREAU_RUNS_ON || '["ubuntu-latest"]') }}
+    # `⏳ 3/5 implementation green` and that work was lost. This is among the
+    # longest jobs in the fleet, so on RunsOn the heavy class asks for a machine
+    # AWS cannot take back (`spot=false`, DRE-8890).
+    # Where it runs is the organization's `BUREAU_RUNNER_SWITCH`, never a
+    # repository variable: GitHub's free runner for a public repository,
+    # otherwise RunsOn's on-demand 4-CPU machine at `runs-on`, Blacksmith's
+    # 4-vCPU machine at `blacksmith`, and our own heavy machines at anything
+    # else (DRE-10979, `tests/test_runner_order.py`).
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
     # The total-runtime cap. 45 murdered legitimately long builds mid-work
     # (DRE-2074: DRE-2070's profiling runs were killed at the 45-minute mark
     # 4× while in_progress with fresh ⏳ receipts, and the Report step then
@@ -363,6 +352,28 @@ jobs:
             --out "${RUNNER_TEMP:-/tmp}/github-calls-before.json" \
             --login "$GH_CALLS_WORKER_APP:$GH_CALLS_WORKER_INSTALLATION:GH_CALLS_WORKER_TOKEN" \
             --login "$GH_CALLS_BOT_APP:$GH_CALLS_BOT_INSTALLATION:GH_CALLS_BOT_TOKEN"
+
+      # KEEL'S PACKAGE REGISTRY, FOR A REPOSITORY THAT OPTS IN (DRE-11784).
+      # A repository sets its variable `KEEL_AGENT_READ` to `on`; with it
+      # unset this step is skipped and the run is what it was before. The
+      # script assumes `keel-read-agent-sandbox` from the run's OIDC token
+      # inside one AWS CLI call — no AWS session is left in this job, whose
+      # working-log step signs in as another role — and writes one line to
+      # `$GITHUB_ENV`, `KEEL_INDEX_URL=<address>`, masked first. That one
+      # write reaches the setup script below and all five agent steps; no
+      # `with:` block changes. The agent's shell keeps it only while Claude
+      # Code's subprocess scrub is off, so this file must not set that
+      # action input or that variable (tests/test_keel_agent_read.py).
+      # The lifetime outlasts the job's 120 minutes, inside AWS's 43,200.
+      # Every path exits 0: a refusal is one line, never a stopped build.
+      - name: Sign in to Keel's package registry (opt-in)
+        if: vars.KEEL_AGENT_READ == 'on'
+        continue-on-error: true
+        env:
+          KEEL_CODEARTIFACT_DOMAIN_OWNER: ${{ vars.KEEL_CODEARTIFACT_DOMAIN_OWNER }}
+          KEEL_AWS_REGION: ${{ vars.KEEL_AWS_REGION }}
+        run: |
+          python3 .bureau-pipeline/scripts/keel_agent_read.py --duration-seconds 10800 || true
 
       # Product-specific environment setup (submodules, toolchains, test DB).
       # Optional by design: a repo that needs nothing ships no setup.sh.
@@ -1861,7 +1872,7 @@ jobs:
       # is destroyed with the runner. usage_reading.py keeps that ONE message
       # type (never the transcript: several repos are public) as a small JSON
       # document shaped as the Record's `body_raw`, and the step after it
-      # uploads the file. No contract change, no secret, nothing to deploy.
+      # uploads the file. No contract change, nothing to deploy.
       # The Record's ingestion, its source and event names and the account
       # attribution are the Record card's, and can BACKFILL from these.
       #
@@ -1869,10 +1880,17 @@ jobs:
       # anyone for its 90 days. What it carries — window utilization, reset
       # times, status, overage flags, auth_mode — is the same class of fact
       # execution_result.py already prints to these public logs (total_cost_usd,
-      # num_turns), names no account or credential, and is published
-      # deliberately. The event's unknown fields are NOT: usage_reading.py's
-      # `raw` block is an allowlist, so a field a future SDK adds is dropped
-      # and only its name is reported.
+      # num_turns), and is published deliberately. The event's unknown fields
+      # are NOT: usage_reading.py's `raw` block is an allowlist, so a field a
+      # future SDK adds is dropped and only its name is reported.
+      #
+      # IT ALSO IDENTIFIES THE CREDENTIAL (DRE-12117): `account.credential_fp`
+      # is a short SHA-256 fingerprint of the subscription token the run
+      # signed in with. It cannot be turned back into the token, but it shows
+      # anyone reading the artifact when two runs used the same sign-in. The
+      # CEO accepted that for public repos on 2026-12-22, so a run's cost can
+      # be charged to the subscription that paid. No account name is
+      # published, and the token itself is never written or printed.
       #
       # `always()` + `continue-on-error`: a reading not taken is a log line,
       # never a red build. Gated exactly like the result gate below, so a
@@ -1893,6 +1911,9 @@ jobs:
           # secret; the one fact that says whether this is a subscription
           # reading at all. The account itself stays unattributed.
           CLAUDE_AUTH_MODE: ${{ vars.CLAUDE_AUTH_MODE }}
+          # The token the agent step signed in with, by the same expression.
+          # Read only to fingerprint it; never written or printed.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
           python3 .bureau-pipeline/scripts/usage_reading.py emit \
@@ -2081,6 +2102,20 @@ jobs:
           SCRUB_LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           SCRUB_LINEAR_PLANNER_KEY: ${{ secrets.LINEAR_PLANNER_KEY }}
         run: |
+          # DRE-11784: Keel's registry address, when the sign-in wrote one, and
+          # the bare token cut out of it — the text between `https://aws:`
+          # and the first `@` — because a product's install uses the token
+          # alone. Neither is a `secrets.` value, so neither has an `env:`
+          # line above; a run that did not sign in passes neither.
+          if [ -n "${KEEL_INDEX_URL:-}" ]; then
+            export SCRUB_KEEL_INDEX_URL="$KEEL_INDEX_URL"
+            case "$KEEL_INDEX_URL" in
+              https://aws:*@*)
+                KEEL_AFTER_USER="${KEEL_INDEX_URL#https://aws:}"
+                export SCRUB_KEEL_TOKEN="${KEEL_AFTER_USER%%@*}"
+                ;;
+            esac
+          fi
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
           python3 .bureau-pipeline/scripts/upload_agent_log.py \
               --secrets-env-prefix SCRUB_ \

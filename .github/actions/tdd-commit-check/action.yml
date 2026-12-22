@@ -47,10 +47,11 @@
 # merge; it just loses the fix loop's first-attempt escalation.
 #
 # WHICH REF. Like the other actions here, the caller's `uses:` line takes a
-# LITERAL ref — `@main` for the canary repos (agent-bureau, bureau-pipeline)
-# and `@vN` everywhere else — because a `uses:` reference cannot carry an
-# expression. Repointing it is part of the promotion step. See the README's
-# "Which ref a repo may use".
+# LITERAL ref — the ref the caller's other stubs ride, its `expected_ref` in
+# agent-bureau's config/pipeline-channel.json (`@main` for bureau-pipeline
+# itself) — because a `uses:` reference cannot carry an expression.
+# Repointing it is part of the promotion step. See the README's "Which ref a
+# repo may use".
 #
 # WHAT THIS ACTION MUST NEVER DO: check out dreadnought-foundry/bureau-pipeline.
 # An action cannot receive `pipeline_ref`, so a checkout in here could not be

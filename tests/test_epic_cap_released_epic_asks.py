@@ -310,8 +310,12 @@ class Board:
                 patch.object(epic_cap, "fleet_state", side_effect=self.fleet_state), \
                 patch.object(linear_ops, "get_issue", side_effect=get_issue), \
                 patch.object(reconcile, "card_state", side_effect=lambda i: self.epic_lane), \
+                patch.object(linear_ops, "gql", side_effect=self.gql), \
                 patch.object(linear_ops, "cmd_advance", side_effect=self.advance), \
                 patch.object(linear_ops, "cmd_comment", side_effect=self.comment):
+            # The epic's own blocker is asked first (DRE-11776): its record
+            # and the blocker epic's are this board's, and the blocker is
+            # built out, so the start goes ahead.
             reconcile.start_queued_epics()
 
     # --- reading the board ----------------------------------------------- #

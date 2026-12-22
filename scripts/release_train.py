@@ -85,7 +85,8 @@ lists them in. The brake comes first and CI comes LAST of the gates:
 
 Rules 2-7 are answered from the caller's own checkout and the clock; rule 8
 costs two API reads PER CANDIDATE (the check runs, and the workflow-runs
-record that says which of them gate). Asking it first would spend those
+record that says which of them gate) when the record ties every check suite,
+and at most `DIRECT_RUN_READ_LIMIT` more when it does not (DRE-11486). Asking it first would spend those
 reads on every trigger to discover that nothing changed under any surface's
 paths, and would raise a REFUSAL about a release nobody was going to make.
 So the plan asks `decide()` optimistically at the head first — a surface
@@ -93,9 +94,12 @@ with nothing to release never reads a check — and only then walks the
 candidates to choose the commit, reading each until the first green one; the
 surface's own job asks the same `decide()` once more, for real, on the
 chosen commit inside its own concurrency lane. One function, one set of
-rules — never two copies of the order. The read bound: at most two reads per
-candidate, so a walk that exhausts `WALK_BOUND` costs at most sixty, plus
-the two the surface job spends re-reading the commit it was handed.
+rules — never two copies of the order. The read bound: at most
+2 + `DIRECT_RUN_READ_LIMIT` reads per candidate, so a walk that exhausts
+`WALK_BOUND` costs at most `WALK_BOUND` x (2 + `DIRECT_RUN_READ_LIMIT`)
+(810 today), plus the 2 + `DIRECT_RUN_READ_LIMIT` the surface job spends
+re-reading the commit it was handed. The common case, every suite listed,
+is still two reads per candidate — sixty for a whole walk.
 
 A REFUSAL IS LOUD AND A NO-OP IS NOT. `no-op` and `held` conclude the job
 `success`: they are the train working — and since DRE-3263 that includes a
@@ -248,6 +252,7 @@ import pipeline_act  # noqa: E402 — the `🚀 infra-deploy-started:` receipt (
 import release_decision  # noqa: E402 — the decision, as a message GitHub delivers (DRE-4768)
 import release_deferral  # noqa: E402 — a deferral is loud and files its card (DRE-5235)
 import release_linear  # noqa: E402 — the Linear release every declared surface gets (DRE-3854)
+import release_slack  # noqa: E402 — the release post's hand-off and kinds (DRE-11823)
 import whats_new_release  # noqa: E402 — the release's whats-new.json (DRE-5513, DRE-5516)
 
 #: The clock every window is read on. GitHub's `schedule:` takes UTC only and
@@ -277,10 +282,18 @@ gating_check_runs = merge_gate.gating_check_runs
 TRAIN_WORKFLOW = ".github/workflows/release-train.yml"
 IGNORED_WORKFLOWS = merge_gate.DEFAULT_REVIEW_WORKFLOWS + (TRAIN_WORKFLOW,)
 
+#: The most workflow runs `fetch_checks` reads one by one for a SHA
+#: (DRE-11486): a check run whose suite no run in the commit's listing
+#: carries is tied to the run its `details_url` names, and a run the listing
+#: left out costs one `gh api` read. Past this many the rest stay counted —
+#: fail closed, as an unattributed check run always has.
+DIRECT_RUN_READ_LIMIT = 25
+
 #: How many candidates a walk READS, newest first, before the surface is
 #: too far behind to walk (DRE-3266). It caps commits evaluated, not the
 #: distance to the tag: a surface ninety commits behind whose head's parent
-#: is green costs two reads. Thirty is ~2x the live fixture's twenty.
+#: is green costs two reads when its record ties every suite, and at most
+#: 2 + DIRECT_RUN_READ_LIMIT when it does not. Thirty is ~2x the live fixture's twenty.
 WALK_BOUND = 30
 
 #: The re-arm's wait (DRE-3559). A re-armed run sleeps until the minute its
@@ -445,6 +458,18 @@ SCHEMA: tuple[Field, ...] = (
           "--surface <name>` with `RELEASE_SHA` in the environment and the "
           "identity already assumed. Null only while `auto` is false.",
           nullable=True),
+    Field("rollback_script", "path in the caller, or null",
+          "The surface's own rollback script (DRE-10627), run by the train only "
+          "on a hand dispatch naming the surface and `rollback_to`: called as "
+          "`bash <rollback_script>` with `VERSION` set to `rollback_to` in the "
+          "environment, in a checkout of the default branch, with the identity "
+          "assumed and the job's `GH_TOKEN`. It cuts no tag. The train never "
+          "hands it an override, and a non-zero exit fails the surface job "
+          "with the script's own words. **Optional** — omit it, or declare "
+          "null, and the train never rolls the surface back: a rollback asked "
+          "of it is refused naming this field. Checked as `script` is: a path "
+          "this repository does not carry is refused.",
+          nullable=True, optional=True),
     Field("rollback", "command, or null",
           "The one command that puts the surface back, written out so nobody "
           "has to derive it at 2am. Null only while `auto` is false.",
@@ -483,7 +508,7 @@ SCHEMA: tuple[Field, ...] = (
           "set; `[]` turns the exclusion off. The globs are git's: `**/` "
           "matches any depth, including none.",
           optional=True),
-    Field("node_dir", "directory in the caller",
+    Field("node_dir", "directory in the caller, or null",
           "The directory, relative to the caller's root, whose `.nvmrc` names "
           "the Node major the surface's script needs (DRE-8463). The release "
           "job reads it in `Read the surface's node` and puts that Node on "
@@ -493,9 +518,11 @@ SCHEMA: tuple[Field, ...] = (
           "A failed Node step never stops the train — the script names its "
           "own refusal when Node is wrong. The version is never written "
           "anywhere but that `.nvmrc`. **Optional** — omit it and the surface "
-          "gets no Node step. Never absolute, never `..`, and the schema check "
-          "refuses one with no `.nvmrc` under it.",
-          optional=True),
+          "gets no Node step. Or declare it `null` to say on purpose that the "
+          "script runs no Node (DRE-11490), and the surface gets no Node "
+          "step, the same as when the field is omitted. Never absolute, never "
+          "`..`, and the schema check refuses one with no `.nvmrc` under it.",
+          nullable=True, optional=True),
     Field("infra", "object `{\"script\": \"<path>\"}`",
           "The surface's infrastructure deploy (DRE-10151, epic DRE-10145): "
           "`script` names the caller's infra script, which the shared "
@@ -508,7 +535,49 @@ SCHEMA: tuple[Field, ...] = (
           "missing `script` or a script this repository does not carry is "
           "refused, naming `infra`.",
           optional=True),
+    Field("arch", "`x64` or `arm64`",
+          "The chip the surface's release and infrastructure deploy need "
+          "(DRE-11236). `x64` sends the train's `Release <surface>` job and "
+          "`infra-deploy.yml`'s `deploy` job to an Intel machine: "
+          "Blacksmith's when the organization's `BUREAU_RUNNER_SWITCH` names "
+          "`blacksmith`, RunsOn's at every other value, and never our own "
+          "machines, which are ARM. Where the service it asks for is not "
+          "installed, no machine answers: the job waits until GitHub gives up "
+          "on it, no tag is cut, and the next lap tries again. The plan's "
+          "matrix entry for the surface carries `\"arch\": \"x64\"`, and the "
+          "plan says on its own line where the job is sent. **Optional** — "
+          "omit it, or declare `arm64`, and the surface asks nothing of the "
+          "chip: its jobs run where they ran before. Any other value is "
+          "refused, naming the surface and the value, before a release or "
+          "deploy job starts.",
+          optional=True),
+    Field("kind", "`mobile` or `web`",
+          "What the surface publishes, for the release post in the product's "
+          "Slack channel (DRE-11823): `mobile` is a phone app, `web` a web "
+          "release. Once the tag is cut and verified, the train's "
+          "after-release hook hands the `Post the release to Slack` step the "
+          "release — product, surface, kind, tag, publish time and the "
+          "What's-new items it collected — and the step posts it with the "
+          "caller's `SLACK_RELEASES_MOBILE_WEBHOOK` or "
+          "`SLACK_RELEASES_WEB_WEBHOOK`. A `mobile` surface's script may "
+          "leave `<runner temp>/release-artifacts/<surface>/published.json`, "
+          "`{\"publish\": \"update\" | \"build\", \"runtime_version\": "
+          "\"<text>\"}`, to say whether it was a phone update or a phone "
+          "build; without it the post says phone release. A post that fails "
+          "never fails the release. **Optional** — omit it and the surface is "
+          "never posted. Any other value is refused, naming the surface and "
+          "the value.",
+          optional=True),
 )
+
+#: The chips a surface may declare (DRE-11236). `x64` asks for an Intel
+#: machine; `arm64`, like no `arch` at all, asks for nothing.
+ARCHES = ("x64", "arm64")
+#: The kinds a surface may declare (DRE-11823), each with its own webhook —
+#: the post's own tuple, so the schema and the post never disagree.
+KINDS = release_slack.KINDS
+#: The one chip a runner line reads.
+INTEL = "x64"
 
 REQUIRED_FIELDS = tuple(f.name for f in SCHEMA
                         if f.name != "record" and not f.optional)
@@ -541,6 +610,15 @@ class Surface(NamedTuple):
     #: The infra script the surface's `infra` object names (DRE-10151), or
     #: `""` when it declares none and the train starts no deploy.
     infra: str = ""
+    #: The script a hand-dispatched rollback runs (DRE-10627), or `""` when
+    #: the surface declares none and the train never rolls it back.
+    rollback_script: str = ""
+    #: The chip the surface's jobs need (DRE-11236): `x64`, `arm64`, or `""`
+    #: when it declares none. Only `x64` changes where a job runs.
+    arch: str = ""
+    #: What the surface publishes (DRE-11823): `mobile`, `web`, or `""` when
+    #: it declares none and is never posted to Slack.
+    kind: str = ""
 
 
 class Channel(NamedTuple):
@@ -690,6 +768,11 @@ def surface(name: str, data: dict) -> Surface:
         node_dir=(data["node_dir"] if isinstance(data.get("node_dir"), str)
                   else ""),
         infra=_infra_script(data.get("infra")),
+        rollback_script=(data["rollback_script"]
+                         if isinstance(data.get("rollback_script"), str)
+                         else ""),
+        arch=data["arch"] if data.get("arch") in ARCHES else "",
+        kind=data["kind"] if data.get("kind") in KINDS else "",
     )
 
 
@@ -849,7 +932,18 @@ def _check_surface(name: str, entry: dict, repo_root=None) -> list:
         if not (Path(repo_root) / script).is_file():
             bad("script", f"names {script}, which this repository does not carry")
 
-    if "node_dir" in entry:
+    # Optional, and checked exactly as `script` is (DRE-10627): a string or
+    # null, and — when the caller is read — a file the caller carries.
+    if "rollback_script" in entry:
+        value = entry["rollback_script"]
+        if value is not None and (not isinstance(value, str) or not value):
+            bad("rollback_script", "must be a non-empty string or null")
+        elif repo_root and value and not (Path(repo_root) / value).is_file():
+            bad("rollback_script",
+                f"names {value}, which this repository does not carry")
+
+    # A null says on purpose that the script runs no Node (DRE-11490).
+    if entry.get("node_dir") is not None:
         for said in _node_dir_problems(entry["node_dir"], repo_root):
             bad("node_dir", said)
 
@@ -857,7 +951,34 @@ def _check_surface(name: str, entry: dict, repo_root=None) -> list:
         for said in _infra_problems(entry["infra"], repo_root):
             bad("infra", said)
 
+    if "arch" in entry:
+        for said in _arch_problems(entry["arch"]):
+            bad("arch", said)
+
+    if "kind" in entry and not (isinstance(entry["kind"], str)
+                                and entry["kind"] in KINDS):
+        bad("kind", f"must be `mobile` or `web`, not {entry['kind']!r}")
+
     return problems
+
+
+def _arch_problems(arch) -> list:
+    """What is wrong with a surface's `arch` (DRE-11236), unprefixed: one of
+    `ARCHES`, exactly. `schema` and the `arch` subcommand both read this."""
+    if isinstance(arch, str) and arch in ARCHES:
+        return []
+    return [f"must be `x64` or `arm64`, not {arch!r}"]
+
+
+def intel_note(name: str) -> str:
+    """The one plain line printed for an x64 surface (DRE-11236), by the
+    train's plan and by infra-deploy's `chip` job. It says where the job is
+    sent and what happens where that service is missing; nothing here can
+    tell whether RunsOn is installed in an organization, and nothing tries."""
+    return (f"[{name}] needs an Intel machine: its job asks for Blacksmith's "
+            "when the organization's switch names blacksmith and RunsOn's "
+            "otherwise; where that service is not installed, the job waits for "
+            "a machine and does not start")
 
 
 def _infra_problems(infra, repo_root=None) -> list:
@@ -885,7 +1006,8 @@ def _node_dir_problems(node_dir, repo_root=None) -> list:
     — when the caller is read — a directory whose `.nvmrc` is actually there.
     """
     if not isinstance(node_dir, str) or not node_dir:
-        return ["must be a non-empty string naming a directory in this repository"]
+        return ["must be a non-empty string naming a directory in this "
+                "repository, or null"]
     if not node_dir.isprintable():
         return ["must be one line of printable characters"]
     if PurePosixPath(node_dir).is_absolute():
@@ -946,35 +1068,141 @@ def read_checks(check_runs, workflow_runs=None) -> Checks:
                   read, skipped)
 
 
-def _gh_lines(path: str, jq: str, what: str, sha: str) -> list:
+def _gh_lines(path: str, jq: str, what: str, sha: str, token=None) -> list:
     """`gh api --paginate` streamed one JSON object per line — a bare
-    paginate concatenates whole pages into one unparseable blob."""
+    paginate concatenates whole pages into one unparseable blob. `token`,
+    when given, is the GH_TOKEN this one read is made as."""
     out = subprocess.run(
         ["gh", "api", "--paginate", path, "--jq", jq],
         capture_output=True, text=True,
+        env=None if token is None else {**os.environ, "GH_TOKEN": token},
     )
     if out.returncode != 0:
         raise RuntimeError(f"gh could not read {what} on {sha}: {out.stderr.strip()}")
     return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
 
 
-def fetch_checks(repo: str, sha: str) -> Checks:
+def _unrecorded_suites(check_runs, workflow_runs) -> dict:
+    """`{suite id: run id}` for each check suite no run in the record
+    carries, whose check runs all name one and the same run in their
+    `details_url` (DRE-11486). A suite with a check run that names no run,
+    or whose check runs name more than one, is left out: it stays counted.
+    A check run with no suite id is never here either."""
+    recorded = {r.get("check_suite_id") for r in workflow_runs
+                if r.get("check_suite_id") is not None}
+    named: dict = {}
+    for run in check_runs:
+        suite = (run.get("check_suite") or {}).get("id")
+        if suite is None or suite in recorded:
+            continue
+        m = merge_gate._RUN_URL_RE.search(run.get("details_url") or "")
+        named.setdefault(suite, set()).add(m.group(1) if m else None)
+    return {suite: next(iter(ids)) for suite, ids in named.items()
+            if len(ids) == 1 and None not in ids}
+
+
+def run_ids_to_read(check_runs, workflow_runs,
+                    limit: int = DIRECT_RUN_READ_LIMIT) -> list:
+    """The run ids `fetch_checks` reads directly (DRE-11486, case a — the
+    listing left the run out): those named by unrecorded suites only, not
+    already in the record, distinct, in the order first met, at most
+    `limit`."""
+    listed = {str(r.get("id")) for r in workflow_runs}
+    wanted: list = []
+    for run_id in _unrecorded_suites(check_runs, workflow_runs).values():
+        if run_id not in listed and run_id not in wanted:
+            wanted.append(run_id)
+    return wanted[:limit]
+
+
+def attributed_record(check_runs, workflow_runs, read_runs) -> list:
+    """The workflow-runs record with one entry added per unrecorded suite
+    whose owning run is known (DRE-11486): a copy of that run — its own
+    `path` and `event` — whose `check_suite_id` is the CHECK RUN's suite id,
+    so the classifier finds it by suite as it does every other run.
+
+    The owner is the run the suite's check runs name in their `details_url`,
+    looked up in the record (case b — listed under another suite id, which a
+    run read back would report again, so adding it by its own id would
+    match nothing) and then among `read_runs` (case a — left out of the
+    listing). A suite whose owner is in neither adds nothing and stays
+    counted. The record passed in is never edited."""
+    record = list(workflow_runs)
+    known = list(workflow_runs) + list(read_runs)
+    for suite, run_id in _unrecorded_suites(check_runs, workflow_runs).items():
+        owner = next((r for r in known if str(r.get("id")) == run_id), None)
+        if owner is not None:
+            record.append({**owner, "check_suite_id": suite})
+    return record
+
+
+def _gh_run(repo: str, run_id: str, sha: str, token=None):
+    """One workflow run read directly, or None. Never raises: a read that
+    fails, an answer that does not parse, or a run that is not on `sha`
+    leaves its check runs counted, exactly as before DRE-11486. A refused
+    read says so on stderr with GitHub's own words, so a hold it causes is
+    never silent."""
+    try:
+        out = subprocess.run(
+            ["gh", "api", f"repos/{repo}/actions/runs/{run_id}", "--jq",
+             "{id, name, path, event, status, conclusion, check_suite_id, head_sha}"],
+            capture_output=True, text=True,
+            env=None if token is None else {**os.environ, "GH_TOKEN": token},
+        )
+    except OSError as error:
+        print(f"{TAG}: WARNING could not read workflow run {run_id} on {sha} "
+              f"({error}) — its check runs stay counted", file=sys.stderr)
+        return None
+    if out.returncode != 0:
+        print(f"{TAG}: WARNING could not read workflow run {run_id} on {sha} "
+              f"({(out.stderr or '').strip() or out.returncode}) — its check "
+              "runs stay counted", file=sys.stderr)
+        return None
+    try:
+        run = json.loads(out.stdout)
+    except ValueError:
+        return None
+    if (not isinstance(run, dict) or str(run.get("id")) != str(run_id)
+            or not sha or not str(run.get("head_sha") or "").startswith(sha)):
+        return None
+    return run
+
+
+def fetch_checks(repo: str, sha: str, runs_token=None) -> Checks:
     """Green-at-SHA from GitHub, read ONCE: the check runs on the SHA and the
     workflow-runs record that ties each check suite to the workflow file and
     event that produced it — the two payloads the merge gate reads, in the
     same shapes. There is no loop and no wait; a pending answer is a pending
-    answer."""
+    answer.
+
+    A check run whose suite no listed run carries is tied to the run its
+    `details_url` names before the classifier reads the record (DRE-11486:
+    two jobs of a scheduled Reconcile run held Portico's portals release
+    4h 37m on 2026-12-18). That run is found in the listing, else read
+    directly — at most `DIRECT_RUN_READ_LIMIT` reads per SHA. When every
+    suite is listed, nothing more is read: still two `gh api` reads.
+
+    `runs_token` makes the workflow-runs reads — the listing, and each run
+    read directly — as another identity (DRE-10733): the merge gate's qa-bot
+    token reads checks but holds no Actions access, and the gate's workflow
+    token holds Actions access but not checks. None, the default, reads them
+    all as the ambient GH_TOKEN, as before."""
     # per_page=100 on both: the default page of check runs is 30, and main's
     # head carries ~150, so the one logical read is two pages, not five.
     check_runs = _gh_lines(
         f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
-        ".check_runs[] | {name, status, conclusion, check_suite: {id: .check_suite.id}}",
+        ".check_runs[] | {name, status, conclusion, details_url, check_suite: {id: .check_suite.id}}",
         "the checks", sha)
     workflow_runs = _gh_lines(
         f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
         ".workflow_runs[] | {id, name, path, event, status, conclusion, check_suite_id}",
-        "the workflow runs", sha)
-    return read_checks(check_runs, workflow_runs)
+        "the workflow runs", sha, token=runs_token)
+    read_runs = [run for run in (_gh_run(repo, run_id, sha, token=runs_token)
+                                 for run_id
+                                 in run_ids_to_read(check_runs, workflow_runs))
+                 if run is not None]
+    return read_checks(check_runs,
+                       attributed_record(check_runs, workflow_runs, read_runs))
 
 
 # ---------------------------------------------------------------------------
@@ -2159,10 +2387,20 @@ def run_surface(surface, *, repo_root, sha, before=None, env=None,
             out(f"{TAG}: [{surface.name}] {line}")
 
     if done.returncode != 0:
+        # The train knows the script failed and that no tag was cut — never
+        # what state it left (DRE-11343): CloudFormation may already have
+        # rolled the update back, or left a stack the rollback cannot run
+        # against. So the rollback is named only conditionally, never as the
+        # fix, and the script's own last lines are what say which it was.
+        rollback = (f"if the release left it changed, its rollback is "
+                    f"`{surface.rollback}`"
+                    if (surface.rollback or "").strip()
+                    else "the surface declares no rollback")
         return Decision(
             REFUSE, "script-failed",
             f"{surface.script} exited {done.returncode} — the surface is not "
-            f"released and the rollback is `{surface.rollback}`")
+            f"released and no tag was cut; {rollback} — the script's last "
+            f"lines above say what state it left")
 
     for line in (done.stdout or "").splitlines():
         if line.strip().startswith(DEFERRAL_PREFIX):
@@ -2201,9 +2439,145 @@ def run_surface(surface, *, repo_root, sha, before=None, env=None,
                     tag=after)
 
 
+# ---------------------------------------------------------------------------
+# The failure stop (DRE-11343)
+# ---------------------------------------------------------------------------
+
+#: The codes `run_surface` returns once the script has RUN and failed — the
+#: only refusals the failure stop counts. Every refusal that comes before any
+#: script runs (`ci-red`, `ci-absent`, `walk-bound`, `unreadable`) is skipped:
+#: every `refuse` is a `failure` status, so a count by state would let two red
+#: CI runs halt a product.
+FAILED_RELEASES = ("script-failed", "no-tag", "tag-not-annotated",
+                   "tag-elsewhere")
+#: The one code that counts as a successful release and clears the stop.
+SUCCESSFUL_RELEASE = "released"
+#: How many pages of decision records the stop reads, newest first, before it
+#: gives up: the plan records a no-op for every surface on almost every run,
+#: so the history is long. 3 pages of 100 is at most 300 records, 3 reads.
+FAILURE_STOP_PAGES = 3
+FAILURE_STOP_PER_PAGE = 100
+#: How many failed releases in a row stop a surface.
+FAILURE_STOP_AFTER = 2
+
+
+class FailureStop(NamedTuple):
+    """What the stop read: the counted records it found, newest first, as
+    `(run_id, code)`, and — when it has nothing to stand on — the one line
+    that says why the surface is tried as today."""
+
+    counted: tuple
+    note: str = ""
+
+    @property
+    def stopped(self) -> bool:
+        return (len(self.counted) >= FAILURE_STOP_AFTER
+                and all(code in FAILED_RELEASES
+                        for _, code in self.counted[:FAILURE_STOP_AFTER]))
+
+
+def _payload(deployment):
+    """A deployment's payload as a dict, or `None`. GitHub answers with the
+    object it was given, but a payload posted as a string comes back as one."""
+    if not isinstance(deployment, dict):
+        return None
+    payload = deployment.get("payload")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return None
+    return payload if isinstance(payload, dict) else None
+
+
+def counted_release(deployment, surface_name: str):
+    """`(run_id, code)` when this decision record counts toward the stop —
+    a failed or a successful release of this surface, phase `release` —
+    and `None` for every other record, which neither counts nor resets."""
+    payload = _payload(deployment)
+    if payload is None:
+        return None
+    if payload.get("surface") != surface_name or payload.get("phase") != "release":
+        return None
+    code = payload.get("code")
+    if code not in FAILED_RELEASES and code != SUCCESSFUL_RELEASE:
+        return None
+    return (payload.get("run_id"), code)
+
+
+def read_failure_stop(surface_name: str, page, *,
+                      pages: int = FAILURE_STOP_PAGES) -> FailureStop:
+    """Read the stop from the train's own decision records: `page(n)` answers
+    page `n` of the decision deployments, newest first. The read ends at the
+    second counted record, at a page shorter than a full one (the end of the
+    history), or after `pages` pages, whichever comes first.
+
+    Never remembered and never fail-closed: whatever `page` raises is a stop
+    that stands on nothing, and the surface is tried as today.
+    """
+    counted: list = []
+    read = 0
+    try:
+        for n in range(1, pages + 1):
+            records = page(n)
+            if not isinstance(records, list):
+                raise RuntimeError(f"page {n} is not a list of deployments")
+            for deployment in records:
+                read += 1
+                found = counted_release(deployment, surface_name)
+                if found is None:
+                    continue
+                counted.append(found)
+                if len(counted) == FAILURE_STOP_AFTER:
+                    return FailureStop(tuple(counted))
+            if len(records) < FAILURE_STOP_PER_PAGE:
+                break
+    except Exception as error:  # noqa: BLE001 — a failed read stops nothing
+        return FailureStop(tuple(counted), (
+            f"the failure stop could not be read ({_why(error)}) — "
+            f"{surface_name} is tried as today"))
+    bound = (f", the bound of {pages} pages" if read >= pages * FAILURE_STOP_PER_PAGE
+             else "")
+    return FailureStop(tuple(counted), (
+        f"the failure stop read {read} decisions{bound} and found fewer than "
+        f"two releases of {surface_name} — {surface_name} is tried as today"))
+
+
+def failure_stop_decision(surface_name: str, stop: FailureStop, *,
+                          repo: str) -> Decision:
+    """The refusal a stopped surface gets: it names the two failed releases,
+    oldest first, and the hand dispatch that re-arms it."""
+    older, newer = stop.counted[1], stop.counted[0]
+    return Decision(
+        REFUSE, "repeat-failure",
+        f"{surface_name} stopped after two failed releases in a row — "
+        f"run {older[0]} ({older[1]}) and run {newer[0]} ({newer[1]}); a run "
+        f"started by hand naming this surface tries once: gh workflow run "
+        f"release-train.yml --repo {repo} -f surface={surface_name}")
+
+
+def fetch_decision_page(repo: str, page: int) -> list:
+    """Page `page` of the train's decision deployments, newest first — one
+    `gh api` read under the release job's own `GH_TOKEN`. A `RuntimeError`
+    on refusal, which the stop reports and steps past."""
+    path = (f"repos/{repo}/deployments?environment=release-train"
+            f"&task=release-train-decision&per_page={FAILURE_STOP_PER_PAGE}"
+            f"&page={page}")
+    out = subprocess.run(["gh", "api", path], capture_output=True, text=True,
+                         stdin=subprocess.DEVNULL)
+    if out.returncode != 0:
+        raise RuntimeError(f"gh could not read the decision deployments: "
+                           f"{(out.stderr or '').strip() or out.returncode}")
+    text = (out.stdout or "").strip()
+    try:
+        return json.loads(text) if text else []
+    except ValueError as error:
+        raise RuntimeError(f"the decision deployments are not JSON: {error}")
+
+
 def release(surface, *, repo, repo_root, sha, now, checks, brake=None,
             dispatched=False, env=None, out=print, on_released=None,
-            on_decided=None, re_arm=None) -> Decision:
+            on_decided=None, re_arm=None, decisions=None) -> Decision:
     """Decide about ONE surface with the real checks, then act — and print the
     one receipt line either way.
 
@@ -2233,6 +2607,14 @@ def release(surface, *, repo, repo_root, sha, now, checks, brake=None,
     rides after the decision's own sentence in what `on_decided` records and
     what the receipt prints, exactly as the plan shows a spacing re-arm; the
     decision this returns is the one made, its act and code unchanged.
+
+    `decisions(page)` is the failure stop's read (DRE-11343): page `page` of
+    the train's own decision deployments, newest first (`fetch_decision_page`
+    in the CLI). Asked only once the rules and green-at-SHA have said the
+    surface would release, and immediately before its script: when the
+    surface's two newest counted records are failed releases, it is refused
+    `repeat-failure` and the script is never called. A hand dispatch naming
+    the surface (`dispatched`) skips it and tries once. `None` reads nothing.
     """
     tag, tag_at = newest_tag(repo_root, surface.tag_series)
     lag = lag_state(repo_root, tag, sha, surface.paths, ignore=surface.ignore)
@@ -2245,6 +2627,12 @@ def release(surface, *, repo, repo_root, sha, now, checks, brake=None,
         settled = checks() if callable(checks) else checks
         decision = decide(surface, now, tag_at, lag, settled, brake,
                           dispatched=dispatched)
+    if decision.releases and decisions is not None and not dispatched:
+        stop = read_failure_stop(surface.name, decisions)
+        if stop.stopped:
+            decision = failure_stop_decision(surface.name, stop, repo=repo)
+        elif stop.note:
+            out(f"{TAG}: [{surface.name}] {stop.note}")
     if decision.releases:
         decision = run_surface(surface, repo_root=repo_root, sha=sha,
                                before=tag, env=env, out=out, now=now)
@@ -2273,7 +2661,8 @@ def release(surface, *, repo, repo_root, sha, now, checks, brake=None,
 
 
 def plan(data, *, repo_root, head, now, brake=None, dispatched_surface=None,
-         checks_for=None, channel_for=None, repo="", bound=WALK_BOUND):
+         checks_for=None, channel_for=None, repo="", bound=WALK_BOUND,
+         rollback_to=""):
     """Every declared surface, what the train does about it, and — for each
     that releases — WHICH commit (`Decision.sha`).
 
@@ -2288,6 +2677,10 @@ def plan(data, *, repo_root, head, now, brake=None, dispatched_surface=None,
     (surface, head)` — `fetch_channel` against `repo` unless a test hands in
     its own — and a reader that raises is reported as UNKNOWN, never as a
     green: the row releases nothing, so it warns rather than refuses.
+
+    `rollback_to` beside `dispatched_surface` plans a rollback of that one
+    surface instead (DRE-10627): `rollback_decision`, and no walk — a
+    selected rollback carries the head as its commit.
     """
     if checks_for is None:
         checks_for = lambda sha: fetch_checks(repo, sha)  # noqa: E731
@@ -2296,6 +2689,11 @@ def plan(data, *, repo_root, head, now, brake=None, dispatched_surface=None,
     out = []
     for name, entry in surfaces(data).items():
         if dispatched_surface and name != dispatched_surface:
+            continue
+        if rollback_to and dispatched_surface:
+            out.append((entry, rollback_decision(
+                entry, repo_root=repo_root, target=rollback_to, head=head,
+                brake=brake)))
             continue
         channel = None
         if entry.record == "channel" and brake is None:
@@ -2329,9 +2727,162 @@ def plan(data, *, repo_root, head, now, brake=None, dispatched_surface=None,
 
 def matrix(planned) -> list:
     """The surfaces that get a job — one lane each, at the commit the plan
-    chose for it, and nothing else runs."""
-    return [{"surface": entry.name, "sha": decision.sha}
+    chose for it, and nothing else runs. An x64 surface's entry also carries
+    `"arch": "x64"`, which the `release` job's runner line reads as
+    `matrix.arch` (DRE-11236); every other entry is exactly `{surface, sha}`."""
+    return [{"surface": entry.name, "sha": decision.sha,
+             **({"arch": INTEL} if entry.arch == INTEL else {})}
             for entry, decision in planned if decision.releases]
+
+
+# ---------------------------------------------------------------------------
+# A rollback, by hand, for one surface (DRE-10627)
+# ---------------------------------------------------------------------------
+
+#: The line a rollback script opens with when it refuses — the console's,
+#: when a database migration shipped in the versions being rolled off. The
+#: first one it prints is quoted verbatim in the `rollback-failed` record.
+STOP_PREFIX = "STOP:"
+
+#: What a `rollback-failed` reason says when the script printed no `STOP:`.
+ROLLBACK_OWN_WORDS = "its own words are in this run's log"
+
+#: The overrides a rollback script may honor and the train never hands it.
+#: Which override a script honors, and when it is safe, is the script's to
+#: say; crossing a migration is a person's decision, never the train's.
+NEVER_HANDED = ("ALLOW_SCHEMA_DRIFT",)
+
+
+def series_tags(repo_root, series) -> list:
+    """Every tag across ALL the surface's globs, newest first — the order
+    `newest_tag` reads, so `series_tags(...)[0]` is always its answer."""
+    listing = _git(repo_root, "for-each-ref", "--sort=-creatordate",
+                   "--format=%(refname:short)", "refs/tags")
+    return [name for name in listing.splitlines()
+            if any(fnmatch.fnmatch(name, glob) for glob in series)]
+
+
+def rollback_decision(surface, *, repo_root, target: str, head: str,
+                      brake=None) -> Decision:
+    """What the train does about a hand dispatch naming `surface` and
+    `rollback_to` — asked by the plan, and again inside the surface's lane.
+
+    The brake holds it exactly as it holds a release (`held`). Then
+    `rollback_to` must be a tag of the surface's series OLDER than its newest
+    — the train cannot tell which tag is running, so the newest is never a
+    target — and the surface must declare a `rollback_script`. Nothing else
+    holds it: not the spacing (the gap between releases, and a rollback cuts
+    no tag), not the window or `auto` (a hand dispatch), and not green-at-SHA
+    (it releases nothing new). `target` is matched exactly, never trimmed.
+    """
+    if brake is not None:
+        since = f" (set {brake})" if brake else " (no date set on the switch)"
+        return Decision(
+            HELD, "held",
+            f"the fleet brake {ENV_HOLD} is set{since} — {surface.name} "
+            f"rolls nothing back until it is cleared")
+
+    tags = series_tags(repo_root, surface.tag_series)
+    newest = tags[0] if tags else None
+    if target not in tags[1:]:
+        series = ", ".join(surface.tag_series)
+        if newest is None:
+            why = f"{series} holds no tag at all"
+        elif target == newest:
+            why = (f"`{target}` IS the newest — the train cannot tell which "
+                   f"tag is running, so it never names the newest")
+        else:
+            why = f"no tag of {series} is named `{target}`"
+        return Decision(
+            REFUSE, "rollback-target",
+            f"{surface.name} is not rolled back to `{target}`: `rollback_to` "
+            f"must name a tag of {series} older than its newest tag "
+            f"`{newest or 'none'}`, and {why}")
+
+    if not surface.rollback_script:
+        return Decision(
+            REFUSE, "no-rollback-script",
+            f"{surface.name} declares no `rollback_script`, so the train has "
+            f"nothing to roll it back to `{target}` with — its declared "
+            f"`rollback` is a person's command")
+
+    return Decision(
+        RELEASE, "rollback",
+        f"{surface.name} rolls back to {target} from {newest} at "
+        f"{head[:7]}, running {surface.rollback_script} — a rollback cuts no "
+        f"tag, so the spacing, the window, `auto` and green-at-SHA do not "
+        f"hold it; only the brake does",
+        sha=head)
+
+
+def rollback_env(base, *, version: str, surface_name: str) -> dict:
+    """The environment the rollback script is handed: the step's own, with
+    `VERSION` set — and never an override (`NEVER_HANDED`)."""
+    env = {key: value for key, value in dict(base).items()
+           if key not in NEVER_HANDED}
+    env["VERSION"] = version
+    env["RELEASE_SURFACE"] = surface_name
+    return env
+
+
+def run_rollback(surface, *, repo_root, target: str, newest, env=None,
+                 out=print) -> Decision:
+    """Run the surface's `rollback_script` with `VERSION=<target>`.
+
+    Both streams are read as ONE, in the order the script wrote them, and
+    every line is the job's log. Exit 0 is `rolled-back` — a `no-op`, never a
+    `release`: no tag is cut and nothing new is live. Any other exit is the
+    script's own refusal, `rollback-failed`, which the train never overrides;
+    its reason quotes the first line that opens `STOP:`, read the way
+    `run_surface` reads a `deferred:` line.
+    """
+    done = subprocess.run(
+        ["bash", str(Path(repo_root) / surface.rollback_script)],
+        cwd=str(repo_root), text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        env=rollback_env(env if env is not None else os.environ,
+                         version=target, surface_name=surface.name),
+    )
+    lines = (done.stdout or "").splitlines()
+    for line in lines:
+        out(f"{TAG}: [{surface.name}] {line}")
+
+    if done.returncode != 0:
+        stop = next((line.strip() for line in lines
+                     if line.strip().startswith(STOP_PREFIX)), None)
+        return Decision(
+            REFUSE, "rollback-failed",
+            f"{surface.rollback_script} exited {done.returncode} — "
+            f"{surface.name} was not rolled back to {target}: "
+            f"{stop or ROLLBACK_OWN_WORDS}")
+    return Decision(
+        NO_OP, "rolled-back",
+        f"rolled back to {target}: {surface.rollback_script} exited 0 and "
+        f"{surface.name} was put back from {newest} — no tag was cut, so the "
+        f"next green commit newer than {newest} touching its paths ships it "
+        f"forward again; only the brake {ENV_HOLD} keeps it here")
+
+
+def rollback(surface, *, repo, repo_root, sha, target: str, brake=None,
+             env=None, out=print, on_decided=None) -> Decision:
+    """The surface job's half of a rollback: ask `rollback_decision` again
+    with a fresh read of the tags and the brake, run the script when it still
+    says `rollback`, record the outcome once through `on_decided` (guarded as
+    `release()` guards it), and print the one receipt line last."""
+    decision = rollback_decision(surface, repo_root=repo_root, target=target,
+                                 head=sha, brake=brake)
+    if decision.releases:
+        newest = series_tags(repo_root, surface.tag_series)[0]
+        decision = run_rollback(surface, repo_root=repo_root, target=target,
+                                newest=newest, env=env, out=out)
+    if on_decided is not None:
+        try:
+            on_decided(decision)
+        except Exception as error:  # noqa: BLE001 — a report never fails a run
+            out(f"{TAG}: [{surface.name}] WARNING the decision message failed "
+                f"({error}) — the decision itself is unaffected")
+    out(decision.receipt(repo, surface.name, sha))
+    return decision
 
 
 # ---------------------------------------------------------------------------
@@ -2401,10 +2952,9 @@ def _note_started(*, key: str, surface: str, sha: str, url: str) -> str:
         f"{opener}\n\n"
         f"The {surface} infrastructure deploy started by itself at {short}, "
         f"from GitHub Actions: {url}\n\n"
-        "No one needs to run anything. No one should run `deploy.sh` or any "
-        "other hand deploy for this release, because it would change the same "
-        "stacks the automatic deploy is changing. Only a delete would stop it, "
-        "and then the CEO is asked on a card of its own.")
+        "No one needs to run anything. No one should run a hand deploy for "
+        "this release, because it would change the same stacks the automatic "
+        f"deploy is changing. {release_deferral.INFRA_STOPS}")
     if release_deferral.HAND_TOOL in (found.get("description") or ""):
         detail += (
             "\n\nThis card's instruction to run the tool it names no longer "
@@ -2512,6 +3062,18 @@ def _why(error: BaseException) -> str:
 # The document, rendered from the schema
 # ---------------------------------------------------------------------------
 
+#: The made-up phone build whose post `render_markdown` shows (DRE-12132).
+#: `standards/release-train.md` shows the same one.
+SAMPLE_HANDOFF = {
+    "product": "deltasolv", "surface": "mobile", "kind": "mobile",
+    "tag": "deltasolv-mobile-v1.4.0", "shipped": "2026-12-22T16:38:05-08:00",
+    "items": [{"kind": "new", "audience": "everyone",
+               "title": "Pause your day from Home.", "body": ""}],
+    "collected": True,
+}
+SAMPLE_REPORT = {"publish": "build"}
+
+
 def render_markdown() -> str:
     out: list[str] = []
     w = out.append
@@ -2536,6 +3098,7 @@ def render_markdown() -> str:
         "paths": ["<dir>/"],
         "script": "infra/release-<name>.sh",
         "rollback": "make rollback-<name> VERSION=<tag>",
+        "rollback_script": "infra/rollback-<name>.sh",
         "spacing_minutes": 30,
         "auto": False,
         "identity": "<role name>",
@@ -2639,6 +3202,25 @@ def render_markdown() -> str:
         "the one `WARNING the after-release step failed` line."
     )
     w("")
+    w("## The Slack post")
+    w("")
+    w(
+        "**DRE-11823, DRE-12132.** A surface that declares `kind` has each "
+        "release posted in its product's Slack channel. The post's second "
+        "line is a plain summary, built only from the hand-off and the "
+        "phone release's report: how many changes people will see and the "
+        "first one, or that the release lists none, or that no summary is "
+        "available. It never says that nothing changed, because an empty "
+        "list looks the same for a first release, for skipped changes and "
+        "for work behind the scenes, and the run log says which it was. "
+        f"Only a phone build adds `{release_slack.ON_ITS_WAY}`. A phone "
+        "build with one item reads:"
+    )
+    w("")
+    w("```")
+    w(release_slack.message(SAMPLE_HANDOFF, SAMPLE_REPORT))
+    w("```")
+    w("")
     w("## A sandbox, beside production")
     w("")
     w(
@@ -2726,8 +3308,13 @@ def render_markdown() -> str:
         "run's log names the chosen commit and every commit stepped past with "
         "its reason. The head that was stepped past rides the train its own "
         "CI completion fires. Two reads per candidate (the check runs and the "
-        "workflow-runs record that says which of them gate), so a walk that "
-        f"exhausts the bound costs at most {2 * WALK_BOUND} reads."
+        "workflow-runs record that says which of them gate) when that record "
+        "ties every check suite, and at most "
+        f"{DIRECT_RUN_READ_LIMIT} more (`DIRECT_RUN_READ_LIMIT`) when it does "
+        "not, one per workflow run the record left out — so a walk that "
+        "exhausts the bound costs at most "
+        f"{WALK_BOUND * (2 + DIRECT_RUN_READ_LIMIT)} reads, and "
+        f"{2 * WALK_BOUND} when every suite is listed."
     )
     w("")
     w("| Order | Decision | Act | Says |")
@@ -2771,13 +3358,16 @@ def render_markdown() -> str:
     )
     w("")
     w(
-        "**Two runs are deliberately not recorded**, because neither decides "
+        "**Three runs are deliberately not recorded**, because none decides "
         "anything per surface. The first is a run whose triggering CI run did "
         "not conclude `success`: the train no-ops in the plan job's own shell "
         "with an empty matrix, before any surface is read, and the Record "
         "already holds that CI run's own failure. The second is the `channel` "
         "command `promote-channel.yml` runs — it prints where the channel "
-        "stands and promotes it, and it is not a train run."
+        "stands and promotes it, and it is not a train run. The third is a "
+        "dispatch naming `rollback_to` with no `surface` (DRE-10627): it "
+        "names no surface to decide about, so the plan prints the refusal "
+        "naming both inputs and exits 1 before any surface is read."
     )
     w("")
     w("## A deferral is loud, and owes one card")
@@ -2840,10 +3430,12 @@ def render_markdown() -> str:
         "the re-arm uses. The deferral card it files then carries "
         "`repo:<repo>`, `no-code` and `agent:ops`, without `needs-human`, "
         "and tells no one to deploy by hand: a hand deploy would change the"
-        " same stacks the automatic deploy is changing. A card already open"
-        " from before keeps its words and its label, and the train's one `🚀"
-        " infra-deploy-started:` comment on it says that its instruction no"
-        " longer applies. An open `RELEASE ROLLED BACK:` or `RELEASE "
+        " same stacks the automatic deploy is changing. An open card follows"
+        " its newest line (DRE-11538): when its reason changes, a routed line"
+        " makes it an automatic card and a hand line makes it a hand card, "
+        "with its label, its description and a comment saying which, and the"
+        " train's one `🚀 infra-deploy-started:` comment on a card filed with"
+        " the old instruction says that it no longer applies. An open `RELEASE ROLLED BACK:` or `RELEASE "
         "BROKEN:` card on the repo, or a Linear read that fails, starts "
         "nothing, and the next lap tries again. The train is the one owner "
         "of every retry at a commit, and it decides through "
@@ -2853,11 +3445,53 @@ def render_markdown() -> str:
         "newer train lap queues behind it; and a commit is tried at most "
         "twice, a deploy the CEO's yes started included, after which the "
         "next merge is tried by itself. Of everything a deploy can meet, "
-        "only a delete waits for the CEO. Every outcome is one "
+        "a delete or a replacement that is not routine waits for the CEO. "
+        "Every outcome is one "
         "`release-train: [<surface>] infra deploy …` line in the surface "
         "job's `Run the surface` step, and a dispatch that fails is one "
         "more warning, never a red run. A surface that declares no `infra` "
         "is unchanged."
+    )
+    w("")
+    w("## A rollback, by hand, for one surface")
+    w("")
+    w(
+        "**DRE-10627, epic DRE-10224.** The train rolls a surface back only "
+        "when a hand dispatch names it: `surface` and `rollback_to`, the tag "
+        "to go back to. It never rolls back on its own. The plan reads the "
+        f"brake first — under `{ENV_HOLD}`, the repository's or the "
+        "organization's, a rollback is `held` and nothing runs — then "
+        "requires `rollback_to` to be a tag of the surface's series older "
+        "than its newest, and the surface to declare a `rollback_script`. "
+        "Nothing else holds it: not the spacing, the window or `auto`, and "
+        "not green-at-SHA, because a rollback cuts no tag and releases "
+        "nothing new. `rollback_to` with no `surface` is refused naming both "
+        "inputs, and a dispatch with `rollback_to` empty is the ordinary hand "
+        "dispatch."
+    )
+    w("")
+    w(
+        "The `Release <surface>` job checks out the default branch's head, "
+        "assumes the caller's release role, asks the same rule again, and "
+        "runs `bash <rollback_script>` in the `Run the surface` step with "
+        "`VERSION=<rollback_to>` and the job's `GH_TOKEN` — what the script "
+        f"writes its own rollback deployment with. The train hands it no "
+        f"override (`{'`, `'.join(NEVER_HANDED)}` is removed from its "
+        "environment), cuts no tag and advances nothing. Its output, both "
+        "streams in the order written, is the job's log; exit 0 records "
+        "`rolled-back`, and any other exit fails the job and records "
+        f"`rollback-failed`, whose reason quotes the first `{STOP_PREFIX}` "
+        "line the script printed."
+    )
+    w("")
+    w(
+        "**Nothing in the train keeps a rollback in place.** The newest tag "
+        "is still the rolled-off one and contains the head, so the surface "
+        "reads `current` and a hand dispatch ships nothing — and `rollback_to` "
+        "can never name the newest tag — until a new merge touches the "
+        "surface's paths, when the next green commit ships it forward again. "
+        f"The only hold is the brake, put on after the rollback lands. "
+        "`standards/release-train.md` says what a rollback does not undo."
     )
     w("")
     w("## The trigger, and what the stub must declare")
@@ -2894,6 +3528,10 @@ def render_markdown() -> str:
     w("        type: string")
     w("        required: false")
     w('        default: ""')
+    w("      rollback_to:")
+    w("        type: string")
+    w("        required: false")
+    w('        default: ""')
     w("")
     w("permissions:")
     w("  actions: write")
@@ -2921,6 +3559,28 @@ def render_markdown() -> str:
         "default branch's head without being about it, and are ignored by "
         "that origin — never by name. Every no-op and refusal line names what "
         "was read and what was ignored, by producing workflow file."
+    )
+    w("")
+    w(
+        "**DRE-11486.** GitHub's `actions/runs?head_sha=` listing does not "
+        "always tie a check run to its run: it can leave a new run out, or "
+        "list it under a `check_suite_id` its check runs do not carry. On "
+        "2026-12-18 two jobs of a scheduled Reconcile run, `call / arm` and "
+        "`call / sweep`, were counted that way and held Portico's portals "
+        "release for 4h 37m. So before the classifier reads the record, "
+        "`fetch_checks` ties each check run whose suite no listed run carries "
+        "to the run its `details_url` names: the listed run with that id, "
+        "else one direct read of `actions/runs/<id>`, at most "
+        f"{DIRECT_RUN_READ_LIMIT} per SHA (`DIRECT_RUN_READ_LIMIT`). It adds "
+        "a copy of that run to the record under the check run's own suite "
+        "id, keeping the run's `path` and `event`, and the classifier decides "
+        "as it does for every other run. A check run with no suite, a "
+        "`details_url` that names no run, a suite whose check runs name more "
+        "than one run, a direct read that fails, a run read back that is not "
+        "on the commit, and a read past the limit all stay counted, as "
+        "before. When every suite is listed, nothing more is read. The "
+        "infrastructure deploy's green-at-SHA gate calls the same "
+        "`fetch_checks`, so it gets the same answer."
     )
     w("")
     w("## A no-op that names a minute re-arms itself")
@@ -3044,6 +3704,19 @@ _ORDER = (
      f"{WALK_BOUND} candidates read newest-first and none green, with more "
      "behind them — the surface is too far behind to walk; release it by "
      "hand, or raise the bound"),
+    ("repeat-failure", REFUSE,
+     "asked in the surface's own `Release <surface>` job, after the rules "
+     "above and green-at-SHA said it would release and before its script "
+     "runs (DRE-11343): the surface's two newest counted decision records "
+     "are both failed releases (`script-failed`, `no-tag`, "
+     "`tag-not-annotated`, `tag-elsewhere`), so the script is not called. "
+     "Only `released` and those four count, phase `release`; every other "
+     "record, this one included, is skipped. The line names the two failed "
+     "runs and the hand dispatch naming the surface that tries once — the "
+     "train's own wake-up, a `schedule` and a `workflow_run` all get the "
+     f"stop. The records are read newest first, at most {FAILURE_STOP_PAGES} "
+     f"pages of {FAILURE_STOP_PER_PAGE}; a read that fails or finds fewer "
+     "than two releases stops nothing and says so in one line"),
     ("deferred", NO_OP, "the script exited 0 printing `deferred: …` — the "
                         "deployment is owed to a person, and that is not a "
                         "failure; a line that ends `— re-arm in <N> minutes` "
@@ -3051,6 +3724,31 @@ _ORDER = (
                         "any other warns and files its card (DRE-5235)"),
     ("released", RELEASE, "the script ran and the train verified the annotated "
                           "tag it cut at the released commit"),
+    # A rollback by hand (DRE-10627): asked only of a dispatch naming
+    # `surface` AND `rollback_to`, after the brake.
+    ("rollback", RELEASE,
+     "a hand dispatch naming `surface` and `rollback_to`, with the brake off, "
+     "a target that is a tag of the surface's series older than its newest, "
+     "and a declared `rollback_script` (DRE-10627): the plan selects the "
+     "surface for its `Release <surface>` job at the head and records "
+     "nothing, as for a release it selects. Neither the spacing, the window, "
+     "`auto` nor green-at-SHA holds it — a rollback cuts no tag and releases "
+     "nothing new — and under the brake it is `held`, as a release is"),
+    ("rolled-back", NO_OP,
+     "the surface job ran `rollback_script` with `VERSION=<rollback_to>` and "
+     "it exited 0 — no tag is cut, so the surface reads `current` until a "
+     "new merge touches its paths, and that merge ships it forward again"),
+    ("rollback-failed", REFUSE,
+     "`rollback_script` exited non-zero — its own refusal, which the train "
+     "never overrides; the reason quotes the first line it printed that "
+     f"opens `{STOP_PREFIX}`, or says {ROLLBACK_OWN_WORDS}"),
+    ("rollback-target", REFUSE,
+     "`rollback_to` is not a tag of the surface's series older than its "
+     "newest — the train cannot tell which tag is running, so the newest is "
+     "never a target"),
+    ("no-rollback-script", REFUSE,
+     "the surface declares no `rollback_script`, so the train has nothing to "
+     "roll it back with"),
 )
 
 
@@ -3261,16 +3959,17 @@ def _cmd_sandbox_repo(args) -> int:
 def _cmd_node_dir(args) -> int:
     """The surface's `node_dir` as ONE line, `node_dir=<value>`, for the
     release job's `$GITHUB_OUTPUT` (DRE-8463) — empty when the surface
-    declares none. A surface the file does not declare, or a value the schema
-    refuses, prints the empty line too, with the reason on stderr and exit 1:
-    the line is always there, and a refused value never reaches the output."""
+    declares none, or declares null (DRE-11490). A surface the file does not
+    declare, or a value the schema refuses, prints the empty line too, with
+    the reason on stderr and exit 1: the line is always there, and a refused
+    value never reaches the output."""
     entry = (load(args.file).get("surfaces") or {}).get(args.surface)
     if not isinstance(entry, dict):
         print("node_dir=")
         print(f"{TAG}: {args.file} declares no surface {args.surface!r}",
               file=sys.stderr)
         return 1
-    if "node_dir" not in entry:
+    if entry.get("node_dir") is None:
         print("node_dir=")
         return 0
     problems = _node_dir_problems(entry["node_dir"], args.repo_root)
@@ -3283,7 +3982,52 @@ def _cmd_node_dir(args) -> int:
     return 0
 
 
+def _cmd_arch(args) -> int:
+    """The surface's chip as ONE line, `arch=<value>`, for infra-deploy's
+    `chip` job's output (DRE-11236) — empty when it declares none. The value
+    is checked as `schema` checks it; an unknown one prints the empty line,
+    the refusal naming the surface and the value on stderr, and exits 1, so
+    `deploy` never starts. Only this surface's `arch` is read: a surface the
+    file does not declare is the gate's refusal to make, in its own words."""
+    try:
+        entry = (load(args.file).get("surfaces") or {}).get(args.surface)
+    except (OSError, ValueError, AttributeError) as err:
+        print("arch=")
+        print(f"{TAG}: {args.file} could not be read ({err}); the gate reads it next",
+              file=sys.stderr)
+        return 0
+    if not isinstance(entry, dict):
+        print("arch=")
+        print(f"{TAG}: {args.file} declares no surface {args.surface!r}; the "
+              f"gate refuses it next")
+        return 0
+    if "arch" not in entry:
+        print("arch=")
+        return 0
+    problems = _arch_problems(entry["arch"])
+    if problems:
+        print("arch=")
+        for problem in problems:
+            print(f"{TAG}: refusing to deploy — {args.surface}.arch: {problem}",
+                  file=sys.stderr)
+        return 1
+    print(f"arch={entry['arch']}")
+    if entry["arch"] == INTEL:
+        print(f"{TAG}: {intel_note(args.surface)}")
+    return 0
+
+
 def _cmd_plan(args) -> int:
+    # `rollback_to` is read only beside a non-empty `surface` (DRE-10627). On
+    # its own it decides no surface, so nothing is recorded: the plan says so,
+    # naming both inputs, and fails before anything is read.
+    if args.rollback_to and not args.surface:
+        print(f"{TAG}: refuse {args.repo} — `rollback_to` ({args.rollback_to}) "
+              f"was given with no `surface`: a rollback is asked of ONE "
+              f"surface, so `rollback_to` is read only beside a non-empty "
+              f"`surface` — nothing runs and nothing is recorded")
+        _emit_output("matrix", "[]")
+        return 1
     # A re-armed run re-reads the head BEFORE anything is read off the
     # checkout (DRE-3791): its event sha is the commit it was dispatched at,
     # and the release.json, the stub and the walk all belong to the head it
@@ -3307,9 +4051,14 @@ def _cmd_plan(args) -> int:
     now = _now()
     planned = plan(data, repo_root=args.repo_root, head=head,
                    now=now, brake=brake(),
-                   dispatched_surface=args.surface or None, repo=args.repo)
+                   dispatched_surface=args.surface or None, repo=args.repo,
+                   rollback_to=args.rollback_to)
     note, armed = _re_arm(args, data, planned, now) if args.re_arm else ("", "")
     for entry, decision in planned:
+        if entry.arch == INTEL:
+            # Where an x64 surface's job is sent (DRE-11236), so a person
+            # reading a run whose job waits is not left guessing.
+            print(f"{TAG}: {intel_note(entry.name)}")
         shown = decision
         if note and decision.re_arm_at is not None:
             # The clause rides on the no-op's own line, after the sentence the
@@ -3388,6 +4137,8 @@ def _cmd_release(args) -> int:
         print(f"{TAG}: {args.file} declares no surface {args.surface!r}")
         return 1
     now = _now()
+    if args.rollback_to:
+        return _cmd_rollback(args, entry, now)
     # What the surface stands at BEFORE this job decides anything — the same
     # value `release()` reads at its own first line, read here because the
     # record needs it whatever the decision turns out to be.
@@ -3435,6 +4186,10 @@ def _cmd_release(args) -> int:
         problem = collected.get("problem")
         if problem:
             _whats_new_not_published(args.surface, decided.tag, problem)
+        # The Slack post's hand-off (DRE-11823), before the Linear writer so
+        # nothing it does can lose the post. Never raises.
+        hand_off_release(entry, repo=args.repo, tag=decided.tag,
+                         collected=collected)
         release_linear.write(**released, whats_new=collected.get("items") or [])
 
     try:
@@ -3442,6 +4197,9 @@ def _cmd_release(args) -> int:
             entry, repo=args.repo, repo_root=args.repo_root, sha=args.sha,
             now=now, brake=brake(), dispatched=args.dispatched,
             checks=lambda: fetch_checks(args.repo, args.sha),
+            # The failure stop (DRE-11343) reads the train's own decision
+            # records under this step's GH_TOKEN; a failed read stops nothing.
+            decisions=lambda page: fetch_decision_page(args.repo, page),
             on_released=after_release,
             on_decided=decided_hook,
             # A deferral that names its minute re-arms the train from here
@@ -3456,6 +4214,68 @@ def _cmd_release(args) -> int:
         # `check_train_in_flight.py` states as "UNKNOWN is never clear". It is
         # a decision like any other, and it is made out here, past the hook —
         # so it is recorded here, before the receipt.
+        decision = Decision(REFUSE, "unreadable", str(err))
+        write_decision(decision)
+        print(decision.receipt(args.repo, args.surface, args.sha))
+    return 0 if decision.ok else 1
+
+
+def hand_off_release(entry: Surface, *, repo: str, tag: str, collected: dict,
+                     environ=None, out=print):
+    """Leave the `Post the release to Slack` step what this release published
+    (DRE-11823), at `release_slack.handoff_path(<runner temp>, <surface>)`.
+
+    Called only from the after-release hook, so only once the tag is cut and
+    verified; a no-op, a deferral, a refusal, a failed script and a rollback
+    never get here and leave no file, so they get no post. Only for a surface
+    that declares `kind`, and only on a runner (`RUNNER_TEMP` set). The items
+    are the ones `whats_new_release.write` returned — the post never walks git
+    again — and `collected` says whether that collection worked. Returns the
+    path, or None; never raises: a file that cannot be written is one line,
+    and no post.
+    """
+    temp = (os.environ if environ is None else environ).get("RUNNER_TEMP")
+    if not entry.kind or not temp:
+        return None
+    collected = collected if isinstance(collected, dict) else {}
+    document = {
+        "product": repo.partition("/")[2] or repo,
+        "surface": entry.name,
+        "kind": entry.kind,
+        "tag": tag,
+        "shipped": whats_new_release.shipped_at(),
+        "items": list(collected.get("items") or []),
+        "collected": collected.get("problem") is None,
+    }
+    path = release_slack.handoff_path(temp, entry.name)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    except OSError as err:
+        out(f"{TAG}: [{entry.name}] the release post's hand-off was not "
+            f"written ({err}) — no Slack post for {tag}")
+        return None
+    return path
+
+
+def _cmd_rollback(args, entry, now) -> int:
+    """The surface job of a rollback (DRE-10627): the plan's checkout of the
+    default branch, the caller's identity already assumed, and the step's
+    `GH_TOKEN` — which the script writes its own rollback deployment with.
+    One decision recorded, phase `release`, then the receipt."""
+    deployed, _ = newest_tag(args.repo_root, entry.tag_series)
+    head = os.environ.get("GITHUB_SHA") or args.sha
+
+    def write_decision(decided: Decision) -> None:
+        _record_decision(decided, entry=entry, repo=args.repo, phase="release",
+                         sha=args.sha, head=head, deployed=deployed, now=now)
+
+    try:
+        decision = rollback(entry, repo=args.repo, repo_root=args.repo_root,
+                            sha=args.sha, target=args.rollback_to,
+                            brake=brake(), on_decided=write_decision)
+    except RuntimeError as err:
+        # FAIL CLOSED, as a release does: an unreadable answer is not a clear one.
         decision = Decision(REFUSE, "unreadable", str(err))
         write_decision(decision)
         print(decision.receipt(args.repo, args.surface, args.sha))
@@ -3518,6 +4338,9 @@ def main(argv=None) -> int:
                          help="the default branch's head — the walk starts here")
     planner.add_argument("--surface", default="",
                          help="a hand dispatch: plan only this surface")
+    planner.add_argument("--rollback-to", default="",
+                         help="with --surface: roll that surface back to this "
+                              "older tag of its series (DRE-10627)")
     _re_arm_arguments(planner)
     planner.add_argument("--not-before", default="",
                          help="a re-armed run's minute (the dispatch input); "
@@ -3534,12 +4357,22 @@ def main(argv=None) -> int:
     runner.add_argument("--sha", required=True)
     runner.add_argument("--surface", required=True)
     runner.add_argument("--dispatched", action="store_true")
+    runner.add_argument("--rollback-to", default="",
+                        help="run the surface's rollback_script with VERSION "
+                             "set to this tag, instead of releasing "
+                             "(DRE-10627)")
     _re_arm_arguments(runner)
 
     node = sub.add_parser(
         "node-dir", help="the one line `node_dir=<value>` a surface declares, "
                          "empty when it declares none (DRE-8463)")
     node.add_argument("--surface", required=True)
+
+    chip = sub.add_parser(
+        "arch", help="the one line `arch=<value>` a surface declares, empty "
+                     "when it declares none; an unknown value is refused "
+                     "(DRE-11236)")
+    chip.add_argument("--surface", required=True)
 
     sub.add_parser(
         "sandbox-repo", help="the declared sandbox as `repo=` and `name=` "
@@ -3574,6 +4407,7 @@ def main(argv=None) -> int:
         "plan": _cmd_plan,
         "release": _cmd_release,
         "node-dir": _cmd_node_dir,
+        "arch": _cmd_arch,
         "sandbox-repo": _cmd_sandbox_repo,
         "render": _cmd_render,
         "channel": _cmd_channel,
