@@ -83,9 +83,13 @@ So the answer to each question is the pick, answer A:
 | 2. Planning and review | A | unchanged: `effort_held` holds the planner, the critic and both plan critics at `high`, and `effort_agents.verifier` stays `high` |
 | 3. Sonnet 5.6 | A | not in this card |
 
-Both `config/models.yaml` and `CODE_DEFAULTS` gain `effort: claude-opus-5-6: high`. Opus
+Both `config/models.yaml` and `CODE_DEFAULTS` gain `effort: claude-opus-5-6: medium`. Opus
 5.6's own default is `medium`, and a model `effort` does not name gets no `--effort`
 argument at all, so this entry is what lets the group, agent and held levels reach it.
+Its own level is `medium`, the Builders', because it is the level the daily trial runs
+the candidate at (`model-trial.yml` looks it up by id), and a trial at a level the
+Builders will not run is not a trial of them. It is the last step of
+`effort_resolution`, so it moves no role's level in the table below.
 
 Which setting wins, per role, on `claude-opus-5-6` (`model_fallback.effort_resolution`:
 held, then agent, then group, then model):

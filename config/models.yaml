@@ -54,11 +54,11 @@
 # decision, because the rule was the decision. Since DRE-11847 the model it
 # replaces is not dropped: it stays directly below the new one in each group,
 # as its fallback (`model_adoption_actions.adopted_document`), and the adoption
-# waits until `stable` carries the Claude Code the installer pins; `ignore` — a model older than,
-# or superseded by, what we run gets a line in the run summary and nothing
-# else; `ask` — a NEW FAMILY, a dearer model, or one with no declared price is
-# still the CEO's spending decision, asked as one plain-English question, and
-# nothing is adopted until it is answered.
+# waits until `stable` carries the Claude Code the installer pins; `ignore` —
+# a model older than, or superseded by, what we run gets a line in the run
+# summary and nothing else; `ask` — a NEW FAMILY, a dearer model, or one
+# with no declared price is still the CEO's spending decision, asked as one
+# plain-English question, and nothing is adopted until it is answered.
 #
 # THE CEO'S DECISION OF 2026-10-10: AN EXPLICIT CHOICE CAUTIONS, IT IS NOT
 # REFUSED (DRE-6785)
@@ -303,15 +303,20 @@ review_separation:
 #      keeps its own `high` (`effort_agents`).
 #   3. Claude Sonnet 5.6 — not here; it stays the CEO's own price question.
 #
-# Claude Opus 5.6 is declared at `high` below. Its own default is `medium`,
-# and a model this block does not name gets no `--effort` argument at all, so
-# without the entry no group, agent or held level would reach it. No ladder of
+# Claude Opus 5.6 is declared at `medium` below, the Builders' level. Its own
+# default is `medium` too, but a model this block does not name gets no
+# `--effort` argument at all, so without the entry no group, agent or held
+# level would reach it. The entry's own level is the one the daily trial runs
+# at (`model-trial.yml` looks it up by id, `effort <model>`), so it is the
+# Builders': a trial at a level they will not run is not a trial of them. The
+# held roles, the verifier, the medic and proof answer before it, so it moves
+# none of their levels. No ladder of
 # the defaults in the code names it yet: the daily adoption trials it and
 # writes it into the home, with Opus 5.5 directly below it, and DRE-11856
 # moves the defaults afterwards. The entry is accepted on its declared price
 # (rule 9, `model_fallback.policy_errors`).
 effort:
-  claude-opus-5-6: high
+  claude-opus-5-6: medium
   claude-opus-5-5: high
   claude-sonnet-5-5: high
 

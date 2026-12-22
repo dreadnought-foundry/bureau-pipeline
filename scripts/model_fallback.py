@@ -355,7 +355,7 @@ CODE_DEFAULTS = {
         "product-lead": "judgement",
     },
     "effort": {
-        "claude-opus-5-6": "high",
+        "claude-opus-5-6": "medium",
         "claude-opus-5-5": "high",
         "claude-sonnet-5-5": "high",
     },
@@ -929,7 +929,10 @@ def policy_errors(config, prices=None, repo_slugs=None) -> list[str]:
          A priced id on no ladder is accepted (DRE-11848): the home may run
          it before the defaults in the code name it — the daily adoption
          writes a priced successor there first — so its level must be set
-         before its first run, and the price entry keeps the typo check.
+         before its first run. This half reads the prices, so
+         `_load_code_side`, which passes every id as priced, does not judge
+         it: the tests that judge the committed file on the declared prices
+         are what refuse a typo there.
       9b. `effort_groups`, `effort_agents` and `effort_held` name only the
          groups and agents of the defaults in the code, at levels the CLI
          accepts, and `effort_held` holds every one of `EFFORT_HELD_ROLES`
@@ -1063,8 +1066,10 @@ def policy_errors(config, prices=None, repo_slugs=None) -> list[str]:
     # meant to be running at that level. A PRICED id on no ladder is accepted
     # (DRE-11848): the home may run it before the defaults in the code name it
     # — the daily adoption writes a priced successor there first — and it
-    # needs its level before its first run. The price entry is a second,
-    # deliberate spelling of the id, so the typo check still holds.
+    # needs its level before its first run. That half reads the prices, so it
+    # is judged only where real prices are passed: `_load_code_side` passes
+    # every id as priced and does not judge it, and what holds the committed
+    # file to it is CI (the tests judge it on the declared prices).
     on_a_ladder = {m for models in ladders.values() for m in models}
     for model, level in cfg["effort"].items():
         if level not in EFFORT_LEVELS:
@@ -1459,9 +1464,12 @@ def _load_code_side() -> dict:
     keeps running the last-known-good facts and says so on stderr, rather than
     adopting the thing the policy exists to prevent.
 
-    The price rule (4b) is the one rule not judged here, so the import reads no
-    price (DRE-6992): it is about the ladders and the projects, which are
-    choices this loader does not keep. Where a choice is made it is still
+    The price rule (4b) is not judged here, so the import reads no price
+    (DRE-6992): it is about the ladders and the projects, which are choices
+    this loader does not keep. Nor is rule 9's second half, an `effort` id on
+    no ladder and with no declared price (DRE-11848): every id counts as
+    priced here, so a typo in that id passes this loader, and the tests that
+    judge the committed file on the declared prices are what refuse it. Where a choice is made it is still
     held to it — by the home's reader on the home, and by the tests on
     `CODE_DEFAULTS`.
     """

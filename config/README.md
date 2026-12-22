@@ -835,7 +835,7 @@ catalog offers that no ladder names into exactly one of three:
 
 - **`adopt`** — a newer version of a family already on a ladder, at the same or
   a lower declared price in `config/model-prices.yaml` (input *and* output),
-  takes that family's rung automatically, and since DRE-11847 the rung it
+  takes that family's place automatically, and since DRE-11847 the rung it
   replaces stays directly below it as its fallback. The daily
   `.github/workflows/model-adoption.yml` gives it one real agent run on the new
   model (`.github/workflows/model-trial.yml`), then writes the home — the
@@ -1150,7 +1150,7 @@ that model asks for, passed to the CLI as `--effort`:
 
 ```yaml
 effort:
-  claude-opus-5-6: high
+  claude-opus-5-6: medium
   claude-opus-5-5: high
   claude-sonnet-5-5: high
 ```
@@ -1177,9 +1177,13 @@ ladder's.
 `model_fallback.py effort <model>` answers the same question by id, for the one
 step whose model arrives as an input rather than off a ladder (the trial run).
 
-`claude-opus-5-6` is declared at `high` too (DRE-11848, epic DRE-11829). Its
-own default is `medium`, and without an entry no group, agent or held level
-below would reach it. No ladder of the defaults in the code names it yet: the
+`claude-opus-5-6` is declared at `medium` (DRE-11848, epic DRE-11829), the
+Builders' level. Its own default is `medium` too, but without an entry no
+group, agent or held level below would reach it. The entry's own level is the
+one the daily trial runs the candidate at — `effort <model>` is the trial's
+lookup — so it is the Builders', the level most of the fleet will run it at;
+the held roles, the verifier, the medic and proof answer before it, so it moves
+none of theirs. No ladder of the defaults in the code names it yet: the
 daily adoption trials it and writes it into the home with Opus 5.5 directly
 below, and DRE-11856 moves the defaults afterwards
 (`docs/opus-5-6-model-record.md`).
@@ -1190,7 +1194,10 @@ code names and `config/model-prices.yaml` does not price — the likeliest cause
 of the second being a typo in the id the fleet is meant to be running at that
 level. A priced id on no ladder is accepted (DRE-11848): the home may run it
 before the defaults in the code name it, so its level is set before its first
-run, and the price entry keeps the typo check.
+run. The price half is judged only where real prices are read: the loader on
+the dispatch path (`_load_code_side`) reads none and does not judge it, so what
+refuses a typo in the committed file is CI, whose tests judge it on the
+declared prices.
 
 ### The level per group (DRE-9756)
 
