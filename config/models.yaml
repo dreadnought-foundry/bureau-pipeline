@@ -49,9 +49,12 @@
 # every model the catalog offers that the home does not name into exactly one
 # of three: `adopt` — a NEWER VERSION of a family a group already runs, at the
 # same or a lower declared price in `config/model-prices.yaml` (input AND
-# output), replaces that family's model in the home after one real trial run
+# output), takes that family's place in the home after one real trial run
 # (`.github/workflows/model-adoption.yml`, `model-trial.yml`), with no human
-# decision, because the rule was the decision; `ignore` — a model older than,
+# decision, because the rule was the decision. Since DRE-11847 the model it
+# replaces is not dropped: it stays directly below the new one in each group,
+# as its fallback (`model_adoption_actions.adopted_document`), and the adoption
+# waits until `stable` carries the Claude Code the installer pins; `ignore` — a model older than,
 # or superseded by, what we run gets a line in the run summary and nothing
 # else; `ask` — a NEW FAMILY, a dearer model, or one with no declared price is
 # still the CEO's spending decision, asked as one plain-English question, and
@@ -117,8 +120,12 @@
 #                  spend where it was. Levels are the CLI's own set (low,
 #                  medium, high, xhigh, max), and validation refuses both an
 #                  unknown level and an entry for an id no group of the
-#                  defaults in the code runs — the likeliest cause of the
-#                  second being a typo in the id.
+#                  defaults in the code runs and `config/model-prices.yaml`
+#                  declares no price for — the likeliest cause of the second
+#                  being a typo in the id. A priced id on no ladder is
+#                  accepted (DRE-11848): the home may run it before the
+#                  defaults in the code name it, and it needs its level
+#                  before its first run there.
 #   effort_groups  group (kind) → the level a run in that group asks for, on
 #                  a model `effort` names (DRE-9756). A key must be a group of
 #                  the defaults in the code.
@@ -283,7 +290,28 @@ review_separation:
 # — and Sonnet 5.5's default is still `high`, but its levels are recalibrated,
 # so the level is written down rather than left to a default that may move.
 # Both live trials ran at the default, which is this same level.
+#
+# THE CEO'S DECISION OF 2026-12-21: CLAUDE OPUS 5.6, AND MEDIUM FOR THE
+# BUILDERS (DRE-11848, epic DRE-11829)
+# ---------------------------------------------------------------------
+# "let's set it to medium instead of high and see if we really need it." The
+# plan put three questions to him, and he approved it as it stood, which takes
+# the plan's pick of each (answer A); no other answer is recorded on the epic:
+#   1. Builders' level — `medium` on every builder card (`effort_groups`).
+#   2. Planning and review — unchanged: the planner, the critic and the two
+#      plan critics stay held at `high` (`effort_held`), and the verifier
+#      keeps its own `high` (`effort_agents`).
+#   3. Claude Sonnet 5.6 — not here; it stays the CEO's own price question.
+#
+# Claude Opus 5.6 is declared at `high` below. Its own default is `medium`,
+# and a model this block does not name gets no `--effort` argument at all, so
+# without the entry no group, agent or held level would reach it. No ladder of
+# the defaults in the code names it yet: the daily adoption trials it and
+# writes it into the home, with Opus 5.5 directly below it, and DRE-11856
+# moves the defaults afterwards. The entry is accepted on its declared price
+# (rule 9, `model_fallback.policy_errors`).
 effort:
+  claude-opus-5-6: high
   claude-opus-5-5: high
   claude-sonnet-5-5: high
 
@@ -295,7 +323,29 @@ effort:
 # gets no level; a role in `effort_held` gets `high`; a role in
 # `effort_agents` gets its own level; a role whose group is in
 # `effort_groups` gets the group's; anything else gets `effort[model]`. Every
-# level starts where it was, `high`, so no run's level moved when this landed.
+# level started at `high` when this landed.
+#
+# Since the CEO's decision of 2026-12-21 (above) the Builders' group runs at
+# `medium`. Who runs at what on Claude Opus 5.6, and which setting decides it:
+#
+#   engineer, frontend, devops,
+#   database-architect, fixer, repairer  medium  group (`effort_groups.workhorse`)
+#   planner, critic, plan-critic-pre,
+#   plan-critic-post                     high    held (`effort_held`)
+#   verifier, medic                      high    agent (`effort_agents`)
+#   proof                                high    group (`effort_groups.proof`)
+#
+# A group's level is not per model: a build that falls to Claude Opus 5.5 or
+# Claude Sonnet 5.5 runs at `medium` too, because both are named in `effort`.
+#
+# The effort sweep (`config/effort-sweep.json`, 2026-12-22 to 2027-01-11)
+# runs a cohort's swept arm at `medium` and keeps its held arm at the cohort's
+# own level (`effort_sweep.decide`). So from this decision both arms of the
+# `workhorse` cohort run at `medium` until 2027-01-11, and its cards are no
+# longer a comparison. The verifier, the medic and proof keep a held arm at
+# `high`. Their levels, and the Builders' after the sweep, are DRE-9766's to
+# set from the sweep's census, except that it leaves the Builders' `medium`,
+# the CEO's answer, where it is.
 #
 # The medic and the verifier carry their own entries because they share the
 # Reviewers group with the critic, which stays at `high`. The two plan critics
@@ -303,7 +353,7 @@ effort:
 # critic. Each `select --effort-file` prints one `effort-level:` line saying
 # which of these answered.
 effort_groups:
-  workhorse: high
+  workhorse: medium
   advisory: high
   judgement: high
   proof: high
@@ -325,8 +375,9 @@ discovery:
   # rejected the same way — the Planners run the strongest model we have,
   # which makes them the most attractive place for an unattended promotion to
   # land. A newer version of a family a group already runs is the `adopt`
-  # rule, not this key: after a trial (`model-trial.yml`) it replaces its
-  # family's model in the home, and never adds one.
+  # rule, not this key: after a trial (`model-trial.yml`) it takes its
+  # family's place in the home, with the model it replaced kept directly
+  # below it (DRE-11847), and never adds a new family.
   on_new_model: advisory
   # Never silent. A newly discovered model is sorted by the CEO's rule of
   # 2026-09-14 in the daily `model-adoption` workflow — `adopt`, `ignore` or
