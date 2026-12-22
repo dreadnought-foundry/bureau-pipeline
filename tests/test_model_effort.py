@@ -717,6 +717,43 @@ class Opus56EffortTest(unittest.TestCase):
         errors = mf.policy_errors(raw, prices=mf.declared_prices())
         self.assertTrue(any(e.startswith(f"effort.{typo}:") for e in errors), errors)
 
+    def test_the_trial_runs_opus_5_6_at_the_builders_level(self):
+        # `model-trial.yml` looks the candidate's level up BY ID
+        # (`model_fallback.py effort <model>`, which is `effort[model]`), and
+        # "a trial run at a different level from the fleet's is not a trial of
+        # what the fleet would run". The Builders are most of what the fleet
+        # runs, so the id's own level is theirs — in the file, in the code,
+        # and on the command the trial calls.
+        raw, defaults = _canonical(), mf.code_defaults()
+        self.assertEqual(raw["effort"][OPUS56], raw["effort_groups"]["workhorse"])
+        self.assertEqual(defaults["effort"][OPUS56],
+                         defaults["effort_groups"]["workhorse"])
+        trial = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "model_fallback.py"), "effort", OPUS56],
+            capture_output=True, text=True, timeout=120, check=True).stdout.strip()
+        self.assertEqual(trial, mf.effort_for(OPUS56))
+        for role in BUILDERS:
+            with self.subTest(role=role):
+                self.assertEqual(trial, mf.effort_resolution(OPUS56, role)[0])
+
+    def test_the_dispatch_loader_leaves_the_price_half_of_rule_9_to_ci(self):
+        # `_load_code_side` reads no price (DRE-6992), so it judges with every
+        # id priced and an unpriced typo in `effort` passes it. What catches
+        # the typo is the committed file judged on the declared prices
+        # (LadderTest, and test_planning_capacity_fallback), which CI runs.
+        typo = OPUS56 + "-typo"
+        raw = _canonical()
+        raw["effort"][typo] = "high"
+        named = lambda errors: [e for e in errors if e.startswith(f"effort.{typo}:")]
+        self.assertEqual(named(mf.policy_errors(raw, prices=mf._EveryIdPriced())), [])
+        self.assertEqual(len(named(mf.policy_errors(raw, prices=mf.declared_prices()))), 1)
+        self.assertEqual(mf.policy_errors(_canonical(), prices=mf.declared_prices()), [])
+        # And the comments that say where the check lives say so.
+        source = (ROOT / "scripts" / "model_fallback.py").read_text()
+        self.assertNotIn("so the typo check still holds", source)
+        self.assertNotIn("the price entry keeps the typo check",
+                         (ROOT / "config" / "README.md").read_text())
+
     def test_opus_5_6_is_priced_from_anthropics_page_and_no_dearer_than_opus_5_5(self):
         prices = yaml.safe_load(PRICES.read_text())["prices"]
         self.assertIn(OPUS56, prices, "an id with no price can never be adopted")

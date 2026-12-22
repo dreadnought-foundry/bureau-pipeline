@@ -44,10 +44,13 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import effort_sweep as es  # noqa: E402
 import model_fallback as mf  # noqa: E402
 
-# The four cohorts the contract's declaration sweeps, and the level it sweeps
-# them to.
+# The four cohorts the contract's declaration sweeps, and the level the tests'
+# own declarations sweep them to. Not the committed declaration's `medium`:
+# since DRE-11848 the Builders' own level is `medium` too, and a swept level
+# equal to a cohort's own could not tell the swept arm from the held one.
+# `low` is no cohort's own level, so every level assertion discriminates.
 COHORTS = ["workhorse", "proof", "medic", "verifier"]
-LEVEL = "medium"
+LEVEL = "low"
 
 HELD_ROLES = ("planner", "critic", "plan-critic-pre", "plan-critic-post")
 REFUSED = HELD_ROLES + ("judgement", "advisory")
@@ -413,7 +416,7 @@ class _ProductCase(unittest.TestCase):
         write_declaration(self.product, declaration())
         # The product repo's own declaration: a different level, and no open
         # window — it must never be read.
-        write_declaration(self.product, declaration(start=-40, end=-30, level="low"),
+        write_declaration(self.product, declaration(start=-40, end=-30, level="max"),
                           own=True)
 
 
@@ -452,7 +455,7 @@ class SweepSelectTest(_ProductCase):
         card = card_on("workhorse", "swept")
         # Guard: the product repo's own declaration is there, and closed.
         own = json.loads((self.product / "config" / "effort-sweep.json").read_text())
-        self.assertEqual(own["level"], "low")
+        self.assertEqual(own["level"], "max")
         self.assertFalse(es.in_window(own, la_today()))
         out, level, err = select(self.product, BUILDER, card)
         self.assertEqual(level, LEVEL)
