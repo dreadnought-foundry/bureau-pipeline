@@ -2428,6 +2428,10 @@ def reset_sweep_cards() -> None:
     _returned_epics.clear()
     _cycles.clear()
     _inverse_topup_refused.clear()
+    # DRE-10898: the conflict round's dispatch ledger and the drawing
+    # reader's answers are this pass's — the next one reads and may dispatch again.
+    _conflict_dispatched.clear()
+    _server_merge_answers.clear()
     linear_ops.reset_pass_cache()
 
 
@@ -13180,11 +13184,21 @@ def _draft_conflict_waiting(pr: dict) -> bool:
         pr.get("comments") or [], is_worker_pool_comment)
 
 
+#: The pull requests this pass has dispatched to the conflict round
+#: (DRE-10898). Pass-wide, never per `FixLane`: the conflict pass and the
+#: stale-merge-ref refresh each read their own lane, and a run dispatched
+#: seconds earlier is still queued with no job name, so the second lane
+#: cannot attribute it and would queue a second fix agent on one branch.
+#: Emptied by `reset_sweep_cards()` at the top of every pass.
+_conflict_dispatched: set[int] = set()
+
+
 def _dispatch_conflict_fix(pr: dict, lane: FixLane) -> None:
     """Dispatch the fix agent for one agent PR the conflict round owns — a
     DIRTY one, or one the drawing reader declined a server-side merge of
     (DRE-10898) — human-park + per-PR busy gated, and a waiting draft
-    skipped (DRE-10791). The dispatch line names the state the PR reads."""
+    skipped (DRE-10791). The dispatch line names the state the PR reads.
+    At most once per PR per pass, whichever phase asks (`_conflict_dispatched`)."""
     if _draft_conflict_waiting(pr):
         print(
             f"conflict sweep: PR #{pr['number']} is a draft whose conflict "
@@ -13198,6 +13212,12 @@ def _dispatch_conflict_fix(pr: dict, lane: FixLane) -> None:
     if reason:
         print(reason)
         return
+    if pr["number"] in _conflict_dispatched:
+        print(
+            f"conflict sweep: PR #{pr['number']} was already dispatched to the "
+            "conflict round this pass — not dispatching a second agent onto one branch"
+        )
+        return
     if fix_agent_absent_hold(pr):
         return  # no fix agent in this repo — a person is told once (DRE-4378)
     state = pr.get("mergeStateStatus") or "DIRTY"
@@ -13205,11 +13225,12 @@ def _dispatch_conflict_fix(pr: dict, lane: FixLane) -> None:
     gh_dispatch("workflow", "run", fix_workflow(), "--repo", REPO,
                 "-f", f"pr_number={pr['number']}")
     lane.record_dispatch(pr["number"])
+    _conflict_dispatched.add(pr["number"])
 
 
 #: The check conclusions (or status-context states) that read red on
-#: `statusCheckRollup`, upper-cased. Hygiene's `RED` set, written out here
-#: because `hygiene_prs_held.py` imports this module (DRE-10898).
+#: `statusCheckRollup`, upper-cased (DRE-10898). Written once, here:
+#: hygiene's `RED` is this set, read off this module.
 ROLLUP_RED = frozenset({"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED",
                         "STARTUP_FAILURE", "ERROR"})
 
@@ -13242,11 +13263,23 @@ def _server_merge_read(endpoint: str):
             f"gh api {endpoint} did not answer JSON ({e})") from None
 
 
+#: The drawing reader's answers this pass, by (repo, base, head sha)
+#: (DRE-10898): the conflict pass and the stale-merge-ref refresh can ask
+#: about the same pull request in one pass, and the answer costs up to three
+#: reads. Emptied by `reset_sweep_cards()` at the top of every pass, so the
+#: next pass reads again.
+_server_merge_answers: dict[tuple[str, str, str], object] = {}
+
+
 def _server_merge_answer(pr: dict):
     """Would GitHub's server-side merge of this PR's base merge a declared
-    drawing both sides changed? `server_merge_check`'s answer (DRE-10895)."""
-    return server_merge_check.decide(
-        REPO, pr["baseRefName"], pr["headRefOid"], _server_merge_read)
+    drawing both sides changed? `server_merge_check`'s answer (DRE-10895),
+    read once per pass for one (base, head)."""
+    key = (REPO, pr["baseRefName"], pr["headRefOid"])
+    if key not in _server_merge_answers:
+        _server_merge_answers[key] = server_merge_check.decide(
+            REPO, pr["baseRefName"], pr["headRefOid"], _server_merge_read)
+    return _server_merge_answers[key]
 
 
 def _server_merge_unknown_line(number, answer, then: str) -> str:

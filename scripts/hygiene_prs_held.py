@@ -99,8 +99,9 @@ _RUN_ID = re.compile(r"/actions/runs/(\d+)")
 #: `statusCheckRollup` reads in GraphQL's upper case; the gate's green set is
 #: lower. Skipped is green — every narrowed suite relies on it.
 GREEN = frozenset(c.upper() for c in merge_gate.GREEN_CONCLUSIONS)
-RED = frozenset({"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED",
-                 "STARTUP_FAILURE", "ERROR"})
+#: The red set is written once, in the sweep (DRE-10898): its conflict pass
+#: reads red the way this lane does.
+RED = reconcile.ROLLUP_RED
 
 #: The hold reasons only a person can answer, and the words the cause names
 #: each by. Read off the hold's text, in this order; the first that matches.
@@ -284,9 +285,13 @@ def _slot_allows_refresh(repo: str, pull: dict, ctx: hygiene.Context,
     return True
 
 
-def _server_merge_read(ctx: hygiene.Context):
+def _server_merge_read(ctx: hygiene.Context, known: dict | None = None):
     """`server_merge_check.decide`'s `read`, through `ctx.gh` (DRE-10898) —
     the core's recorded read-only seam, never a process of its own.
+
+    `known` holds answers the lane has already read this pass, by endpoint:
+    `branch_refresh`'s own base-side compare is the reader's base-side read,
+    so it is handed over rather than read a second time.
 
     `ctx.gh` reaches `hygiene._gh_subprocess`, which raises a plain
     `RuntimeError` carrying gh's stderr, so the failure is told apart by
@@ -297,6 +302,8 @@ def _server_merge_read(ctx: hygiene.Context):
     and no branch outside the declared repos would be refreshed. A refused
     read (`hygiene.Forbidden`) is a lane bug and propagates."""
     def read(endpoint: str):
+        if known and endpoint in known:
+            return known[endpoint]
         try:
             out = ctx.gh(["gh", "api", endpoint])
         except hygiene.Forbidden:
@@ -313,7 +320,8 @@ def _server_merge_read(ctx: hygiene.Context):
     return read
 
 
-def _server_merge_allows_refresh(repo: str, pull: dict, ctx: hygiene.Context) -> bool:
+def _server_merge_allows_refresh(repo: str, pull: dict, ctx: hygiene.Context,
+                                 known: dict | None = None) -> bool:
     """False when the drawing reader (DRE-10898) does not answer `clear`.
 
     `update-branch` merges the base in on GitHub's servers, line by line —
@@ -324,7 +332,7 @@ def _server_merge_allows_refresh(repo: str, pull: dict, ctx: hygiene.Context) ->
     for the pull request, within one sweep. On `unknown`, a read that
     failed, the pull request is skipped for this pass like any other."""
     answer = server_merge_check.decide(repo, pull["baseRefName"], pull["headRefOid"],
-                                       _server_merge_read(ctx))
+                                       _server_merge_read(ctx, known))
     if answer.kind == server_merge_check.DECLINED:
         print(server_merge_check.log_line(pull["number"], answer), file=sys.stderr)
         return False
@@ -348,9 +356,11 @@ def branch_refresh(repo: str, pull: dict, ctx: hygiene.Context,
     red = [c for c in required if c.get("bucket") == "fail"]
     if not red:
         return None
-    changed = _json(ctx, ["gh", "api",
-                          f"repos/{repo}/compare/{pull['headRefOid']}...{pull['baseRefName']}"])
+    base_compare = f"repos/{repo}/compare/{pull['headRefOid']}...{pull['baseRefName']}"
+    changed = _json(ctx, ["gh", "api", base_compare])
     files = {f.get("filename") for f in (changed or {}).get("files") or []}
+    # The drawing reader's base-side read is this same compare (DRE-10898).
+    known = {base_compare: changed} if isinstance(changed, dict) else None
     paths: dict = {}
     for check in red:
         match = _RUN_ID.search(check.get("link") or "")
@@ -364,7 +374,7 @@ def branch_refresh(repo: str, pull: dict, ctx: hygiene.Context,
         if path and path.startswith(".github/workflows/") and path in files:
             if not _slot_allows_refresh(repo, pull, ctx, cache):
                 return None
-            if not _server_merge_allows_refresh(repo, pull, ctx):
+            if not _server_merge_allows_refresh(repo, pull, ctx, known):
                 return None
             cause = (f"behind base, {path} changed since the merge base, "
                      f"head {_sha7(pull)}")
