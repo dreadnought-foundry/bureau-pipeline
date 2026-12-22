@@ -29,6 +29,7 @@ address is a made-up one under `https://hooks.slack.com/services/`.
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import socket
@@ -425,6 +426,38 @@ def test_a_failed_or_timed_out_post_exits_0_without_the_address(slack, capsys,
     _no_address(out)
 
 
+def test_a_refused_post_names_slacks_own_reason(slack, capsys):
+    """Slack's incoming webhook answers a refusal with its reason in the
+    body (`channel_is_archived`, `invalid_token`, `no_service`). The line
+    carries it, not just the bare status — and an address echoed in that
+    body is scrubbed like any other (DRE-11823 review: every urlopen site
+    reads its error body, tests/test_linear_error_body.py)."""
+    _handoff(slack["temp"])
+    body = f"channel_is_archived for {MOBILE_HOOK}".encode("utf-8")
+    slack["behavior"]["raise"] = urllib.error.HTTPError(
+        MOBILE_HOOK, 410, "Gone", {}, io.BytesIO(body))
+    assert slack["run"]() == 0
+    out = capsys.readouterr().out
+    said = [line for line in out.splitlines() if "not posted" in line]
+    assert len(said) == 1, out
+    assert "410" in said[0], said[0]
+    assert "channel_is_archived" in said[0], said[0]
+    _no_address(out)
+
+
+def test_a_refused_post_keeps_its_line_to_one_short_reason(slack, capsys):
+    _handoff(slack["temp"])
+    body = ("x" * 5000 + "\nsecond line").encode("utf-8")
+    slack["behavior"]["raise"] = urllib.error.HTTPError(
+        MOBILE_HOOK, 500, "Server Error", {}, io.BytesIO(body))
+    assert slack["run"]() == 0
+    out = capsys.readouterr().out
+    said = [line for line in out.splitlines() if "not posted" in line]
+    assert len(said) == 1, out
+    assert "second line" not in out
+    assert len(said[0]) < 600, len(said[0])
+
+
 def test_a_successful_post_never_prints_the_address(slack, capsys):
     _handoff(slack["temp"])
     assert slack["run"]() == 0
@@ -523,7 +556,10 @@ def test_each_webhook_secret_is_read_from_the_secrets_context_exactly_once():
 def test_the_post_step_never_fails_or_holds_the_release():
     step = _post_step()
     assert step["continue-on-error"] is True
-    assert step["timeout-minutes"] == 2
+    # Five, the shortest timeout any job here carries: every `timeout-minutes`
+    # in the workflows must hold the read door's whole job budget twice over
+    # (tests/test_read_door_ask_again.py). The post itself gives up at 10s.
+    assert step["timeout-minutes"] == 5
     # The default `if:` — success() — so a failed `Run the surface` skips it.
     assert "if" not in step
 
