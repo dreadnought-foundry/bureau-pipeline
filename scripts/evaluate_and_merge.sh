@@ -130,6 +130,17 @@ set -e
 #     on the dependent pull request and its card. Nothing it does can fail
 #     the step: the merge has landed.
 #
+# Before each of its four server-side merges — the fork refresh's and the
+# current-main refresh's update-branch (one PUT, step 6), the out-of-date
+# update's (step 7) and the merge itself — it asks
+# scripts/server_merge_check.py through server_merge_guard (DRE-10897).
+# `declined`, a declared drawing changed on both sides or a compare at
+# GitHub's 300-file cap, makes none of them: it logs the reader's
+# `server-merge:` line, gives the merge slot back where the current-main rule
+# is on, and dispatches Agent Fix, whose conflict round merges by the
+# declaration, or, on a Dependabot branch, posts one note per head. `unknown`
+# makes none and dispatches nothing. `clear` goes on as before.
+#
 # The merge method is read off the head branch, once, into MERGE_METHOD, and
 # both merge calls (the first try and the one retry) use it. A proof
 # record's branch, `agent/DRE-<n>-proof-record` as proof_record.proof_record_branch
@@ -560,6 +571,18 @@ set -e
 #   only then. A failed retarget keeps the branch, with one
 #   `Merge gate: kept` line on the dependent and one `⛓️ retarget-failed:`
 #   comment on its card, never on the merged pull request.
+# DRE-10897 (2026-12-22). GitHub's server-side merge settles a declared
+#   drawing both sides changed line by line, the loss conflict_paths.py
+#   (DRE-10607) exists to prevent, and none of the gate's four server-side
+#   merges read the declaration. Each now calls server_merge_guard first, the
+#   script's one call of server_merge_check.py (DRE-10895). A declined one is
+#   left to the conflict round, which merges in a checkout by the
+#   declaration: the fix loop reads `declined` as DIRTY (DRE-10896). The slot
+#   is released before that dispatch, because the round's merge commit has
+#   the recorded head as its first parent and would keep holding it. Once the
+#   round has merged the base in, nothing is changed on both sides and the
+#   next evaluation merges as before. Off a declaration, each guarded point
+#   costs one read, and one evaluation reaches at most two.
 
 set -euo pipefail
 
@@ -1133,14 +1156,8 @@ if [ -n "$CARD" ] && [ "$COR" = "met" ]; then
   python3 .bureau-pipeline/scripts/code_owner_hold.py release --card "$CARD" --pr "$PR"
 fi
 
-# conflict: the fix agent reconciles the branch with its base (DRE-2416).
-if [ "$DECISION" = "conflict" ]; then
-  # Dependabot rebases its own pull requests (DRE-2039).
-  case "$BRANCH" in dependabot/*)
-    echo "dependabot PR has a conflict — dependabot rebases its own PRs; not dispatching the fix agent"
-    exit 0;;
-  esac
-  echo "merge conflict with $BASE — dispatching fix agent"
+# The fix agent's dispatch, for the conflict arm and the server-merge guard.
+fix_dispatch() {
   # The self-host repo dispatches its stub, self-agent-fix.yml (DRE-2056).
   FIX_WF=agent-fix.yml
   [ "$REPO_FULL" = "dreadnought-foundry/bureau-pipeline" ] && FIX_WF=self-agent-fix.yml
@@ -1149,6 +1166,98 @@ if [ "$DECISION" = "conflict" ]; then
     --repo "$REPO_FULL" \
     --ref "$(gh api repos/$REPO_FULL --jq .default_branch)" \
     -f pr_number="$PR" || true
+}
+
+# The server-merge guard (DRE-10897): the script's one call of
+# server_merge_check.py (DRE-10895), made before each of its four
+# server-side merges. Those are the fork refresh's and the current-main
+# refresh's update-branch (one PUT), the out-of-date update's update-branch
+# and the merge itself. `clear` returns and the caller goes on. Otherwise it
+# exits 0 with no server-side merge, so nothing after the call runs:
+#   declined  a declared drawing or generated file changed on both sides since
+#             the merge base, or GitHub's 300-file compare limit hides whether
+#             one did. The reader's line is logged. Where the current-main rule
+#             is on, the slot is given back BEFORE the dispatch: the conflict
+#             round's merge commit has the recorded head as its first parent,
+#             so a slot left held would still name this pull request
+#             (merge_slot.holds_at) and stop every other merge. Then the fix
+#             loop is dispatched as the conflict arm does, whose conflict round
+#             merges by the declaration, or, on a Dependabot branch, which no
+#             fix agent touches, one note per head says how a person clears it.
+#   unknown   the declaration or a compare could not be read. Nothing merges
+#             blind: no dispatch, and where the rule is on the slot goes back
+#             with a waiting note so the sweep hands it over again. The next
+#             evaluation asks again.
+server_merge_guard() {
+  python3 .bureau-pipeline/scripts/server_merge_check.py decide \
+    --repo "$REPO_FULL" --base "$BASE" --head "$SHA" --pr "$PR" \
+    > /tmp/server-merge.txt 2>/tmp/server-merge-error.txt || true
+  local answer line why gave
+  answer=$(grep -m1 '^answer=' /tmp/server-merge.txt | cut -d= -f2- || true)
+  [ "$answer" = clear ] && return 0
+  if [ "$answer" = declined ]; then
+    line=$(grep -m1 '^line=' /tmp/server-merge.txt | cut -d= -f2- || true)
+    [ -n "$line" ] || line="server-merge: PR #$PR — GitHub's server-side merge was not made, and the pull request is left to the conflict round (DRE-10648)"
+    echo "$line"
+    if [ "$CURRENT_MAIN" = on ]; then
+      gave=$(slot_release)
+      echo "merge slot: release after the declined server-side merge — slot=$gave"
+      case "$gave" in
+        released)
+          sweep_wake
+          CM_LINE="released PR #$PR — server-side merge declined" ;;
+        not-held)
+          CM_LINE="waiting — server-side merge declined" ;;
+        *)
+          CM_LINE="waiting — server-side merge declined, and the merge slot could not be read" ;;
+      esac
+    fi
+    case "$BRANCH" in
+      dependabot/*)
+        # Dependabot rebases only on a textual conflict, and its pull request
+        # has no card: the pull request is told, once per head.
+        local mark="Merge gate: server-side merge declined @$SHA"
+        printf '%s\n\n%s\n\n%s\n' "$mark" "> $line" \
+          "Not merged. The merge gate will not merge this pull request while its branch is behind $BASE on a declared file, and no fix agent works on a Dependabot branch. A person clears it in one of two ways: comment \`@dependabot recreate\` so Dependabot rebuilds the branch on the current $BASE, or close this pull request (DRE-10897)." \
+          > /tmp/server-merge-note.md
+        python3 .bureau-pipeline/scripts/gate_note.py \
+          --repo "$REPO_FULL" \
+          --pr "$PR" \
+          --author "$QA_LOGIN" \
+          --marker "$mark" \
+          --body-file /tmp/server-merge-note.md \
+          || echo "the server-side merge note did not post — nothing was merged; the next evaluation tries again" ;;
+      *)
+        echo "server-side merge declined — dispatching fix agent for the conflict round"
+        fix_dispatch ;;
+    esac
+    exit 0
+  fi
+  why=$(grep -m1 '^reason=' /tmp/server-merge.txt | cut -d= -f2- || true)
+  [ -n "$why" ] || why="the reader printed no answer: $(head -c 300 /tmp/server-merge-error.txt 2>/dev/null | tr '\n' ' ')"
+  echo "server-merge: PR #$PR — the drawing declaration could not be read ($why); no server-side merge this evaluation, the next one decides again"
+  if [ "$CURRENT_MAIN" = on ]; then
+    gave=$(slot_release)
+    echo "merge slot: release after the unread declaration — slot=$gave"
+    if [ "$gave" = released ]; then
+      sweep_wake
+      printf '%s' "$(python3 "$SLOT_SCRIPT" waiting-note --head "$SHA" --holder none)" > /tmp/current-main-note.md
+      current_main_note "$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_slot; print(merge_slot.waiting_marker(sys.argv[1]))' "$SHA")"
+    fi
+    CM_LINE="waiting — the drawing declaration could not be read"
+  fi
+  exit 0
+}
+
+# conflict: the fix agent reconciles the branch with its base (DRE-2416).
+if [ "$DECISION" = "conflict" ]; then
+  # Dependabot rebases its own pull requests (DRE-2039).
+  case "$BRANCH" in dependabot/*)
+    echo "dependabot PR has a conflict — dependabot rebases its own PRs; not dispatching the fix agent"
+    exit 0;;
+  esac
+  echo "merge conflict with $BASE — dispatching fix agent"
+  fix_dispatch
   exit 0
 fi
 # human: one note, through gate_note.py (DRE-2039, DRE-2508).
@@ -1410,7 +1519,10 @@ if [ "$REFRESH" = "refresh" ]; then
   TIP=$(python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
   # By its key, never its line: `prefix=` is empty on a new-tests refresh (DRE-6872).
   REFRESH_RULE=$(grep -m1 '^rule=' /tmp/refresh-decision | cut -d= -f2- || true)
-  # One PUT for every rule, bound to the evaluated head.
+  # One PUT for every rule, bound to the evaluated head. It merges the base in
+  # on GitHub's servers — the fork refresh and the current-main refresh both —
+  # so the guard asks first (DRE-10897).
+  server_merge_guard
   if gh api -X PUT "repos/$REPO_FULL/pulls/$PR/update-branch" -f expected_head_sha="$SHA" >/dev/null; then
     if [ "$REFRESH_RULE" = "current-main" ]; then
       # The current-main rule (DRE-10712): the holder is brought onto main so
@@ -1475,6 +1587,9 @@ fi
   CM_LINE="waiting — ${REFRESH_REASON:-no refresh decision read}"
   exit 0
 }
+# The merge is a server-side merge too: the guard asks before the card moves
+# or anything merges, so a declined merge moves no card (DRE-10897).
+server_merge_guard
 
 # Both gates green: advance card, merge as qa-bot.
 # A proof record squashes, every other branch keeps its merge commit (DRE-8171).
@@ -1523,21 +1638,26 @@ if ! gh pr merge "$PR" "$MERGE_METHOD" --match-head-commit "$SHA" 2>/tmp/merge-e
         echo "GitHub still refuses the merge as out of date at $BASE $TIP, a tip the gate already updated onto — not updating again"
       elif [ "$UPDATED" != "no" ]; then
         echo "GitHub says the head branch is out of date, and the comments could not be read to tell whether the gate already updated onto $TIP — not updating"
-      elif gh api -X PUT "repos/$REPO_FULL/pulls/$PR/update-branch" -f expected_head_sha="$SHA" >/dev/null 2>/tmp/update-error.txt; then
-        printf '♻️ %s — GitHub refused the merge because the head branch is out of date.\n\n%s\n' "$UPDATE_MARK" \
-          "Not merged: GitHub answered \"Head branch is out of date\" and the head was still $SHA, so the branch was updated from $BASE (DRE-6195). CI re-runs on the result. The standing review carries if this pull request's own changes are unchanged (DRE-2340). The gate looks again on the next CI completion." \
-          > /tmp/update-note.md
-        python3 .bureau-pipeline/scripts/gate_note.py \
-          --repo "$REPO_FULL" \
-          --pr "$PR" \
-          --author "$QA_LOGIN" \
-          --marker "$UPDATE_MARK" \
-          --body-file /tmp/update-note.md \
-          || echo "the update note did not post — the branch update stands"
-        echo "regate: PR #$PR updated onto $TIP — the reconcile sweep sends it back to the merge gate once the new head's checks finish green (DRE-9123)"
-        exit 0
       else
-        echo "update-branch refused for $SHA: $(cat /tmp/update-error.txt)"
+        # The update merges the base in on GitHub's servers: asked first, after
+        # the tip and receipt checks (DRE-10897).
+        server_merge_guard
+        if gh api -X PUT "repos/$REPO_FULL/pulls/$PR/update-branch" -f expected_head_sha="$SHA" >/dev/null 2>/tmp/update-error.txt; then
+          printf '♻️ %s — GitHub refused the merge because the head branch is out of date.\n\n%s\n' "$UPDATE_MARK" \
+            "Not merged: GitHub answered \"Head branch is out of date\" and the head was still $SHA, so the branch was updated from $BASE (DRE-6195). CI re-runs on the result. The standing review carries if this pull request's own changes are unchanged (DRE-2340). The gate looks again on the next CI completion." \
+            > /tmp/update-note.md
+          python3 .bureau-pipeline/scripts/gate_note.py \
+            --repo "$REPO_FULL" \
+            --pr "$PR" \
+            --author "$QA_LOGIN" \
+            --marker "$UPDATE_MARK" \
+            --body-file /tmp/update-note.md \
+            || echo "the update note did not post — the branch update stands"
+          echo "regate: PR #$PR updated onto $TIP — the reconcile sweep sends it back to the merge gate once the new head's checks finish green (DRE-9123)"
+          exit 0
+        else
+          echo "update-branch refused for $SHA: $(cat /tmp/update-error.txt)"
+        fi
       fi
     fi
     echo "merge failed with the head still at $SHA — real failure"
