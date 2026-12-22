@@ -950,11 +950,23 @@ class TestRecordBody:
     def test_the_record_says_the_old_model_stays_directly_below(self, adopt_sonnet6):
         # DRE-11847: the replaced model is kept as the fallback, directly below
         # the new one — the record says so, and never that it left the home.
+        # One replaced model, and one per ladder, are both said plainly.
+        one = {"candidate": OPUS56, "rule": ma.RULE_ADOPT,
+               "replaces": [{"ladder": "workhorse", "model": OPUS55},
+                            {"ladder": "advisory", "model": OPUS55}]}
+        assert maa.kept_below_sentence(one) == (
+            f"`{OPUS55}` stays in the home as the fallback, directly below "
+            f"`{OPUS56}` in every group it was replaced in, so going back is "
+            "one save.")
+        rungs = adopt_sonnet6["replaces"]
+        assert {r["model"] for r in rungs} == {SONNET5, SONNET46}
+        each = ", ".join(f"`{r['model']}` on the {r['ladder']} ladder" for r in rungs)
+        assert f"`{SONNET46}` on the judgement ladder" in each
         sentence = maa.kept_below_sentence(adopt_sonnet6)
         assert sentence == (
-            f"`{SONNET5}` stays in the home as the fallback, directly below "
-            f"`{SONNET6}` in every group it was replaced in, so going back is "
-            "one save.")
+            f"Each model it replaces stays in the home as the fallback, "
+            f"directly below `{SONNET6}` in its group — {each} — so going "
+            "back is one save.")
         for applied in (self.WRITTEN, None, {"outcome": "home-changed",
                                              "written_at": None, "sentences": []}):
             body = maa.record_body(adopt_sonnet6, run_url=RUN_URL, applied=applied)
@@ -963,8 +975,8 @@ class TestRecordBody:
             assert "left the home" not in body
             assert "on no group and no project" not in body
         written = maa.record_body(adopt_sonnet6, run_url=RUN_URL, applied=self.WRITTEN)
-        assert (f"- [x] The home names `{SONNET6}` where `{SONNET5}` stood, with "
-                f"`{SONNET5}` directly below it, written by `daily-adoption`."
+        assert (f"- [x] The home names `{SONNET6}` where `{SONNET5}`, `{SONNET46}` "
+                f"stood, with each directly below it, written by `daily-adoption`."
                 ) in written
 
     def test_the_record_carries_the_stable_channel_line(self, adopt_sonnet6):
