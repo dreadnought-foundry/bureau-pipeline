@@ -24,7 +24,12 @@ from what the pipeline wrote rather than guessed:
    holder (DRE-10713): its head must not move while its tests against
    `main` run. The slot is read through `ctx.gh` once per repo per pass, at
    the first pull request there the lane is about to refresh; a slot that
-   cannot be read refreshes nothing in that repo this pass.
+   cannot be read refreshes nothing in that repo this pass. After the holder
+   skip, the drawing reader (`server_merge_check`, DRE-10898), its reads
+   through `ctx.gh`: a declared drawing both sides changed, or a compare at
+   GitHub's 300-file cap, is no refresh and no action — the sweep's
+   conflict pass sends that pull request to the conflict round — and a
+   read that fails skips the pull request this pass.
 3. **A fix-loop hold waiting on nothing.** The fix loop's newest `🛑` hold
    stands (no fix-loop comment after it), no operator decision answers it
    (`fix_context.operator_decision` — the sweep's own reading), and its named
@@ -76,6 +81,7 @@ import hygiene
 import merge_gate
 import merge_slot
 import reconcile
+import server_merge_check
 
 LANE = "Pull requests"
 
@@ -278,6 +284,59 @@ def _slot_allows_refresh(repo: str, pull: dict, ctx: hygiene.Context,
     return True
 
 
+def _server_merge_read(ctx: hygiene.Context):
+    """`server_merge_check.decide`'s `read`, through `ctx.gh` (DRE-10898) —
+    the core's recorded read-only seam, never a process of its own.
+
+    `ctx.gh` reaches `hygiene._gh_subprocess`, which raises a plain
+    `RuntimeError` carrying gh's stderr, so the failure is told apart by
+    that text: `HTTP 404` is `NotFound` — a repo with no declaration answers
+    `clear` and its refresh goes on as before — and anything else, or an
+    answer that is not JSON, is `Unreadable`. A `RuntimeError` is never
+    `Unreadable` as a whole: every undeclared repo would answer `unknown`
+    and no branch outside the declared repos would be refreshed. A refused
+    read (`hygiene.Forbidden`) is a lane bug and propagates."""
+    def read(endpoint: str):
+        try:
+            out = ctx.gh(["gh", "api", endpoint])
+        except hygiene.Forbidden:
+            raise
+        except RuntimeError as e:
+            if "HTTP 404" in str(e):
+                raise server_merge_check.NotFound(str(e)) from None
+            raise server_merge_check.Unreadable(str(e)) from None
+        try:
+            return json.loads(out)
+        except (TypeError, ValueError) as e:
+            raise server_merge_check.Unreadable(
+                f"gh api {endpoint} did not answer JSON ({e})") from None
+    return read
+
+
+def _server_merge_allows_refresh(repo: str, pull: dict, ctx: hygiene.Context) -> bool:
+    """False when the drawing reader (DRE-10898) does not answer `clear`.
+
+    `update-branch` merges the base in on GitHub's servers, line by line —
+    the loss `conflict_paths.py` exists to prevent for a declared drawing
+    both sides changed. On `declined` the lane makes no refresh and posts
+    nothing; it may not start the fix loop (the core's guard admits a gate
+    dispatch only), so the sweep's conflict pass starts the conflict round
+    for the pull request, within one sweep. On `unknown`, a read that
+    failed, the pull request is skipped for this pass like any other."""
+    answer = server_merge_check.decide(repo, pull["baseRefName"], pull["headRefOid"],
+                                       _server_merge_read(ctx))
+    if answer.kind == server_merge_check.DECLINED:
+        print(server_merge_check.log_line(pull["number"], answer), file=sys.stderr)
+        return False
+    if answer.kind == server_merge_check.UNKNOWN:
+        print(f"{server_merge_check.LOG_PREFIX} PR #{pull['number']} — whether a "
+              f"declared drawing changed on both sides could not be read "
+              f"({answer.reason}); {_target(repo, pull)} is not refreshed this pass",
+              file=sys.stderr)
+        return False
+    return True
+
+
 def branch_refresh(repo: str, pull: dict, ctx: hygiene.Context,
                    cache: dict | None = None) -> hygiene.Action | None:
     if (pull.get("mergeStateStatus") or "").upper() != "BEHIND":
@@ -304,6 +363,8 @@ def branch_refresh(repo: str, pull: dict, ctx: hygiene.Context,
         path = paths[run_id]
         if path and path.startswith(".github/workflows/") and path in files:
             if not _slot_allows_refresh(repo, pull, ctx, cache):
+                return None
+            if not _server_merge_allows_refresh(repo, pull, ctx):
                 return None
             cause = (f"behind base, {path} changed since the merge base, "
                      f"head {_sha7(pull)}")
