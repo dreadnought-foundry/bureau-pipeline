@@ -1953,23 +1953,56 @@ class TestTheStandardOwesMore:
 
     def test_no_page_says_agent_bureau_rides_main(self):
         # DRE-10502's premise: agent-bureau's `expected_ref` is `stable`. A page
-        # that still puts it on `@main` would teach a stub writer the wrong ref.
-        stale = ("agent-bureau and bureau-pipeline itself ride `@main`",
-                 "agent-bureau and bureau-pipeline, ride `@main`",
-                 "agent-bureau and bureau-pipeline ride `@main`",
-                 "agent-bureau and bureau-pipeline ride @main",
-                 "canary repos (agent-bureau",
-                 "canary repos, agent-bureau")
+        # that still puts it on `@main`, or calls it the canary, would teach a
+        # stub writer the wrong ref. The check is a shape, not a list of
+        # spellings: no sentence that names agent-bureau as a repo (not as the
+        # owner of `agent-bureau's config/pipeline-channel.json`) may also say
+        # `@main` or canary, in any case, across line breaks and `#` comments.
         root = Path(__file__).resolve().parent.parent
-        pages = ("docs/self-hosting.md", "docs/parts-check-stub.md",
-                 "standards/engineering.md", "README.md",
+        pages = ["docs/self-hosting.md", "docs/parts-check-stub.md", "README.md",
                  ".github/actions/setup-node-cached/action.yml",
                  ".github/actions/setup-python-cached/action.yml",
-                 ".github/actions/tdd-commit-check/action.yml")
+                 ".github/actions/tdd-commit-check/action.yml"]
+        pages += sorted(str(p.relative_to(root)) for p in (root / "standards").glob("*.md"))
+        assert "standards/architecture.md" in pages and "standards/README.md" in pages
+        found = []
         for page in pages:
             flat = " ".join((root / page).read_text().replace("#", " ").split())
-            for phrase in stale:
-                assert phrase not in flat, (page, phrase)
+            for sentence in _sentences_naming_agent_bureau_on_main(flat):
+                found.append((page, sentence[:160]))
+        assert not found, found
         doc = " ".join((root / "docs/self-hosting.md").read_text().split())
         assert "**bureau-pipeline itself rides `@main`**" in doc
         assert "`expected_ref` in agent-bureau's `config/pipeline-channel.json`" in doc
+
+    def test_the_rides_main_guard_catches_every_wording_found_so_far(self):
+        # Each wording below shipped on a page here, and a list of exact
+        # phrases missed four of them (DRE-10502 review round 2). The guard
+        # must catch each one, and must not catch the corrected sentence.
+        stale = [
+            "# .github/workflows/ci.yml — CANARY REPOS ONLY (agent-bureau, bureau-pipeline)",
+            "**Canary**: **agent-bureau is the designated canary and stays on `@main`** "
+            "(no `pipeline_ref`), so every merge here soaks.",
+            "only `agent-bureau` and `bureau-pipeline` ride\n  `@main`, as the canary.",
+            "- **agent-bureau and bureau-pipeline itself ride `@main`** — the canary channel.",
+            "Only bureau-pipeline rides @main, as does agent-bureau.",
+        ]
+        for text in stale:
+            flat = " ".join(text.replace("#", " ").split())
+            assert list(_sentences_naming_agent_bureau_on_main(flat)), text
+        fixed = ("never this repo's live `main` — bureau-pipeline itself rides `@main` as the "
+                 "canary channel, and every other repo rides the `expected_ref` agent-bureau's "
+                 "`config/pipeline-channel.json` gives it.")
+        assert not list(_sentences_naming_agent_bureau_on_main(fixed))
+
+
+def _sentences_naming_agent_bureau_on_main(flat):
+    """The sentences of `flat` that name agent-bureau as a repo and also say
+    `@main` or canary. A clause break (`.`, `;`, `?`, `!`, or a spaced dash)
+    ends a sentence, so one sentence about bureau-pipeline's canary and the
+    next about agent-bureau's channel file do not join."""
+    repo = re.compile(r"agent-bureau(?![\'’]s|/|-)", re.I)
+    claim = re.compile(r"@main|canary", re.I)
+    for sentence in re.split(r"(?<=[.;!?])\s+|\s[—–]\s", flat):
+        if repo.search(sentence.replace("`", "")) and claim.search(sentence):
+            yield sentence
