@@ -77,6 +77,20 @@ A surface whose releases should appear in Linear names its release pipeline in t
 
 **What's new, before the Linear release** (DRE-5516). Every verified tag first publishes its `whats-new.json` (`scripts/whats_new_release.py`, `standards/whats-new.md`), then writes the Linear release. Its note gains a `## What's new` section above the card bullets, with one `* <Kind> — <title> <body>` bullet per published item. A release with nothing to say leaves the note exactly as before, and a surface with no `linear_pipelines` key gets the file but no note. When the file could not be published, the run says so in one `::warning title=What's new not published::` annotation and one `## What's new not published` block on its summary page. The usual cause is a caller stub that lacks `pull-requests: read`. The Linear release is still written, with no section. Like the Linear write, nothing the collector does can fail the release: if it raises, that is the one `WARNING the after-release step failed` line.
 
+## The Slack post
+
+**DRE-11823, DRE-12132.** A surface that declares `kind` has each release posted in its product's Slack channel. The post's second line is a plain summary, built only from the hand-off and the phone release's report: how many changes people will see and the first one, or that the release lists none, or that no summary is available. It never says that nothing changed, because an empty list looks the same for a first release, for skipped changes and for work behind the scenes, and the run log says which it was. Only a phone build adds `On its way to TestFlight`. A phone build with one item reads:
+
+```
+deltasolv mobile — phone build
+Summary: 1 change people will see, starting with: Pause your day from Home.
+On its way to TestFlight
+Tag: deltasolv-mobile-v1.4.0
+Published: Dec 22, 2026, 4:38 PM PT
+What changed:
+• Pause your day from Home.
+```
+
 ## A sandbox, beside production
 
 **DRE-9831.** A project with a sandbox names it in one top-level key, `sandbox`, beside `linear_pipelines`: the sandbox's roster slug, a key of bureau-pipeline's fleet roster — the map its relay routes on. Absent means the project has no sandbox, and the train behaves exactly as it does without one. The schema check refuses, naming `sandbox`, a value that is not a non-empty string, a slug the roster does not carry, a slug in another organization than the caller's (a sandbox lives in its project's own organization, DRE-9795), and a slug that is the caller itself. agent-bureau's is `"sandbox": "agent-bureau-demo"`.

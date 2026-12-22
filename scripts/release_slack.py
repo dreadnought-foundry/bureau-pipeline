@@ -32,6 +32,14 @@ Three facts, each with one owner:
   the same changes. No hand-off file means the surface did not publish in this
   run, and there is no post.
 
+THE SUMMARY LINE (DRE-12132)
+----------------------------
+The second line of every post is one plain `Summary:` line, built only from
+the facts above; no model writes it. An empty list never reads as "nothing
+changed": the hand-off is the same for a product's first release, for changes
+skipped over their What's new line, and for work behind the scenes. The run
+log says which.
+
 WHAT IT NEVER DOES
 ------------------
 It never fails or holds a release. No hand-off, no secret, an address that is
@@ -77,6 +85,11 @@ TIMEOUT_SECONDS = 10
 MOST_REASON = 200
 #: The most What's-new titles a post lists before `and N more`.
 MOST_ITEMS = 10
+
+#: What a build's report makes the post, and the line only a build gets: the
+#: release cannot see when Apple finishes with it.
+PHONE_BUILD = "phone build"
+ON_ITS_WAY = "On its way to TestFlight"
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 
@@ -132,7 +145,7 @@ def what_it_was(kind: str, report) -> tuple:
     if report is None:
         return "phone release", None
     if report["publish"] == "build":
-        return "phone build", None
+        return PHONE_BUILD, None
     runtime = report.get("runtime_version")
     if isinstance(runtime, str) and runtime.strip():
         return "phone update", (f"Reaches installed builds on runtime "
@@ -140,20 +153,38 @@ def what_it_was(kind: str, report) -> tuple:
     return "phone update", "Runtime version: not reported by the release"
 
 
+def summary(titles: list, collected: bool) -> str:
+    """The post's one-line summary, the same for every kind of release. It
+    counts every title, not only the ones the post lists, and never says that
+    nothing changed."""
+    if not collected:
+        return "Summary: not available for this release. See the run log."
+    if not titles:
+        return ("Summary: this release lists no changes for people using the "
+                "app. The run log says why.")
+    changes = "1 change" if len(titles) == 1 else f"{len(titles)} changes"
+    return (f"Summary: {changes} people will see, starting with: "
+            f"{_escape(titles[0])}")
+
+
 def message(handoff: dict, report) -> str:
     """The post's text, one fact per line."""
     name, runtime = what_it_was(handoff.get("kind"), report)
-    lines = [f"{_escape(handoff.get('product'))} {_escape(handoff.get('surface'))}"
-             f" — {name}",
-             f"Tag: {_escape(handoff.get('tag'))}",
-             f"Published: {_when(handoff.get('shipped'))}"]
-    if runtime:
-        lines.append(runtime)
     items = handoff.get("items")
     titles = [item["title"] for item in (items if isinstance(items, list) else [])
               if isinstance(item, dict) and isinstance(item.get("title"), str)
               and item["title"].strip()]
-    if handoff.get("collected") is not True:
+    collected = handoff.get("collected") is True
+    lines = [f"{_escape(handoff.get('product'))} {_escape(handoff.get('surface'))}"
+             f" — {name}",
+             summary(titles, collected)]
+    if name == PHONE_BUILD:
+        lines.append(ON_ITS_WAY)
+    lines += [f"Tag: {_escape(handoff.get('tag'))}",
+              f"Published: {_when(handoff.get('shipped'))}"]
+    if runtime:
+        lines.append(runtime)
+    if not collected:
         lines.append("What's new: not collected for this release — see the run log")
     elif not titles:
         lines.append("No What's new lines in this release")
