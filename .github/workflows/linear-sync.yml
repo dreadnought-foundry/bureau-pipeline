@@ -405,6 +405,63 @@ jobs:
           # DRE-3645), where the door serves them; the `*/15` sweep is the
           # backstop when that dispatch is lost (see the header).
 
+  # A pull request GitHub closed because its base branch was deleted gets one
+  # note on its card (DRE-10781). On 2026-12-14 DeltaSolv #331 merged, its
+  # branch was deleted while it was still #348's base, and GitHub closed #348
+  # unmerged with its review, two fix commits and an open card, and nothing
+  # said so.
+  #
+  # On the MERGE, not on the close: GitHub starts no run for a close caused by
+  # a deleted base (bureau-pipeline #649, closed that way on 2026-10-02 at
+  # 17:14:33Z, has no run on its head branch between 17:08:31Z and 17:17:48Z).
+  # The CEO's signed answer of 2026-12-21 put the note on the merge that
+  # deletes the base. `base_deleted_note.py note` lists the pull requests based
+  # on the merged head branch that closed unmerged since the merge, reads each
+  # one's timeline, and notes each card once (`📭 base-deleted:`). Every merge,
+  # whatever its base: the deleted branch is the merged HEAD. An ordinary merge
+  # has nothing based on its branch and costs one GitHub read.
+  base-deleted-note:
+    if: github.event.pull_request.merged == true
+    # LIGHT, same as `card-done` above (DRE-10979): a few GitHub reads and at
+    # most a Linear comment per closed pull request.
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
+    timeout-minutes: 5
+    # Whose Linear hour this job spends (DRE-3321), as `card-done` declares it.
+    env:
+      LINEAR_IDENTITY: fleet
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dreadnought-foundry/bureau-pipeline
+          ref: ${{ inputs.pipeline_ref || 'main' }}
+          path: .bureau-pipeline
+
+      # The listing and the timelines need `pull-requests` read, which the
+      # stub's `github.token` does not carry (it grants this reusable
+      # `contents: read`). Minted the way `card-done` mints it, and for the
+      # same reason `continue-on-error`: a repo without the qa-bot App gets an
+      # empty token, every read fails, and the script logs it and exits 0.
+      - name: Mint qa-bot token (for the pull request reads)
+        id: qa
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_QA_APP_ID }}
+          private-key: ${{ secrets.BUREAU_QA_APP_PRIVATE_KEY }}
+
+      # No read door here: the door serves a `pull_request` run only the card
+      # its OWN head branch names (bureau_read.own_card), and the cards this
+      # step reads are other pull requests' cards. Its marker count reads
+      # Linear with the fleet key; a count that cannot be made posts anyway.
+      - name: Note pull requests closed by the deleted base
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          GH_TOKEN: ${{ steps.qa.outputs.token }}
+          MERGED_PR: ${{ github.event.pull_request.number }}
+        # Exits 0 by construction; `|| true` keeps an interpreter that could
+        # not even start it from failing a merge that succeeded.
+        run: python3 .bureau-pipeline/scripts/base_deleted_note.py note --repo "$GITHUB_REPOSITORY" --merged "$MERGED_PR" || true
+
   # Event-driven conflict sweep: a merge to the default branch is the exact
   # moment sibling PRs touching the same files go DIRTY — and DIRTY PRs emit
   # zero workflow events, so without this only the drifting cron notices.

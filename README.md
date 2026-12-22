@@ -931,6 +931,35 @@ card that merged. The `card-done` job mints the qa-bot token for the one
 GitHub read, `continue-on-error`, so a repo without that App still closes the
 card that merged.
 
+## A pull request its deleted base closed gets one note (DRE-10781)
+
+Deleting a branch through the API does not retarget the pull requests based on
+it: GitHub closes them unmerged. On 2026-12-14 DeltaSolv #331 merged, its
+branch was deleted two seconds later while it was still #348's base, and #348
+closed with its review, two fix commits and an open card, and nothing said so.
+The merge gate now retargets before it deletes (DRE-10780,
+`scripts/branch_cleanup.py`). This is the net under it.
+
+GitHub starts no workflow run for such a close (#649 here, 2026-10-02), so the
+note is posted from the merge that deletes the base, as the CEO answered on
+2026-12-21. Linear Sync's `base-deleted-note` job runs on every merge:
+
+    python3 .bureau-pipeline/scripts/base_deleted_note.py note --repo "$GITHUB_REPOSITORY" --merged "$MERGED_PR"
+
+It lists the pull requests based on the merged head branch, reads the listing
+again a few times while one is still open, and reads the timeline of each one
+that closed unmerged since the merge. A `BaseRefDeletedEvent` at or just before
+its newest `ClosedEvent` means the deletion closed it. Its card (the
+own-branch rule above) then gets one comment opening `📭 base-deleted:`,
+naming the deleted branch, who deleted it, the close time in PT and the merged
+pull request, and recommending the card be built next from a branch cut from
+the closed pull request's final head. The card's comments are counted for the
+marker first, so a re-run posts nothing, and a count that cannot be made posts
+anyway. Every other case prints one line and posts nothing. The job exits 0
+whatever it could not read. `base_deleted_note.py read --repo <owner/name> --pr
+<n>` prints the same decision for one pull request and writes nothing. Pinned by
+`tests/test_base_deleted_note.py`.
+
 ## The sweep reads every row (DRE-2681)
 
 Linear serves at most 100 nodes per page and says another page exists only in
