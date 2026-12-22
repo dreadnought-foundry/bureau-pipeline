@@ -26,8 +26,13 @@ WHAT THIS FILE PINS, one assertion per criterion on the card:
     tells attempts and read times apart, the fact-key parts are positive ints
     (what `record_contract.fact_key` accepts), and nothing in the body is
     named `received_at` (that is the relay's clock, not a run's);
-  * **the wiring** — each of the three per-card workflows really carries the
-    emit step after its last Claude step and the pinned upload beside it.
+  * **the credential fingerprint** (DRE-12117) — `account.credential_fp` is
+    the console's own spelling of the sign-in the run used, null whenever the
+    run billed no subscription or held no token, and the token itself reaches
+    none of the written file, stdout, stderr and the step summary;
+  * **the wiring** — each of the four per-card workflows really carries the
+    emit step after its last Claude step and the pinned upload beside it, and
+    hands it the token through `env:` alone.
 """
 
 from __future__ import annotations
@@ -461,6 +466,90 @@ class AReadingThatCouldNotBeTakenSaysSo(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------- #
+# The credential fingerprint (DRE-12117)                                       #
+# --------------------------------------------------------------------------- #
+
+# Shaped like a real subscription token and planted as one. The digest is a
+# literal worked out outside this repo's code (`printf %s <token> | sha256sum`),
+# so the test does not agree with the module by repeating its arithmetic.
+TOKEN = "sk-ant-oat01-TOKEN-SENTINEL-DO-NOT-KEEP"
+TOKEN_FP = "sha256:d4b812c99787"
+
+
+class TheCredentialFingerprint(unittest.TestCase):
+    def _run(self, events=(UNIFIED_EVENT,), out=None, **env):
+        """`(proc, written text)` for one emit under RUN_ENV plus `env`; a
+        value of None takes that variable away."""
+        full = {k: v for k, v in dict(RUN_ENV, **env).items() if v is not None}
+        with tempfile.TemporaryDirectory() as tmp:
+            exec_file = _write(tmp, _transcript(*events))
+            path = out or os.path.join(tmp, "reading.json")
+            proc = _emit(exec_file, path, tmp, env=full)
+            written = Path(path).read_text() if os.path.isfile(path) else ""
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc, written
+
+    def _assert_token_nowhere(self, proc, written):
+        for surface in (written, proc.stdout, proc.stderr, proc.summary, proc.gh_out):
+            self.assertNotIn(TOKEN, surface)
+            self.assertNotIn("TOKEN-SENTINEL", surface)
+
+    def test_a_known_token_gives_the_consoles_own_spelling(self):
+        _, written = self._run(CLAUDE_CODE_OAUTH_TOKEN=TOKEN)
+        account = json.loads(written)["account"]
+        self.assertEqual(account["credential_fp"], TOKEN_FP)
+        self.assertRegex(account["credential_fp"], r"\Asha256:[0-9a-f]{12}\Z")
+
+    def test_the_fingerprint_names_no_account(self):
+        _, written = self._run(CLAUDE_CODE_OAUTH_TOKEN=TOKEN)
+        account = json.loads(written)["account"]
+        self.assertIs(account["attributed"], False)
+        self.assertEqual(set(account), {"attributed", "credential_fp", "note"})
+
+    def test_no_token_is_null_and_the_reading_is_still_written(self):
+        for token in (None, ""):
+            _, written = self._run(CLAUDE_CODE_OAUTH_TOKEN=token)
+            doc = json.loads(written)
+            self.assertIn("credential_fp", doc["account"])
+            self.assertIsNone(doc["account"]["credential_fp"])
+            self.assertTrue(doc["reported"])
+
+    def test_a_run_that_billed_no_subscription_is_null_even_with_a_token(self):
+        # The token can be present and unused: with any other auth mode the
+        # run billed the API key, so a fingerprint would charge the wrong one.
+        for mode in ("api", "", None):
+            _, written = self._run(CLAUDE_CODE_OAUTH_TOKEN=TOKEN, CLAUDE_AUTH_MODE=mode)
+            doc = json.loads(written)
+            self.assertIn("credential_fp", doc["account"])
+            self.assertIsNone(doc["account"]["credential_fp"], mode)
+            self.assertTrue(doc["reported"])
+
+    def test_a_run_that_reported_no_usage_still_says_which_sign_in_it_used(self):
+        _, written = self._run(events=(), CLAUDE_CODE_OAUTH_TOKEN=TOKEN)
+        doc = json.loads(written)
+        self.assertFalse(doc["reported"])
+        self.assertEqual(doc["account"]["credential_fp"], TOKEN_FP)
+
+    def test_the_token_reaches_no_surface(self):
+        proc, written = self._run(CLAUDE_CODE_OAUTH_TOKEN=TOKEN)
+        self.assertIn(TOKEN_FP, written)   # the token really was read
+        self._assert_token_nowhere(proc, written)
+
+    def test_nor_when_the_reading_cannot_be_taken(self):
+        proc, written = self._run(out="/dev/null/reading.json",
+                                  CLAUDE_CODE_OAUTH_TOKEN=TOKEN)
+        self.assertEqual(written, "")
+        self.assertIn("usage reading: skipped", proc.stdout)
+        self._assert_token_nowhere(proc, written)
+
+    def test_the_module_says_what_the_fingerprint_publishes(self):
+        said = " ".join(ur.__doc__.split())
+        self.assertIn("credential_fp", said)
+        self.assertIn("same sign-in", said)
+        self.assertNotIn("None of it names an account, a credential", said)
+
+
+# --------------------------------------------------------------------------- #
 # The Record shape                                                             #
 # --------------------------------------------------------------------------- #
 
@@ -588,6 +677,8 @@ WIRED = {
     "agent-fix.yml": ("fix", ("steps.pr.outputs.go == 'true'",
                               "steps.unfixable.outputs.escalate != 'true'"),
                       "steps.claude.outputs.execution_file"),
+    "proof-task.yml": ("execute", (),
+                       "steps.claude_result.outputs.execution_file"),
 }
 
 
@@ -636,6 +727,33 @@ class Wiring(unittest.TestCase):
                 self.assertIn(conjunct, str(step.get("if")), f"{name}: {conjunct}")
             self.assertNotIn("${{", step["run"], f"{name}: substitutions go in env:")
 
+    def test_the_emit_step_is_handed_the_token_the_claude_step_used(self):
+        # DRE-12117. The same expression the job's own Claude steps sign in
+        # with, so the fingerprint is of the credential the run really spent,
+        # and only through `env:` — in the script text it would be spliced
+        # into the shell source.
+        for name in WIRED:
+            steps, i = self._emit_and_upload(name)
+            used = {s["with"]["claude_code_oauth_token"] for s in steps
+                    if str(s.get("uses", "")).startswith(CLAUDE_ACTION)}
+            self.assertEqual(len(used), 1, name)
+            env = steps[i].get("env", {})
+            self.assertEqual(env.get("CLAUDE_CODE_OAUTH_TOKEN"), used.pop(), name)
+            self.assertIn("secrets.CLAUDE_CODE_OAUTH_TOKEN",
+                          env["CLAUDE_CODE_OAUTH_TOKEN"], name)
+            self.assertEqual(env.get("CLAUDE_AUTH_MODE"),
+                             "${{ vars.CLAUDE_AUTH_MODE }}", name)
+            self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", steps[i]["run"], name)
+            self.assertNotIn("secrets.", steps[i]["run"], name)
+
+    def test_the_comment_above_the_emit_step_describes_the_fingerprint(self):
+        for name in WIRED:
+            before = (WORKFLOWS / name).read_text().split("usage_reading.py emit")[0]
+            comment = re.sub(r"\s*#\s*", " ", before[before.rindex("OWN USAGE READING"):])
+            self.assertIn("credential_fp", comment, name)
+            self.assertIn("same sign-in", comment, name)
+            self.assertNotIn("names no account or credential", comment, name)
+
     def test_the_upload_is_pinned_named_per_attempt_and_kept_90_days(self):
         shas = set()
         for name in WIRED:
@@ -648,7 +766,7 @@ class Wiring(unittest.TestCase):
             self.assertEqual(upload["with"]["retention-days"], 90, name)
             self.assertIn("always()", str(upload.get("if")), name)
             self.assertIs(upload.get("continue-on-error"), True, name)
-        self.assertEqual(len(shas), 1, "one upload-artifact pin across the three")
+        self.assertEqual(len(shas), 1, "one upload-artifact pin across the four")
         agent_task = (WORKFLOWS / "agent-task.yml").read_text()
         self.assertIn(f"actions/upload-artifact@{shas.pop()}", agent_task)
 

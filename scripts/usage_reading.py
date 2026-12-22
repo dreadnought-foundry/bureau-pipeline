@@ -22,8 +22,8 @@ run-claude-sdk.ts:191) pushes every message into an array and writes it to
 only `system/init` and `result` to the job log. The reading is therefore on the
 runner's disk on every run and is destroyed with the runner. This module reads
 it back out and the workflows upload it as a run artifact — no contract change,
-no secret, nothing to deploy, and retrievable for 90 days so the Record can
-BACKFILL from these once its ingestion lands.
+nothing to deploy, and retrievable for 90 days so the Record can BACKFILL from
+these once its ingestion lands.
 
 WHAT IT READS, AND ONLY THAT. The execution file holds every assistant turn
 and every tool result of the run — file contents, command output, whatever a
@@ -37,13 +37,28 @@ summary — the same discipline execution_result.py holds the gates to.
 WHAT IT PUBLISHES, AND THAT THIS IS ON PURPOSE. The artifact is world-readable
 for its 90 days wherever the repo is public — and this repo is, and dispatches
 these workflows against itself (DRE-1929 self-hosting). What lands there is the
-run's window utilization and reset times, the status and the overage flags, and
-`auth_mode`. That publication is deliberate, and it is the same class of fact
-this pipeline already publishes to the same public logs: execution_result.py
-prints the run's `total_cost_usd`, `num_turns` and `duration_ms` on every clean
-run (DRE-2465). None of it names an account, a credential, a person or a
-balance — `account.attributed` is always false — and a reader learns how busy
-the operator's Claude pool was, which the cost line already tells them.
+run's window utilization and reset times, the status and the overage flags,
+`auth_mode`, and a fingerprint of the sign-in the run used (next paragraph).
+That publication is deliberate. All but the fingerprint is the same class of
+fact this pipeline already publishes to the same public logs:
+execution_result.py prints the run's `total_cost_usd`, `num_turns` and
+`duration_ms` on every clean run (DRE-2465), and a reader learns how busy the
+operator's Claude pool was, which the cost line already tells them.
+
+THE FINGERPRINT IDENTIFIES A CREDENTIAL (DRE-12117). `account.credential_fp` is
+`sha256:` plus the first 12 hex characters of the SHA-256 of the
+`CLAUDE_CODE_OAUTH_TOKEN` the run signed in with. It cannot be turned back into
+the token, but it does tell anyone who can read the artifact when two runs used
+the same sign-in, in this repo or another, and when the sign-in changed. The
+CEO accepted publishing that on public repos on 2026-12-22, so a run's cost can
+be charged to the subscription that paid for it. The spelling is the console's
+own (agent-bureau `claude_switch_log.fingerprint`, prefixed `sha256:` by
+`cost_usage.py`), and the console does the matching: no account name, person or
+balance is published and `account.attributed` is always false. It is null when
+the run billed no subscription or held no token, never a guess. The TOKEN is
+read from the environment, hashed, and reaches none of the written file, stdout
+and the step summary; the test file plants one and asserts it.
+
 What is NOT deliberate is a field nobody has read yet, so the `raw` block is an
 ALLOWLIST (`_EVENT_KEYS` below), never a passthrough: a field a future SDK adds
 inside the event is dropped, and only its NAME travels, under
@@ -71,9 +86,9 @@ is not edited here and no source name is declared here; `record_coverage.py`
 refuses a second source by design until that card says which one the coverage
 facts belong to (DRE-4288). A run cannot POST to the Record either: product
 repos hold no AWS credentials at run time. And the ACCOUNT is unattributed:
-it is whichever `CLAUDE_CODE_OAUTH_TOKEN` the repo held, the run's own record
-does not say, and this module does not guess — `account.attributed` is always
-false and attribution is the Record card's problem too.
+it is whichever `CLAUDE_CODE_OAUTH_TOKEN` the repo held, and a run knows that
+token's fingerprint but not whose it is. This module does not guess —
+`account.attributed` is always false and the console matches the fingerprint.
 
 Absent is a reading; zero is not. A run that emitted no event, a missing file
 and a corrupt file each produce `reported: false` with a named reason and NO
@@ -90,6 +105,7 @@ Usage (from a workflow step, after the last Claude step):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -102,6 +118,13 @@ SCHEMA = "claude-usage-reading.v1"
 
 #: The one message type this module reads.
 RATE_LIMIT_EVENT = "rate_limit_event"
+
+#: The `CLAUDE_AUTH_MODE` under which a run bills `CLAUDE_CODE_OAUTH_TOKEN`.
+SUBSCRIPTION = "subscription"
+
+#: How much of the digest is kept — agent-bureau's
+#: `claude_switch_log._FINGERPRINT_CHARS`, which this must equal to match.
+FINGERPRINT_CHARS = 12
 
 #: The named reasons a reading is `reported: false`. Strings, not an enum: they
 #: cross into the JSON file and the step summary.
@@ -247,6 +270,22 @@ def run_identity(env: dict | None = None) -> dict:
     }
 
 
+def credential_fingerprint(env: dict | None = None) -> str | None:
+    """`sha256:<first 12 hex>` of the subscription token this run signed in
+    with, or None when it billed no subscription or no token is present.
+
+    The console's own spelling, so the two match: the token is hashed exactly
+    as held, never trimmed. `surrogateescape` hashes the bytes the environment
+    really carried, so an odd byte cannot cost the run its reading.
+    """
+    env = os.environ if env is None else env
+    token = env.get("CLAUDE_CODE_OAUTH_TOKEN")
+    if env.get("CLAUDE_AUTH_MODE") != SUBSCRIPTION or not token:
+        return None
+    digest = hashlib.sha256(token.encode("utf-8", "surrogateescape")).hexdigest()
+    return f"sha256:{digest[:FINGERPRINT_CHARS]}"
+
+
 def card_from_ref(ref: object) -> str | None:
     """`DRE-<n>` out of an `agent/DRE-<n>-<slug>` ref, else None."""
     if not isinstance(ref, str):
@@ -355,12 +394,14 @@ def _allowlisted(events: list[dict]) -> tuple[list[dict], list[str]]:
 
 def reading(events: list[dict], *, run: dict, repo: str | None,
             read_at: datetime, card: str | None = None,
-            reason: str | None = None) -> dict:
+            reason: str | None = None,
+            credential_fp: str | None = None) -> dict:
     """The document the artifact holds — the Record's `body_raw` for one run.
 
     `events` are the run's `rate_limit_event` messages in order; the rows are
     derived from the LAST one (the run's final state) and every event is kept
     whole under `raw`. `reason` names why there are none, when there are none.
+    `credential_fp` is `credential_fingerprint()`'s answer, never the token.
     `read_at` must be timezone-aware; it is written as ISO-8601 UTC and as
     epoch milliseconds, and the latter is a fact-key part.
     """
@@ -384,9 +425,11 @@ def reading(events: list[dict], *, run: dict, repo: str | None,
         "card": card if card else card_from_ref(run.get("ref")),
         "account": {
             "attributed": False,
+            "credential_fp": credential_fp,
             "note": ("whichever CLAUDE_CODE_OAUTH_TOKEN the repo held when this "
-                     "run started; the run's own record does not name it, and "
-                     "attribution is the Record card's"),
+                     "run started; credential_fp is its fingerprint, null when "
+                     "the run billed no subscription or held no token, and the "
+                     "console matches it to an account"),
         },
         "reported": reported,
         "not_reported_reason": None if reported else reason,
@@ -486,6 +529,7 @@ def emit(args: argparse.Namespace) -> int:
         read_at=datetime.now(timezone.utc),
         card=args.card or None,
         reason=reason,
+        credential_fp=credential_fingerprint(),
     )
     os.makedirs(os.path.dirname(os.path.abspath(args.out)) or ".", exist_ok=True)
     with open(args.out, "w") as f:

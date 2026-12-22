@@ -2174,7 +2174,11 @@ jobs:
       # artifact is readable by anyone for 90 days, and utilization / resets /
       # status / overage flags are the same class of fact execution_result.py
       # already prints to these logs. The event's UNKNOWN fields are not —
-      # usage_reading.py's `raw` block is an allowlist.
+      # usage_reading.py's `raw` block is an allowlist. It also identifies the
+      # credential (DRE-12117): `account.credential_fp`, a short fingerprint
+      # of the subscription token, cannot be turned back into the token but
+      # shows when two runs used the same sign-in. The token itself is never
+      # written or printed.
       #
       # Gated like the Report, so a dispatch that could not act uploads
       # nothing. `always()` + `continue-on-error`: a reading not taken is a
@@ -2188,6 +2192,9 @@ jobs:
           CLAUDE_EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           CARD: ${{ steps.pr.outputs.card }}
           CLAUDE_AUTH_MODE: ${{ vars.CLAUDE_AUTH_MODE }}
+          # The token the Claude step signed in with, by the same expression,
+          # read only to fingerprint it.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
           python3 .bureau-pipeline/scripts/usage_reading.py emit \
