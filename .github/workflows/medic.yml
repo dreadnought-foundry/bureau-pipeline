@@ -1780,7 +1780,7 @@ jobs:
         # (DRE-4340) — the execution file it writes, and GitHub's own outcome
         # for the step, are what the receipt reads.
         id: claude
-        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         # No LINEAR_API_KEY, deliberately (Stage 2 fix #23; a documented
         # DRE-2696 exception in tests/test_agent_linear_key.py): the card
         # comes in as a snapshot (step `target`) and the report goes out

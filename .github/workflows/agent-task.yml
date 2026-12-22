@@ -980,7 +980,7 @@ jobs:
         id: claude
         if: steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           # For the brief's progress heartbeats (⏳ n/5 phase comments that
           # drive the dashboard's per-card progress bar).
@@ -1298,7 +1298,7 @@ jobs:
         id: claude_retry1
         if: always() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.retry1.outputs.retry == 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           # The same credential attempt 1 carries, for the same reason (the
           # brief's progress heartbeats). Worded differently on purpose:
@@ -1417,7 +1417,7 @@ jobs:
         id: claude_retry2
         if: always() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.retry2.outputs.retry == 'true'
         continue-on-error: true
-        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           # The same credential attempt 1 carries, for the same reason (the
           # brief's progress heartbeats). Worded differently on purpose:
@@ -1601,7 +1601,7 @@ jobs:
         id: claude_continue1
         if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop1.outputs.continue == 'true' && steps.continue_token1.outcome == 'success' }}
         continue-on-error: true
-        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           # The same credential attempt 1 carries, for the same reason (the
           # brief's progress heartbeats). Worded unlike attempt 1's comment on
@@ -1718,7 +1718,7 @@ jobs:
         id: claude_continue2
         if: ${{ !cancelled() && steps.install_claude.outcome == 'success' && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true' && steps.early_stop2.outputs.continue == 'true' && steps.continue_token2.outcome == 'success' }}
         continue-on-error: true
-        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           # The same credential attempt 1 carries, for the same reason (the
           # brief's progress heartbeats). Worded unlike attempt 1's comment on

@@ -1733,7 +1733,7 @@ jobs:
       - name: Fix
         id: claude
         if: steps.pr.outputs.go == 'true' && steps.unfixable.outputs.escalate != 'true' && steps.conflict_paths.outputs.answer != 'stop'
-        uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           # DRE-2696. The fixing agent must be able to READ THE CARD it is
           # being judged against — the pre-push gate below (step 4b) makes it
