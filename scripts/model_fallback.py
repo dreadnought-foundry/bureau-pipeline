@@ -355,11 +355,12 @@ CODE_DEFAULTS = {
         "product-lead": "judgement",
     },
     "effort": {
+        "claude-opus-5-6": "medium",
         "claude-opus-5-5": "high",
         "claude-sonnet-5-5": "high",
     },
     "effort_groups": {
-        "workhorse": "high",
+        "workhorse": "medium",
         "advisory": "high",
         "judgement": "high",
         "proof": "high",
@@ -921,6 +922,21 @@ def policy_errors(config, prices=None, repo_slugs=None) -> list[str]:
          `reviewers_for` take the build model off it and the next model
          leads, with no written rule needed. A declared rule still says
          which model leads instead.
+      9. Every `effort` entry names a level the CLI accepts
+         (`EFFORT_LEVELS`), and a model that a ladder names or
+         `config/model-prices.yaml` declares a price for (DRE-4836). An id
+         with neither is a level nothing applies, and most likely a typo.
+         A priced id on no ladder is accepted (DRE-11848): the home may run
+         it before the defaults in the code name it — the daily adoption
+         writes a priced successor there first — so its level must be set
+         before its first run. This half reads the prices, so
+         `_load_code_side`, which passes every id as priced, does not judge
+         it: the tests that judge the committed file on the declared prices
+         are what refuse a typo there.
+      9b. `effort_groups`, `effort_agents` and `effort_held` name only the
+         groups and agents of the defaults in the code, at levels the CLI
+         accepts, and `effort_held` holds every one of `EFFORT_HELD_ROLES`
+         (`_effort_scope_errors`, DRE-9756).
       10. Only a role in `JUDGEMENT_ROLES` — the planner — is assigned
          `judgement` (DRE-6633). The kind admits a role that runs once per
          epic; a per-card role on it is volume on the strongest model, which is
@@ -1044,9 +1060,16 @@ def policy_errors(config, prices=None, repo_slugs=None) -> list[str]:
 
     # Rule 9 (DRE-4836): a declared effort level is real and reaches something.
     # Both halves fail the same way in production — an unknown level is an
-    # argument the CLI rejects at the top of a build run, and an id no ladder
-    # names is a level nothing applies, whose likeliest cause is a typo in the
-    # id the fleet is meant to be running at that level.
+    # argument the CLI rejects at the top of a build run, and an id that no
+    # ladder names and `config/model-prices.yaml` does not price is a level
+    # nothing applies, whose likeliest cause is a typo in the id the fleet is
+    # meant to be running at that level. A PRICED id on no ladder is accepted
+    # (DRE-11848): the home may run it before the defaults in the code name it
+    # — the daily adoption writes a priced successor there first — and it
+    # needs its level before its first run. That half reads the prices, so it
+    # is judged only where real prices are passed: `_load_code_side` passes
+    # every id as priced and does not judge it, and what holds the committed
+    # file to it is CI (the tests judge it on the declared prices).
     on_a_ladder = {m for models in ladders.values() for m in models}
     for model, level in cfg["effort"].items():
         if level not in EFFORT_LEVELS:
@@ -1054,10 +1077,10 @@ def policy_errors(config, prices=None, repo_slugs=None) -> list[str]:
                 f"effort.{model}: {level!r} is not an effort level (choose one "
                 f"of {list(EFFORT_LEVELS)}) — the CLI refuses anything else"
             )
-        if model not in on_a_ladder:
+        if model not in on_a_ladder and model not in prices:
             errors.append(
-                f"effort.{model}: names a model that is on no ladder, so the "
-                "level applies to nothing — check the id"
+                f"effort.{model}: names a model that is on no ladder and has no "
+                "declared price, so the level applies to nothing — check the id"
             )
     errors.extend(_effort_scope_errors(cfg))
 
@@ -1441,9 +1464,12 @@ def _load_code_side() -> dict:
     keeps running the last-known-good facts and says so on stderr, rather than
     adopting the thing the policy exists to prevent.
 
-    The price rule (4b) is the one rule not judged here, so the import reads no
-    price (DRE-6992): it is about the ladders and the projects, which are
-    choices this loader does not keep. Where a choice is made it is still
+    The price rule (4b) is not judged here, so the import reads no price
+    (DRE-6992): it is about the ladders and the projects, which are choices
+    this loader does not keep. Nor is rule 9's second half, an `effort` id on
+    no ladder and with no declared price (DRE-11848): every id counts as
+    priced here, so a typo in that id passes this loader, and the tests that
+    judge the committed file on the declared prices are what refuse it. Where a choice is made it is still
     held to it — by the home's reader on the home, and by the tests on
     `CODE_DEFAULTS`.
     """

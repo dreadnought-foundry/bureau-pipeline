@@ -2068,7 +2068,11 @@ def test_an_infra_deferral_dispatches_once_prints_started_and_comments_once(desk
     assert "started by itself" in body
     assert "No one needs to run anything" in body
     assert "hand deploy" in body
-    assert "Only a delete would stop it" in body
+    assert release_deferral.INFRA_STOPS in body
+    assert ("No one should run a hand deploy for this release, because it would "
+            "change the same stacks the automatic deploy is changing.") in body
+    assert "Only a delete" not in body
+    assert "deploy.sh" not in body
     assert body.endswith(pipeline_act.trailer("infra-deploy-start"))
 
 
@@ -2487,7 +2491,8 @@ def test_rule_6_says_an_infra_surface_deploys_itself(path):
     assert "a cancelled deploy is started again" in text
     assert "at most twice" in text
     assert "the CEO's yes started included" in text
-    assert "only a delete waits for the CEO" in text
+    assert "a delete or a replacement that is not routine waits for the CEO" in text
+    assert "only a delete waits for the CEO" not in text
 
 
 def test_the_document_is_rendered_from_the_code():
@@ -2627,3 +2632,165 @@ def test_the_plan_job_checks_the_file_before_it_decides_and_release_needs_it():
     assert release["needs"] == "plan"
     assert "needs.plan.result == 'success'" in release["if"]
     assert "matrix.arch == 'x64'" in release["runs-on"]
+
+
+# --------------------------------------------------------------------------
+# DRE-11823: a surface says whether it is a phone or a web release, and the
+# after-release hook hands the Slack post what this release published.
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("over", [{}, {"kind": "mobile"}, {"kind": "web"}],
+                         ids=["no-kind", "mobile", "web"])
+def test_the_schema_accepts_both_kinds_and_no_kind(over):
+    data = {"surfaces": {"console": _good_surface_data(**over)}}
+    assert release_train.check_schema(data) == []
+
+
+@pytest.mark.parametrize("value", ["phone", "Mobile", "WEB", "desktop", "", None,
+                                   1, True, ["mobile"]])
+def test_any_other_kind_is_refused_naming_the_surface_and_the_value(value):
+    data = {"surfaces": {"console": _good_surface_data(kind=value)}}
+    problems = release_train.check_schema(data)
+    assert len(problems) == 1, problems
+    (problem,) = problems
+    assert problem.startswith("console.kind: "), problem
+    assert repr(value) in problem, problem
+
+
+def test_kind_is_an_optional_field_of_the_rendered_schema():
+    field = next(f for f in release_train.SCHEMA if f.name == "kind")
+    assert field.optional
+    assert "kind" not in release_train.REQUIRED_FIELDS
+    rendered = release_train.render_markdown()
+    assert "| `kind` *(optional)* |" in rendered
+    assert DOC.read_text() == rendered
+
+
+def test_a_surface_reads_its_kind():
+    assert surface(kind="mobile").kind == "mobile"
+    assert surface(kind="web").kind == "web"
+    assert surface().kind == ""
+    # A value the schema refuses is never read as a kind.
+    assert surface(kind="desktop").kind == ""
+
+
+def _declare_kind(repo, kind):
+    path = repo / ".github" / "bureau" / "release.json"
+    data = json.loads(path.read_text())
+    data["surfaces"]["demo"]["kind"] = kind
+    path.write_text(json.dumps(data, indent=2) + "\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", f"demo is a {kind} surface")
+
+
+HANDED_ITEMS = [
+    {"kind": "improved", "audience": "everyone",
+     "title": "Searching a document now finds words inside tables.", "body": ""},
+    {"kind": "fixed", "audience": "everyone",
+     "title": "Saving a draft no longer loses the photo.", "body": ""},
+]
+
+
+@pytest.fixture
+def released(tmp_path, monkeypatch):
+    """The `release` command the workflow runs, on a fake caller, with the
+    collector, the Linear writer and the decision record kept off the
+    network, and the runner's temp folder pointed at a temp directory."""
+    import release_linear
+    import whats_new_release
+
+    temp = tmp_path / "runner-temp"
+    temp.mkdir()
+    monkeypatch.setenv("RUNNER_TEMP", str(temp))
+    monkeypatch.delenv("RELEASE_HOLD", raising=False)
+    monkeypatch.delenv("GITHUB_SHA", raising=False)
+    monkeypatch.setattr(release_train, "fetch_checks", lambda repo, sha: green())
+    monkeypatch.setattr(release_train, "_record_decision", lambda *a, **k: "")
+    monkeypatch.setattr(release_linear, "write", lambda **kwargs: None)
+    collected = {"result": {"items": list(HANDED_ITEMS), "skipped": [],
+                            "url": None, "problem": None}}
+    monkeypatch.setattr(whats_new_release, "write",
+                        lambda **kwargs: collected["result"])
+
+    def run(repo):
+        return release_train.main([
+            "--repo", "dreadnought-foundry/deltasolv", "--repo-root", str(repo),
+            "--file", str(repo / ".github" / "bureau" / "release.json"),
+            "release", "--sha", _head(repo), "--surface", "demo",
+            "--dispatched",
+        ])
+
+    return {"temp": temp, "run": run, "collected": collected,
+            "handoff": temp / "release-published" / "demo.json"}
+
+
+@pytest.mark.parametrize("kind", ["mobile", "web"])
+def test_a_released_surface_with_a_kind_hands_the_post_its_release(
+        released, tmp_path, kind, capsys):
+    repo = _fake_repo(tmp_path)
+    _declare_kind(repo, kind)
+    assert released["run"](repo) == 0, capsys.readouterr().out
+    handed = json.loads(released["handoff"].read_text())
+    assert handed["product"] == "deltasolv"
+    assert handed["surface"] == "demo"
+    assert handed["kind"] == kind
+    assert handed["tag"] == "demo/v1"
+    assert handed["items"] == HANDED_ITEMS
+    assert handed["collected"] is True
+    shipped = datetime.fromisoformat(handed["shipped"])
+    assert shipped.utcoffset() in (timedelta(hours=-8), timedelta(hours=-7))
+
+
+def test_a_failed_collection_is_handed_over_as_not_collected(released, tmp_path):
+    repo = _fake_repo(tmp_path)
+    _declare_kind(repo, "mobile")
+    released["collected"]["result"] = {"items": [], "skipped": [], "url": None,
+                                       "problem": "caller stub lacks pull-requests: read"}
+    assert released["run"](repo) == 0
+    handed = json.loads(released["handoff"].read_text())
+    assert handed["items"] == []
+    assert handed["collected"] is False
+
+
+def test_a_surface_with_no_kind_hands_nothing_over(released, tmp_path):
+    repo = _fake_repo(tmp_path)
+    assert released["run"](repo) == 0
+    assert not (released["temp"] / "release-published").exists()
+
+
+def test_no_runner_temp_hands_nothing_over(released, tmp_path, monkeypatch):
+    repo = _fake_repo(tmp_path)
+    _declare_kind(repo, "mobile")
+    monkeypatch.delenv("RUNNER_TEMP")
+    assert released["run"](repo) == 0
+    assert not released["handoff"].exists()
+
+
+@pytest.mark.parametrize("script", [DEFERRING_SCRIPT, FAILING_SCRIPT,
+                                    TAGLESS_SCRIPT],
+                         ids=["deferral", "failed-script", "no-tag"])
+def test_a_surface_that_did_not_publish_hands_nothing_over(released, tmp_path,
+                                                          script):
+    repo = _fake_repo(tmp_path, script=script)
+    _declare_kind(repo, "mobile")
+    released["run"](repo)
+    assert not released["handoff"].exists()
+
+
+def test_a_no_op_hands_nothing_over(released, tmp_path):
+    repo = _fake_repo(tmp_path)
+    _declare_kind(repo, "mobile")
+    assert released["run"](repo) == 0
+    released["handoff"].unlink()
+    # The surface is current now: the second lap is a no-op.
+    assert released["run"](repo) == 0
+    assert not released["handoff"].exists()
+
+
+def test_the_hand_off_lives_where_the_slack_post_reads_it(tmp_path):
+    import release_slack
+    assert release_slack.handoff_path(tmp_path, "demo") == \
+        tmp_path / "release-published" / "demo.json"
+    assert release_slack.report_path(tmp_path, "demo") == \
+        tmp_path / "release-artifacts" / "demo" / "published.json"
+    assert release_train.KINDS == release_slack.KINDS

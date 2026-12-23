@@ -186,6 +186,33 @@ class SplitTest(unittest.TestCase):
         self.assertGreaterEqual(self.world.stage_reads, 1)
 
 
+class UnreadFilesTest(unittest.TestCase):
+    """A batch whose review names files it did not review (DRE-12472), listed
+    before both headings as `briefs/critic.md` asks. The standard says this
+    writer carries the list after a REQUEST_CHANGES and files nothing for it
+    after an APPROVE."""
+
+    UNREAD = "Not reviewed: `app/one.py`, `app/two.py`."
+    DEFECT = "1. DRE-5555: the total is wrong."
+
+    def _section(self, needed: str) -> str:
+        return (f"{self.UNREAD}\n\n### Needed for the first version\n\n{needed}\n\n"
+                "### Polish\n\nNone.\n")
+
+    def test_request_changes_carries_the_list_onto_the_findings_card(self):
+        world = _World(_record(), [_verdict("REQUEST_CHANGES", self._section(self.DEFECT))])
+        code, out = _run(world)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(world.titles(), [FINDINGS_TITLE], out)
+        self.assertIn(self.UNREAD, world.card(FINDINGS_TITLE)["description"])
+
+    def test_an_approve_files_nothing_for_them(self):
+        world = _World(_record(), [_verdict("APPROVE", self._section("None."))])
+        code, out = _run(world)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(world.titles(), [], out)
+
+
 # ── a polish-only APPROVE ──────────────────────────────────────────────────
 
 

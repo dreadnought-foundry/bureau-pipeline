@@ -69,7 +69,9 @@ import check_workflow_watchers as watchers  # noqa: E402
 # major is what killed every Claude-running job in the fleet for 72 minutes.
 # v1.0.234 since DRE-3417 (2026-09-25), which installs Claude Code 2.1.282;
 # v1.0.236 since DRE-5116 (2026-09-28), which installs Claude Code 2.1.284;
-# v1.0.270 since DRE-5121 (2026-12-01), which installs Claude Code 2.1.321.
+# v1.0.270 since DRE-5121 (2026-12-01), which installs Claude Code 2.1.321,
+# while since DRE-12046 (2026-12-21) our own installer puts 2.1.354 beside it
+# (the declared exception in tests/test_check_action_pins.py).
 # "the live pin" on the line is what lets `claude_code_pin.py apply` move it.
 VENDOR_ACTION = "anthropics/claude-code-action"
 VENDOR_PIN = "9eb012b6d0900c2b9eede65ee1758cec4d2973e9"  # v1.0.270, the live pin

@@ -33,8 +33,21 @@
 # the home AGAIN right before it writes, and writes nothing when that
 # `written_at` moved during the trial (a console save, most likely — the
 # console's lock does not cover this writer); tomorrow's run sorts again. It
-# edits no file and opens no pull request: the old id stays priced and
-# unretired, and the record card says so when it has left the home.
+# edits no file and opens no pull request: the candidate takes the replaced
+# rung's place, and the replaced model stays in each group directly below the
+# new one, as the fallback, so the fleet steps back by one save (DRE-11847).
+# The old id stays priced and unretired, and the record card says it stays.
+#
+# A SWITCH WAITS UNTIL `stable` CARRIES THE PIN (DRE-11847). Every repository
+# reads the one home, and a product repository installs Claude Code from this
+# repo's `stable` tag, not from `main`. So a switch waits until `stable`
+# carries the Claude Code this checkout pins: `classify` fetches the tag,
+# reads its installer with `model_adoption_actions.py stable-pin`, and routes
+# a trial only on `yes`. On `no` or `unknown` nothing is trialled, written or
+# opened, and the run says what it waits for; the next run checks again. A
+# candidate the pinned Claude Code does not run still goes to the pin raise,
+# because that raise is how `stable` comes to carry the version. The record
+# card names the Claude Code `stable` carried when the trial was routed.
 #
 # ONE ADOPTION IN FLIGHT AT A TIME. Only the FIRST `adopt` decision is acted
 # on, and not at all while an adoption pull request opened before DRE-6943 is
@@ -170,6 +183,8 @@ jobs:
       candidate: ${{ steps.pick.outputs.candidate }}
       route: ${{ steps.route.outputs.route }}
       written_at: ${{ steps.pick.outputs.written_at }}
+      # The Claude Code `stable` pins (DRE-11847), for the record card.
+      stable_claude_code: ${{ steps.stable.outputs.stable }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -338,6 +353,36 @@ jobs:
           BUREAU_MODEL_HOME_TOKEN: ${{ steps.model_home.outputs.token }}
         run: python3 scripts/claude_code_pin.py supports "$CANDIDATE" >> "$GITHUB_OUTPUT"
 
+      # Does `stable` — the tag product repositories install Claude Code from
+      # — carry the Claude Code this checkout pins (DRE-11847)? Every
+      # repository reads the one home, so a switch written before `stable`
+      # carries the pin would run the new model on an older Claude Code's
+      # unknown-model defaults. Asked on every run with a candidate, dry runs
+      # included. A tag or a file that cannot be read is `unknown`, never a
+      # yes, and the step stays green.
+      - name: Does the stable channel carry the pinned Claude Code
+        id: stable
+        if: steps.pick.outputs.candidate != ''
+        env:
+          CANDIDATE: ${{ steps.pick.outputs.candidate }}
+          BUREAU_MODEL_HOME_TOKEN: ${{ steps.model_home.outputs.token }}
+        run: |
+          INSTALLER="$RUNNER_TEMP/stable-install-claude-code.yml"
+          rm -f "$INSTALLER"
+          if git fetch --no-tags --depth=1 origin +refs/tags/stable:refs/tags/stable; then
+            git show refs/tags/stable:.github/actions/install-claude-code/action.yml > "$INSTALLER" \
+              || rm -f "$INSTALLER"
+          else
+            echo "::warning::the stable tag could not be fetched — its Claude Code is unknown"
+          fi
+          python3 scripts/model_adoption_actions.py stable-pin --stable-installer "$INSTALLER" \
+            --candidate "$CANDIDATE" >> "$GITHUB_OUTPUT"
+
+      # A candidate the pinned Claude Code runs is trialled only once `stable`
+      # carries that pin (DRE-11847); until then no route — nothing trialled,
+      # written or opened — and the next run checks again. A candidate it
+      # does not run goes to the pin raise whatever `stable` says: the raise
+      # is how `stable` comes to carry the version.
       - name: Route the adoption candidate
         id: route
         env:
@@ -345,15 +390,20 @@ jobs:
           IN_FLIGHT: ${{ steps.inflight.outputs.in_flight }}
           SUPPORTS: ${{ steps.pin.outputs.answer }}
           SUPPORTS_WHY: ${{ steps.pin.outputs.why }}
+          STABLE: ${{ steps.stable.outputs.answer }}
+          STABLE_VERSION: ${{ steps.stable.outputs.stable }}
+          MAIN_VERSION: ${{ steps.stable.outputs.main }}
         run: |
           route=""
           if [ -n "$CANDIDATE" ] && [ "$IN_FLIGHT" != "true" ]; then
             if [ "$SUPPORTS" = "no" ]; then
               route=pin
               line="The pinned Claude Code does not run $CANDIDATE at full strength ($SUPPORTS_WHY) — raising the pin first."
-            else
+            elif [ "$STABLE" = "yes" ]; then
               route=trial
-              line="Trialling $CANDIDATE (pinned Claude Code support: ${SUPPORTS:-unknown})."
+              line="Trialling $CANDIDATE (pinned Claude Code support: ${SUPPORTS:-unknown}; stable carries Claude Code $STABLE_VERSION)."
+            else
+              line="Waiting for stable to carry Claude Code ${MAIN_VERSION:-none} (it carries ${STABLE_VERSION:-none}) before trialling $CANDIDATE — the next run checks again."
             fi
             echo "$line"
             printf '\n%s\n' "$line" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -629,11 +679,15 @@ jobs:
         env:
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # The Claude Code `stable` carried when the trial was routed
+          # (DRE-11847); the record card carries it on its own line.
+          STABLE_CLAUDE_CODE: ${{ needs.classify.outputs.stable_claude_code }}
           BUREAU_MODEL_HOME_TOKEN: ${{ steps.model_home.outputs.token }}
         run: |
           python3 scripts/model_adoption_actions.py open-record-card \
             --decision "$RUNNER_TEMP/decision.json" --run-url "$RUN_URL" \
-            --trial "$RUNNER_TEMP/trial.json" --applied "$RUNNER_TEMP/applied.json" >> "$GITHUB_OUTPUT"
+            --trial "$RUNNER_TEMP/trial.json" --applied "$RUNNER_TEMP/applied.json" \
+            --stable "$STABLE_CLAUDE_CODE" >> "$GITHUB_OUTPUT"
 
       - name: Dry run — preview the home write
         if: env.DRY_RUN == 'true'

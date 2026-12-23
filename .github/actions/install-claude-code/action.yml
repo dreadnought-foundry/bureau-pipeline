@@ -53,13 +53,14 @@ inputs:
       Version argument handed to the native installer (an exact version,
       "stable", or "latest").
     required: false
-    # 2.1.321 — EXACTLY what the vendor action installs at the sha every
-    # workflow here pins (`anthropics/claude-code-action@9eb012b…`, v1.0.270:
-    # `base-action/action.yml` sets `CLAUDE_CODE_VERSION="2.1.321"` and pipes
-    # it into https://claude.ai/install.sh). Passing the proved path to that
-    # action makes it skip its own install, so this line — not the vendor's —
-    # now decides which Claude Code the fleet runs. Taking the install over
-    # must not also change the version it installs.
+    # 2.1.354 — EXACTLY the Claude Code the fleet runs, beside the vendor
+    # action every workflow here pins (`anthropics/claude-code-action@9eb012b…`,
+    # v1.0.270). That action's `base-action/action.yml` sets its own
+    # `CLAUDE_CODE_VERSION` and pipes it into https://claude.ai/install.sh, but
+    # passing it the proved path makes it skip that install, so this line — not
+    # the vendor's — decides the version. The two must be the same version
+    # unless `DECLARED_EXCEPTIONS` in `tests/test_check_action_pins.py` names
+    # this pair; the history below says when it does.
     #
     # It is deliberately NOT "stable": v1.0.218's Claude Code 2.1.265 is the
     # installer that left no launcher (DRE-3416), so a floating channel could
@@ -87,14 +88,24 @@ inputs:
     # `claude_code_pin.py apply` for claude-fable-5-2: Claude Code 2.1.284 does
     # not run it at full strength, and 2.1.321 is the oldest release that does.
     #
+    # Then 2.1.354 beside v1.0.270 on 2026-12-21 (DRE-12046), raised by hand
+    # for Claude Opus 5.6: from 2.1.339 on, a release's model limits cannot be
+    # read, so `claude_code_pin.py` could not pick the release. No action
+    # release installed 2.1.354 that day, and the vendor was left on v1.0.270
+    # (which installs 2.1.321) on purpose: v1.0.298, the newest, turns on
+    # `restrict_untrusted_prs` by default, which denies the critic and the fix
+    # agent every interpreter and test runner on a bot-authored pull request.
+    # The difference is a declared exception.
+    #
     # MOVE THIS WITH THE VENDOR PIN. The version the pinned release installs
-    # is the version this line takes; `tests/test_check_action_pins.py` holds
-    # the other half of the pair, and `tests/test_model_cli_support.py` fails
-    # when a model on a ladder needs a newer Claude Code than this line.
+    # is the version this line takes, outside a declared exception;
+    # `tests/test_check_action_pins.py` holds the other half of the pair, and
+    # `tests/test_model_cli_support.py` fails when a model on a ladder needs a
+    # newer Claude Code than this line.
     # `scripts/claude_code_pin.py apply` (DRE-5121) moves both halves in one
     # trial-gated PR. The model adoption workflow (`model-adoption.yml`,
     # DRE-3898) calls it when a model needs it.
-    default: "2.1.321"
+    default: "2.1.354"
   installer-url:
     description: >-
       Where the native installer is fetched from. A seam for tests, which

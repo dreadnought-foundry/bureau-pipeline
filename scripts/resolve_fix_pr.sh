@@ -74,6 +74,11 @@ set -e
 #      critic's standing verdict is REQUEST_CHANGES with no fix pushed
 #      since it landed; anything else is fix mode. Only verdicts the
 #      qa-bot authored and push markers the worker bot authored count.
+#      A pull request that is not DIRTY is first put to
+#      `server_merge_check.py decide` (DRE-10896): `declined`, either cause,
+#      is read exactly as DIRTY and its `line=` echoed once; `clear` changes
+#      nothing; `unknown` changes nothing and says why in one line. A DIRTY
+#      pull request makes no such read, and `merge_state` stays GitHub's.
 #  6b. Refuses a DRAFT, in either mode, with go=false and no_work=true,
 #      before the budget is read: a draft is a person's work in progress.
 #      Fix mode posts nothing. Conflict mode spends no round, posts no hold
@@ -476,6 +481,16 @@ set -e
 #   meets the merge `prepare` left in progress, and aborting it throws away
 #   the drawing-by-drawing merge the declaration built.
 #
+# 2026-12-21 · DRE-10896. A pull request GitHub can merge cleanly goes to the
+#   conflict round when a server-side merge would settle a declared drawing
+#   both sides changed line by line — the loss DRE-10607 exists to prevent.
+#   Epic DRE-10648's merge gate and sweep send such a pull request here, and
+#   GitHub does not call it DIRTY, so step 6 asks the same reader they do,
+#   `server_merge_check.py decide`, and reads `declined` as DIRTY: a standing
+#   REQUEST_CHANGES still keeps fix mode, and 6b, 6c and 8b apply as to any
+#   conflict round. The cost, in a repo with no declaration, is one
+#   declaration read per non-DIRTY dispatch that reaches step 6.
+#
 PR=${PR_NUMBER}
 INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body)
 STATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['state'])")
@@ -594,7 +609,29 @@ LAST_VERDICT_IDX=$(jq -r '[(add // []) | to_entries[] | select(.value.user.login
 LAST_PUSH_IDX=$(jq -r '[(add // []) | to_entries[] | select(.value.user.login == "agent-bureau-bot[bot]") | select(.value.body | contains("pushed — CI and critic review re-running"))] | last | .key // -1' \
   "$TMPD/thread.json")
 MODE=fix
-if [ "$MSTATE" = "DIRTY" ]; then
+# A pull request GitHub can merge cleanly is still the conflict round's when
+# a server-side merge would settle a declared drawing both sides changed
+# (DRE-10896): the reader's `declined`, either cause, reads as DIRTY below.
+# A DIRTY pull request makes no read. The reader exits 0 for every answer,
+# so a run that writes none (or fails) reads as unknown, never as declined.
+CONFLICTED=false
+[ "$MSTATE" = "DIRTY" ] && CONFLICTED=true
+if [ "$CONFLICTED" = "false" ]; then
+  SMC=$(python3 .bureau-pipeline/scripts/server_merge_check.py decide \
+    --repo "${REPO}" --base "$BASE_REF" --head "$HEAD_SHA" --pr "$PR" 2>&1) || true
+  SMC_ANSWER=$(printf '%s\n' "$SMC" | sed -n 's/^answer=//p' | head -1)
+  case "$SMC_ANSWER" in
+    declined)
+      CONFLICTED=true
+      printf '%s\n' "$SMC" | sed -n 's/^line=//p' | head -1 ;;
+    clear) ;;
+    *)
+      SMC_REASON=$(printf '%s\n' "$SMC" | sed -n 's/^reason=//p' | head -1)
+      [ -n "$SMC_REASON" ] || SMC_REASON="the reader wrote no answer: $(printf '%s' "$SMC" | tr '\n' ' ' | cut -c1-300)"
+      echo "server-merge: PR #$PR — whether a declared drawing changed on both sides could not be read ($SMC_REASON); the mode is picked from GitHub's merge state, $MSTATE" ;;
+  esac
+fi
+if [ "$CONFLICTED" = "true" ]; then
   case "$VERDICT" in
     *"VERDICT: REQUEST_CHANGES"*)
       [ "$LAST_PUSH_IDX" -gt "$LAST_VERDICT_IDX" ] && MODE=conflict || MODE=fix;;

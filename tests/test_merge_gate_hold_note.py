@@ -182,6 +182,10 @@ else:
 if os.path.basename(sys.argv[0]) == "order_sensitive_refresh.py":
     print("decision=proceed")
     print("reason=nothing order-sensitive")
+if os.path.basename(sys.argv[0]) == "server_merge_check.py":
+    # DRE-10897: the drawing reader before each server-side merge; this
+    # repo declares no drawing.
+    print("answer=clear")
 '''
 
 # The decision script, answering whatever the scenario says it decided.
@@ -223,7 +227,8 @@ gate_note.post_once(FileThread(), args.marker, body, args.author)
 '''
 
 STUBBED = ("stranded_fix.py", "stacked_prs.py", "code_owner_hold.py",
-           "proof_record.py", "linear_ops.py", "order_sensitive_refresh.py")
+           "proof_record.py", "linear_ops.py", "order_sensitive_refresh.py",
+           "server_merge_check.py")
 
 
 def evaluate_body() -> str:

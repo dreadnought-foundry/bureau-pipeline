@@ -88,6 +88,10 @@
    "repos/dreadnought-foundry/example/contents/.github/bureau/release.json?ref=main"
   ],
   [
+   "api",
+   "repos/dreadnought-foundry/example/contents/.github/bureau/conflict-paths.json?ref=main"
+  ],
+  [
    "pr",
    "merge",
    "246",
@@ -407,6 +411,10 @@
    "repos/dreadnought-foundry/example/contents/.github/bureau/release.json?ref=main"
   ],
   [
+   "api",
+   "repos/dreadnought-foundry/example/contents/.github/bureau/conflict-paths.json?ref=main"
+  ],
+  [
    "pr",
    "merge",
    "246",
@@ -514,6 +522,10 @@
   [
    "api",
    "repos/dreadnought-foundry/example/contents/.github/bureau/release.json?ref=main"
+  ],
+  [
+   "api",
+   "repos/dreadnought-foundry/example/contents/.github/bureau/conflict-paths.json?ref=main"
   ],
   [
    "pr",
@@ -835,6 +847,10 @@
    "repos/dreadnought-foundry/example/contents/.github/bureau/release.json?ref=main"
   ],
   [
+   "api",
+   "repos/dreadnought-foundry/example/contents/.github/bureau/conflict-paths.json?ref=main"
+  ],
+  [
    "pr",
    "merge",
    "246",
@@ -952,6 +968,10 @@
    "main",
    "--actions-token-env",
    "WORKFLOW_TOKEN"
+  ],
+  [
+   "api",
+   "repos/dreadnought-foundry/example/contents/.github/bureau/conflict-paths.json?ref=main"
   ],
   [
    "pr",
@@ -1281,6 +1301,10 @@
    "main",
    "--actions-token-env",
    "WORKFLOW_TOKEN"
+  ],
+  [
+   "api",
+   "repos/dreadnought-foundry/example/contents/.github/bureau/conflict-paths.json?ref=main"
   ],
   [
    "pr",
@@ -1856,6 +1880,10 @@
    "repos/dreadnought-foundry/example/contents/.github/bureau/release.json?ref=main"
   ],
   [
+   "api",
+   "repos/dreadnought-foundry/example/contents/.github/bureau/conflict-paths.json?ref=main"
+  ],
+  [
    "pr",
    "merge",
    "246",
@@ -2180,6 +2208,10 @@
   ],
   [
    "api",
+   "repos/dreadnought-foundry/example/contents/.github/bureau/conflict-paths.json?ref=main"
+  ],
+  [
+   "api",
    "-X",
    "PUT",
    "repos/dreadnought-foundry/example/pulls/246/update-branch",
@@ -2290,6 +2322,10 @@
   [
    "api",
    "repos/dreadnought-foundry/example/contents/.github/bureau/release.json?ref=main"
+  ],
+  [
+   "api",
+   "repos/dreadnought-foundry/example/contents/.github/bureau/conflict-paths.json?ref=main"
   ],
   [
    "pr",
@@ -2616,6 +2652,10 @@
   ],
   [
    "api",
+   "repos/dreadnought-foundry/example/contents/.github/bureau/conflict-paths.json?ref=main"
+  ],
+  [
+   "api",
    "-X",
    "PUT",
    "repos/dreadnought-foundry/example/pulls/246/update-branch",
@@ -2736,6 +2776,10 @@
    "main",
    "--actions-token-env",
    "WORKFLOW_TOKEN"
+  ],
+  [
+   "api",
+   "repos/dreadnought-foundry/example/contents/.github/bureau/conflict-paths.json?ref=main"
   ],
   [
    "pr",
@@ -3069,6 +3113,10 @@
   [
    "api",
    "repos/dreadnought-foundry/example/compare/a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0...main"
+  ],
+  [
+   "api",
+   "repos/dreadnought-foundry/example/contents/.github/bureau/conflict-paths.json?ref=main"
   ],
   [
    "api",

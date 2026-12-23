@@ -272,8 +272,12 @@ class SelectorCliTest(unittest.TestCase):
 # The contract every later card of DRE-9621 reads: the three code-side facts,
 # with every level left where it was (`high`), so no run's level moved when it
 # merged.
+#
+# One level has moved since: the Builders' group runs at `medium`, the CEO's
+# answer to question 1 on epic DRE-11829 (DRE-11848, 2026-12-21). Every other
+# level is still where DRE-9756 left it.
 CONTRACT = {
-    "effort_groups": {"workhorse": "high", "advisory": "high",
+    "effort_groups": {"workhorse": "medium", "advisory": "high",
                       "judgement": "high", "proof": "high"},
     "effort_agents": {"medic": "high", "verifier": "high"},
     "effort_held": ["planner", "critic", "plan-critic-pre", "plan-critic-post"],
@@ -599,6 +603,167 @@ class EffortGroupsResolutionTest(unittest.TestCase):
                     (m["agent"], m["group"], m["model"], m["level"], m["source"]),
                     (agent, self.sfx.kind_for(agent), out.strip(), level, source))
                 self.assertNotIn(mf.EFFORT_LEVEL_TAG, out)
+
+
+# --------------------------------------------------------------------------- #
+# Claude Opus 5.6, priced before any ladder names it (DRE-11848)               #
+# --------------------------------------------------------------------------- #
+
+def _catalog_id(display_name: str):
+    """The id the committed catalog snapshot, models.json, gives the model
+    Anthropic names `display_name` — read off that document, never spelled
+    here (DRE-6990: this file reads every model id off a document)."""
+    import json
+
+    doc = json.loads((ROOT / "models.json").read_text())
+    ids = [m["id"] for m in doc["models"] if m.get("display_name") == display_name]
+    return ids[0] if len(ids) == 1 else None
+
+
+# The id read off Anthropic's models page on 2026-12-22 and recorded in
+# models.json. The adoption writes it into the home; no ladder of the defaults
+# in the code names it yet (DRE-11856 moves them), so its `effort` entry is
+# accepted on its declared price.
+OPUS56 = _catalog_id("Claude Opus 5.6")
+
+# Who runs at what on Opus 5.6, and which of `effort_resolution`'s steps
+# decides it — the table of the CEO's answers on DRE-11829 (answer A of each
+# of the three questions; docs/opus-5-6-model-record.md).
+OPUS56_SOURCES = {
+    "engineer": "group", "frontend": "group", "devops": "group",
+    "database-architect": "group", "fixer": "group", "repairer": "group",
+    "planner": "held", "critic": "held",
+    "plan-critic-pre": "held", "plan-critic-post": "held",
+    "verifier": "agent", "medic": "agent",
+    "proof": "group",
+}
+BUILDERS = ("engineer", "frontend", "devops", "database-architect", "fixer",
+            "repairer")
+
+# The levels the CEO's answers set, and only those: answer A of question 1
+# puts the Builders' group at `medium`, and answer A of question 2 keeps the
+# planner, the critic and both plan critics held at `high`. Every other row of
+# the table — the verifier, the medic and proof — is a level the effort sweep's
+# DRE-9766 may set, so it is read off config/models.yaml, never pinned here.
+CEO_SET = {**{role: "medium" for role in BUILDERS},
+           **{role: "high" for role in HELD}}
+
+
+def _swept_level(raw: dict, role: str, source: str) -> str:
+    """The level config/models.yaml holds for `role` at `source`."""
+    if source == "agent":
+        return raw["effort_agents"][role]
+    return raw["effort_groups"][mf.kind_for(role)]
+
+
+class Opus56EffortTest(unittest.TestCase):
+    """Claude Opus 5.6's level, by role, read through the one resolver."""
+
+    def test_the_file_and_the_code_give_opus_5_6_a_level(self):
+        # Without this entry a run on Opus 5.6 passes no `--effort` at all, so
+        # no group, agent or held level reaches it and it runs at the model's
+        # own default, `medium` for every role.
+        self.assertIsNotNone(OPUS56, "models.json records no Claude Opus 5.6")
+        self.assertIn(OPUS56, _canonical()["effort"])
+        self.assertIn(mf.code_defaults()["effort"].get(OPUS56), mf.EFFORT_LEVELS)
+        self.assertIn(mf.EFFORT.get(OPUS56), mf.EFFORT_LEVELS)
+
+    def test_the_table_covers_every_pipeline_role_of_the_defaults(self):
+        # Guard: a role the table forgets is a level nobody checked.
+        session = set(mf.code_defaults()["session_agents"])
+        roles = set(mf.code_defaults()["agents"]) - session
+        self.assertEqual(set(OPUS56_SOURCES), roles)
+
+    def test_every_role_resolves_on_opus_5_6_from_the_tables_source(self):
+        raw = _canonical()
+        for role, source in OPUS56_SOURCES.items():
+            with self.subTest(role=role):
+                level, decided_by = mf.effort_resolution(OPUS56, role)
+                self.assertEqual(decided_by, source)
+                expected = CEO_SET.get(role) or _swept_level(raw, role, source)
+                self.assertEqual(level, expected)
+
+    def test_a_builder_that_falls_to_another_declared_model_runs_at_medium_too(self):
+        # A group's level is not per model: under answer A of question 1 a
+        # build that falls to Opus 5.5 or Sonnet 5.5 runs at `medium` as well,
+        # as the comment above `effort:` says.
+        # Every model `effort` names — Opus 5.6, Opus 5.5 and Sonnet 5.5 today.
+        declared = list(_canonical()["effort"])
+        opus55 = _catalog_id("Claude Opus 5.5")
+        self.assertIsNotNone(opus55, "models.json records Claude Opus 5.5 by name")
+        self.assertIn(opus55, declared)
+        self.assertGreater(len(declared), 2, "guard: Sonnet 5.5 is declared too")
+        for model in declared:
+            for role in BUILDERS:
+                with self.subTest(model=model, role=role):
+                    self.assertEqual(mf.effort_resolution(model, role),
+                                     ("medium", "group"))
+
+    def test_a_priced_model_on_no_ladder_may_take_a_level(self):
+        # The live home may run a priced model before the defaults in the code
+        # name it, so its level is set before it runs (rule 9).
+        raw = _canonical()
+        raw["effort"]["claude-test-priced"] = "high"
+        prices = dict(mf.declared_prices(),
+                      **{"claude-test-priced": {"input": 1.0, "output": 5.0}})
+        self.assertEqual(mf.policy_errors(raw, prices=prices), [])
+
+    def test_an_unpriced_model_on_no_ladder_is_still_refused(self):
+        # The typo the rule exists for: no ladder and no price names the id.
+        typo = OPUS56 + "6"
+        raw = _canonical()
+        raw["effort"][typo] = "high"
+        self.assertNotIn(typo, mf.declared_prices())
+        errors = mf.policy_errors(raw, prices=mf.declared_prices())
+        self.assertTrue(any(e.startswith(f"effort.{typo}:") for e in errors), errors)
+
+    def test_the_trial_runs_opus_5_6_at_the_builders_level(self):
+        # `model-trial.yml` looks the candidate's level up BY ID
+        # (`model_fallback.py effort <model>`, which is `effort[model]`), and
+        # "a trial run at a different level from the fleet's is not a trial of
+        # what the fleet would run". The Builders are most of what the fleet
+        # runs, so the id's own level is theirs — in the file, in the code,
+        # and on the command the trial calls.
+        raw, defaults = _canonical(), mf.code_defaults()
+        self.assertEqual(raw["effort"][OPUS56], raw["effort_groups"]["workhorse"])
+        self.assertEqual(defaults["effort"][OPUS56],
+                         defaults["effort_groups"]["workhorse"])
+        trial = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "model_fallback.py"), "effort", OPUS56],
+            capture_output=True, text=True, timeout=120, check=True).stdout.strip()
+        self.assertEqual(trial, mf.effort_for(OPUS56))
+        for role in BUILDERS:
+            with self.subTest(role=role):
+                self.assertEqual(trial, mf.effort_resolution(OPUS56, role)[0])
+
+    def test_the_dispatch_loader_leaves_the_price_half_of_rule_9_to_ci(self):
+        # `_load_code_side` reads no price (DRE-6992), so it judges with every
+        # id priced and an unpriced typo in `effort` passes it. What catches
+        # the typo is the committed file judged on the declared prices
+        # (LadderTest, and test_planning_capacity_fallback), which CI runs.
+        typo = OPUS56 + "-typo"
+        raw = _canonical()
+        raw["effort"][typo] = "high"
+        named = lambda errors: [e for e in errors if e.startswith(f"effort.{typo}:")]
+        self.assertEqual(named(mf.policy_errors(raw, prices=mf._EveryIdPriced())), [])
+        self.assertEqual(len(named(mf.policy_errors(raw, prices=mf.declared_prices()))), 1)
+        self.assertEqual(mf.policy_errors(_canonical(), prices=mf.declared_prices()), [])
+        # And the comments that say where the check lives say so.
+        source = (ROOT / "scripts" / "model_fallback.py").read_text()
+        self.assertNotIn("so the typo check still holds", source)
+        self.assertNotIn("the price entry keeps the typo check",
+                         (ROOT / "config" / "README.md").read_text())
+
+    def test_opus_5_6_is_priced_from_anthropics_page_and_no_dearer_than_opus_5_5(self):
+        prices = yaml.safe_load(PRICES.read_text())["prices"]
+        self.assertIn(OPUS56, prices, "an id with no price can never be adopted")
+        entry = prices[OPUS56]
+        self.assertEqual(entry.get("source"),
+                         "https://platform.claude.com/docs/en/about-claude/pricing")
+        self.assertTrue(entry.get("declared"), "a figure needs the date a human wrote it")
+        new, old = mf.declared_prices()[OPUS56], mf.declared_prices()[OPUS55]
+        self.assertLessEqual(new["input"], old["input"])
+        self.assertLessEqual(new["output"], old["output"])
 
 
 class EffortLevelReachTest(unittest.TestCase):

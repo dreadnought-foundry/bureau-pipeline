@@ -78,9 +78,12 @@ repository checked out at `RELEASE_SHA`. In return:
    The deferral card it files then carries `repo:<repo>`, `no-code` and
    `agent:ops`, without `needs-human`, and tells no one to deploy by hand: a
    hand deploy would change the same stacks the automatic deploy is
-   changing. A card already open from before keeps its words and its label,
-   and the train's one `🚀 infra-deploy-started:` comment on it says that its
-   instruction no longer applies. An open `RELEASE ROLLED BACK:` or `RELEASE
+   changing. An open card follows its newest line (DRE-11538): when its
+   reason changes, a routed line makes it an automatic card and a hand line
+   makes it a hand card, with its label, its description and a comment
+   saying which, and the train's one `🚀 infra-deploy-started:` comment on a
+   card filed with the old instruction says that it no longer applies. An
+   open `RELEASE ROLLED BACK:` or `RELEASE
    BROKEN:` card on the repo, or a Linear read that fails, starts nothing,
    and the next lap tries again. The train is the one owner of every retry
    at a commit, and it decides through `infra_deploy.run_state`: a run that
@@ -88,8 +91,8 @@ repository checked out at `RELEASE_SHA`. In return:
    cancelled deploy is started again, because GitHub cancels a pending
    deploy when a newer train lap queues behind it; and a commit is tried at
    most twice, a deploy the CEO's yes started included, after which the next
-   merge is tried by itself. Of everything a deploy can meet, only a delete
-   waits for the CEO. Every outcome is one `release-train: [<surface>] infra
+   merge is tried by itself. Of everything a deploy can meet, a delete or a
+   replacement that is not routine waits for the CEO. Every outcome is one `release-train: [<surface>] infra
    deploy …` line in the surface job's `Run the surface` step, and a
    dispatch that fails is one more warning, never a red run. A surface that
    declares no `infra` is unchanged.
@@ -410,6 +413,38 @@ never prints either value. A stub maps them, one per line from its own
 repository secrets and never with `inherit`, only when its surface publishes a
 phone app. A stub that passes neither hands the train empty strings and runs
 exactly as before, which is why the stub above carries neither.
+
+**The two Slack webhook secrets are optional too, and only the Slack step
+reads them (DRE-11823).** `SLACK_RELEASES_MOBILE_WEBHOOK` and
+`SLACK_RELEASES_WEB_WEBHOOK` are the Slack incoming webhooks of the product's
+release channels, one for its phone app and one for the web. They reach the
+`Post the release to Slack` step's `env:` only — not `Run the surface`, and no
+other step, job or `with:` — and nothing prints either address. A stub maps
+them, one per line from its own repository secrets and never with `inherit`,
+only for a product that wants release posts. A surface opts in by declaring
+`kind` in `release.json`: `mobile` posts with the first secret, `web` with the
+second, and a surface that declares no `kind` is never posted. Once its tag is
+cut and verified, the post names the product, the surface, what it was, the
+tag, the publish time in PT and the release's What's-new titles, under one
+plain `Summary:` line that never says nothing changed (DRE-12132). A `mobile`
+surface's script may leave a `published.json` report beside its run log, in
+`<runner temp>/release-artifacts/<surface>/`, holding
+`{"publish": "update" | "build", "runtime_version": "<text>"}`: `update` is
+posted as a phone update with the runtime it reaches, `build` as a phone
+build, and with no readable report it is a phone release. A post that is
+refused, fails or times out never fails the release. A stub that passes
+neither gets no post, which is why the stub above carries neither. A phone
+build with one What's-new item is posted as:
+
+```
+deltasolv mobile — phone build
+Summary: 1 change people will see, starting with: Pause your day from Home.
+On its way to TestFlight
+Tag: deltasolv-mobile-v1.4.0
+Published: Dec 22, 2026, 4:38 PM PT
+What changed:
+• Pause your day from Home.
+```
 
 **The worker App pair is optional too, and it is what lets a tag cover a
 workflow change (DRE-5949).** `BUREAU_APP_ID` and `BUREAU_APP_PRIVATE_KEY` are

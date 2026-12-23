@@ -835,7 +835,8 @@ catalog offers that no ladder names into exactly one of three:
 
 - **`adopt`** — a newer version of a family already on a ladder, at the same or
   a lower declared price in `config/model-prices.yaml` (input *and* output),
-  replaces that family's rung automatically. The daily
+  takes that family's place automatically, and since DRE-11847 the rung it
+  replaces stays directly below it as its fallback. The daily
   `.github/workflows/model-adoption.yml` gives it one real agent run on the new
   model (`.github/workflows/model-trial.yml`), then writes the home — the
   ladders it read the candidate against — under its own name,
@@ -1149,6 +1150,7 @@ that model asks for, passed to the CLI as `--effort`:
 
 ```yaml
 effort:
+  claude-opus-5-6: medium
   claude-opus-5-5: high
   claude-sonnet-5-5: high
 ```
@@ -1175,10 +1177,27 @@ ladder's.
 `model_fallback.py effort <model>` answers the same question by id, for the one
 step whose model arrives as an input rather than off a ladder (the trial run).
 
+`claude-opus-5-6` is declared at `medium` (DRE-11848, epic DRE-11829), the
+Builders' level. Its own default is `medium` too, but without an entry no
+group, agent or held level below would reach it. The entry's own level is the
+one the daily trial runs the candidate at — `effort <model>` is the trial's
+lookup — so it is the Builders', the level most of the fleet will run it at;
+the held roles, the verifier, the medic and proof answer before it, so it moves
+none of theirs. No ladder of the defaults in the code names it yet: the
+daily adoption trials it and writes it into the home with Opus 5.5 directly
+below, and DRE-11856 moves the defaults afterwards
+(`docs/opus-5-6-model-record.md`).
+
 Validation refuses a level the CLI does not accept (`low`, `medium`, `high`,
-`xhigh`, `max`) and an entry for an id no ladder of the defaults in the code
-names — the likeliest cause of the second being a typo in the id the fleet is
-meant to be running at that level.
+`xhigh`, `max`) and an entry for an id that no ladder of the defaults in the
+code names and `config/model-prices.yaml` does not price — the likeliest cause
+of the second being a typo in the id the fleet is meant to be running at that
+level. A priced id on no ladder is accepted (DRE-11848): the home may run it
+before the defaults in the code name it, so its level is set before its first
+run. The price half is judged only where real prices are read: the loader on
+the dispatch path (`_load_code_side`) reads none and does not judge it, so what
+refuses a typo in the committed file is CI, whose tests judge it on the
+declared prices.
 
 ### The level per group (DRE-9756)
 
@@ -1191,8 +1210,25 @@ the critic and the two plan critics, always `high`). `effort_for(model, role)`
 stops at the first that answers: a model `effort:` does not name gets no level;
 a held role gets `high`; then the agent's own entry; then its group's
 (`kind_for`); then `effort[model]`. With no role it answers as before, so the
-`effort <model>` command is unchanged. Every level starts at `high`, so no
+`effort <model>` command is unchanged. Every level started at `high`, so no
 run's level moved when it landed.
+
+Since the CEO's decision of 2026-12-21 (DRE-11848, epic DRE-11829) the
+Builders' group runs at `medium`. He approved the plan as it stood, which took
+its pick of each of three questions: the Builders at `medium`; planning and
+review unchanged, the four held roles at `high` and the verifier's own entry
+at `high`; and Claude Sonnet 5.6 left to its own price question. On
+`claude-opus-5-6` that reads:
+
+| Role | Level | Decided by |
+| -- | -- | -- |
+| engineer, frontend, devops, database-architect, fixer, repairer | `medium` | group (`effort_groups.workhorse`) |
+| planner, critic, plan-critic-pre, plan-critic-post | `high` | held (`effort_held`) |
+| verifier, medic | `high` | agent (`effort_agents`) |
+| proof | `high` | group (`effort_groups.proof`) |
+
+A group's level is not per model, so a build that falls to Claude Opus 5.5 or
+Claude Sonnet 5.5 runs at `medium` as well.
 
 `select <agent> --effort-file <path>` writes that agent's level and prints one
 line to stderr, `effort-level: agent=… group=… model=… level=… source=…`, the
@@ -1231,6 +1267,11 @@ odd for `swept`. The checks refuse a
 level outside the CLI's set, a cohort neither `effort_groups` nor
 `effort_agents` names, any held role or the `judgement` and `advisory` groups
 as a cohort, and dates that are not `YYYY-MM-DD` or run backwards.
+
+The `held` arm keeps the cohort's own level (`effort_sweep.decide`). Since the
+Builders' own level is `medium` (above), both arms of the `workhorse` cohort
+run at `medium` until 2027-01-11, and its cards after that change are not a
+comparison; the medic, the verifier and proof keep a `held` arm at `high`.
 
 `select <agent> --card <DRE-N>` applies it: inside the window (both dates
 inclusive, read in America/Los_Angeles), a swept cohort's run on a `swept`

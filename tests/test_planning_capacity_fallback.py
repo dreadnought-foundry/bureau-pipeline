@@ -450,6 +450,10 @@ def test_the_planner_walks_its_ladder_from_the_top():
 
 
 def test_the_committed_model_file_passes_the_policy():
-    # An invariant of every saved state, so it reads the committed file.
+    # An invariant of every saved state, so it reads the committed file — and
+    # judges it on the committed prices, not the frozen ones this tree holds:
+    # an `effort` entry for a priced model no ladder names yet is admitted on
+    # its price (rule 9, DRE-11848), and the frozen prices predate that model.
+    prices = mf.declared_prices(ROOT / "config" / "model-prices.yaml")
     assert mf.policy_errors(yaml.safe_load(
-        (ROOT / "config" / "models.yaml").read_text())) == []
+        (ROOT / "config" / "models.yaml").read_text()), prices=prices) == []

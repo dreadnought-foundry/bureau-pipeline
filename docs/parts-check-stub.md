@@ -23,7 +23,7 @@ jobs:
       pipeline_ref: stable
 ```
 
-The canary repos, agent-bureau and bureau-pipeline, ride `@main` with `pipeline_ref: main` instead, per [`docs/self-hosting.md`](self-hosting.md).
+A repository whose other stubs ride a ref other than `stable` writes that ref in both `uses:` and `pipeline_ref` instead, as bureau-pipeline itself rides `@main` with `pipeline_ref: main`, per [`docs/self-hosting.md`](self-hosting.md); the ref a repository rides is its `expected_ref` in agent-bureau's `config/pipeline-channel.json`.
 
 The stub grants `contents: read` alone, and passes `secrets:` only as the
 caller's own channel guard requires (below). The check

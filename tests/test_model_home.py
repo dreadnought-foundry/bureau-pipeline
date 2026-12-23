@@ -47,8 +47,9 @@ UNREADABLE_CLAUSE = re.compile(
 NOT_SET_LINE = "model-home: not set — running on the defaults in the code"
 
 # Model ids no release of the pipeline prices today: what a home written on a
-# newer `main` can name before the run's own release knows it.
-NEWER_MODEL = "claude-opus-5-6"
+# newer `main` can name before the run's own release knows it. Made up: the id
+# this used to be, `claude-opus-5-6`, is priced since DRE-11848.
+NEWER_MODEL = "claude-opus-5-7"
 
 
 # --------------------------------------------------------------------------- #

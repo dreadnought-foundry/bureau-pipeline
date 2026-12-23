@@ -556,9 +556,10 @@ class DocumentedExampleMatchesTheAction(unittest.TestCase):
         self.assertIn("working-directory", used, "the example omits the required input")
 
     def test_the_docs_do_not_offer_main_to_the_whole_fleet(self):
-        """standards/engineering.md: "the fleet consumes tagged releases (`vN`
-        ...), never this repo's live `main`; only agent-bureau and
-        bureau-pipeline ride `@main` as the canary channel."
+        """standards/engineering.md: "the fleet consumes `@stable` (...), never
+        this repo's live `main` — bureau-pipeline itself rides `@main` as the
+        canary channel, and every other repo rides the `expected_ref`
+        agent-bureau's `config/pipeline-channel.json` gives it."
 
         A composite action is consumed by the caller's CI on its very next run,
         so an unpinned fleet-facing snippet means a bad merge here reprograms

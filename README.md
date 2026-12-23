@@ -931,6 +931,35 @@ card that merged. The `card-done` job mints the qa-bot token for the one
 GitHub read, `continue-on-error`, so a repo without that App still closes the
 card that merged.
 
+## A pull request its deleted base closed gets one note (DRE-10781)
+
+Deleting a branch through the API does not retarget the pull requests based on
+it: GitHub closes them unmerged. On 2026-12-14 DeltaSolv #331 merged, its
+branch was deleted two seconds later while it was still #348's base, and #348
+closed with its review, two fix commits and an open card, and nothing said so.
+The merge gate now retargets before it deletes (DRE-10780,
+`scripts/branch_cleanup.py`). This is the net under it.
+
+GitHub starts no workflow run for such a close (#649 here, 2026-10-02), so the
+note is posted from the merge that deletes the base, as the CEO answered on
+2026-12-21. Linear Sync's `base-deleted-note` job runs on every merge:
+
+    python3 .bureau-pipeline/scripts/base_deleted_note.py note --repo "$GITHUB_REPOSITORY" --merged "$MERGED_PR"
+
+It lists the pull requests based on the merged head branch, reads the listing
+again a few times while one is still open, and reads the timeline of each one
+that closed unmerged since the merge. A `BaseRefDeletedEvent` at or just before
+its newest `ClosedEvent` means the deletion closed it. Its card (the
+own-branch rule above) then gets one comment opening `📭 base-deleted:`,
+naming the deleted branch, who deleted it, the close time in PT and the merged
+pull request, and recommending the card be built next from a branch cut from
+the closed pull request's final head. The card's comments are counted for the
+marker first, so a re-run posts nothing, and a count that cannot be made posts
+anyway. Every other case prints one line and posts nothing. The job exits 0
+whatever it could not read. `base_deleted_note.py read --repo <owner/name> --pr
+<n>` prints the same decision for one pull request and writes nothing. Pinned by
+`tests/test_base_deleted_note.py`.
+
 ## The sweep reads every row (DRE-2681)
 
 Linear serves at most 100 nodes per page and says another page exists only in
@@ -1037,6 +1066,22 @@ says so once per head with a `review-nudge-draft` comment on the card. Only the
 receipts after that comment count, so once the pull request is marked ready the
 budget for the same head starts again from zero.
 
+One kind of draft is picked up instead (DRE-11613): a draft nobody owns. A build
+run that dies after opening its draft leaves it finished by nobody — its own
+re-run is skipped as a duplicate while the pull request is open, and the critic,
+the fix loop and the gate all leave a draft alone. So before the note, the sweep
+asks whether the draft is an orphan: open, a draft, on the card's own `agent/`
+branch, written by one of the worker bots, with no build run for the card
+queued or in progress (and that read actually made), no `needs-human` label
+and no open `🔬 proof-waiting` hold on the card, never converted to draft by a
+person, and not the held-branch draft the sweep opens for a legacy blocker
+note. An orphan is marked ready for review on the sweep's own token, and only a
+read-back of `isDraft: false` counts; then the critic is started and the card
+gets one `orphan-draft-ready #<pr>` line linking the build run that opened the
+draft. A pull request whose line the card already carries is never picked up
+again: if anything puts it back into draft, it gets the one note. A refused or unconfirmed ready mark posts nothing, turns the sweep red,
+and the next sweep tries again. Any other draft gets the one note, as above.
+
 A stacked pull request held on its base spends neither budget either
 (DRE-8503). When the gate's newest hold note at the head is condition B's —
 the base is another branch, waiting to be retargeted — and the pull request is
@@ -1048,6 +1093,40 @@ branch only once GitHub confirms the retarget, DRE-10780; the head does not
 move), the note names a base the pull
 request no longer has, and the next stale sweep re-triggers the gate at the
 head's unspent budget.
+
+A branch the gate holds for a closed pull request's rejected work spends
+neither budget and goes to the operator at once (DRE-10802). When the gate's
+newest closed-form stack note (DRE-10779) is bound to the head — `Merge gate:
+held @<head> for <#list> until the rejected commits are fixed or dropped`,
+qa-bot's and on its first line — a critic verdict is bound to the head, and
+a pull request the note names as closed without merging still reads closed
+when the sweep asks GitHub, the first stale sweep that sees it re-triggers
+nothing and holds the card `In Review` under the same `review-cap-spent` hold
+and once-per-head key as the cap. A re-trigger would read the same commits and
+hold again. Its question quotes the note, says how many re-triggers the sweep
+spent on the head before it read the note — the review's and the gate's
+together (none, on the first pass; a head held first in the open form, or
+nudged for its review before a verdict was bound, has spent some) — and
+recommends rebuilding the branch as the note says. The two routes are not the
+same work. Merging the closed pull request's final head into
+this branch only adds commits: an **Operator decision** on the pull request
+naming that route starts the fix agent once, and the new head it pushes lifts
+the hold. Rebuilding the branch without that pull request's commits rewrites
+its history, which needs the force-push the fix agent does not have
+(`scripts/unfixable_checks.py` records the same fact for commit order): that
+route is a person's push, and an Operator decision naming it will not produce a
+head. When the note says the hold clears only on a rebuild — the closed pull
+request's final head is the rejected commit — only a person's push clears it.
+A hold whose question is already on the card is finished with the blocker that
+says the same thing. The open form, `held for <#list> until approved`, keeps
+the nudge as before. The note's order on the thread does not say the hold
+still stands: the gate posts each marker once, so after a reopen the
+closed-form note can stay the newest. The sweep reads the state of each pull
+request the note names as closed without merging instead — not the open pull
+requests the same list holds for their unapproved work, whose closing says
+nothing about the rejection, and every number when the note names none of its
+list that way — and when all are open or merged, or the read fails, it nudges
+as before.
 
 ## The plan artifact (DRE-2720)
 
@@ -1139,7 +1218,8 @@ the product repo is which suites to run.
 place. Call it instead of writing your own `setup-node` + `npm ci` pair:
 
 ```yaml
-# .github/workflows/ci.yml — CANARY REPOS ONLY (agent-bureau, bureau-pipeline)
+# .github/workflows/ci.yml — bureau-pipeline ONLY, the canary; every other
+# repo pins its `expected_ref` instead (see "Which ref a repo may use")
 - uses: actions/checkout@v5
 - uses: dreadnought-foundry/bureau-pipeline/.github/actions/setup-node-cached@main
   with:
@@ -1154,7 +1234,8 @@ it sets up Python and puts a virtualenv of the repo's **pinned** tooling in
 place. Call it instead of writing your own `setup-python` + `pip install` pair:
 
 ```yaml
-# .github/workflows/ci.yml — CANARY REPOS ONLY (agent-bureau, bureau-pipeline)
+# .github/workflows/ci.yml — bureau-pipeline ONLY, the canary; every other
+# repo pins its `expected_ref` instead (see "Which ref a repo may use")
 - uses: actions/checkout@v5
 - name: Install test tooling (cached)   # name it — see below
   uses: dreadnought-foundry/bureau-pipeline/.github/actions/setup-python-cached@main
@@ -1180,6 +1261,46 @@ and installing bare names is what made a Dependabot bump exercise nothing
 `tests/test_ci_python_plumbing_once.py` is the guard: it fails if any workflow
 here runs its own `pip install`, if a pin acquires a second home, or if a job
 runs `pytest` without going through the action.
+
+### `pytest-temp-in-memory` — pytest's temp folder in memory where the runner has one (DRE-10849)
+
+`.github/actions/pytest-temp-in-memory` points pytest's temporary folder at
+`/dev/shm/pytest-temp` for the rest of the job, when the runner has a usable
+in-memory disk, and changes nothing when it does not. DeltaSolv measured temp
+files on a network disk making its backend suite about three times slower
+(1,459 s against 493 s, DRE-10844), and the fleet's RunsOn runners write to a
+network disk too. One line before the test step adopts it:
+
+```yaml
+# another repo — pinned to the channel, like its stubs
+- name: Keep pytest's temp folder in memory
+  uses: dreadnought-foundry/bureau-pipeline/.github/actions/pytest-temp-in-memory@stable
+
+# bureau-pipeline itself
+- name: Keep pytest's temp folder in memory
+  uses: ./.github/actions/pytest-temp-in-memory
+```
+
+It decides on the runner, as the job runs: `/dev/shm` must be a `tmpfs`
+mounted without `noexec`, writable, with at least `min-free-mb` free (default
+`1024`), and `PYTEST_DEBUG_TEMPROOT` must not be set already. Then it exports
+`PYTEST_DEBUG_TEMPROOT=/dev/shm/pytest-temp` and sets the output `in-memory`
+to `true`; otherwise it exports nothing and sets `false`. Either way the step
+prints one line — `pytest-temp: in-memory root=… free_mb=…` or
+`pytest-temp: on-disk reason=…` — and **never fails the job**: an error is
+reported as `reason=error`.
+
+**It does nothing for a suite that is not pytest.** Only pytest reads
+`PYTEST_DEBUG_TEMPROOT`, which is why it is used instead of `--basetemp`: a
+fixed `--basetemp` is emptied by every pytest that starts with it, so a suite
+that starts a child pytest would have the child delete the parent's folder
+mid-run. Under the variable pytest still makes a numbered folder per session
+and keeps only its last three, and a command that passes its own `--basetemp`
+still wins. Name the calling step as above: the jobs API reports the action
+under the caller's name, and the epic's proof quotes its line from that step
+(`config/proof-reach.json`). The rules and their reasons are in the script,
+`pytest_temp.py`; `tests/test_pytest_temp_action.py` drives it against a fake
+mount table.
 
 ### `tdd-commit-check` — the test-first commit order, fleet-wide (DRE-2694)
 
@@ -1269,7 +1390,7 @@ pinned pipeline checkout, and hands the proved path on to the vendor action:
   id: install_claude
   uses: ./.bureau-pipeline/.github/actions/install-claude-code
 - name: Critic review
-  uses: anthropics/claude-code-action@<sha> # v1.0.236
+  uses: anthropics/claude-code-action@<sha> # v1.0.270
   with:
     path_to_claude_code_executable: ${{ steps.install_claude.outputs.executable }}
 ```
@@ -1282,9 +1403,11 @@ runs.
 **The version pin moved here, and it moves with the vendor pin.** Handing the
 vendor action a path makes it skip its own install, so this action's `version`
 input — not the vendor's — now decides which Claude Code the fleet runs. It
-defaults to **2.1.284**, which is exactly what `claude-code-action` v1.0.236
-installs, so taking the install over changes nothing about what gets
-installed. It is deliberately not a floating channel: v1.0.218's Claude Code
+defaults to **2.1.354**, beside `claude-code-action` v1.0.270, which would
+have installed 2.1.321. The two halves are the same version unless
+`DECLARED_EXCEPTIONS` in `tests/test_check_action_pins.py` names the pair,
+and that is the only way they may differ; this pair is the one it names
+today (DRE-12046, below). It is deliberately not a floating channel: v1.0.218's Claude Code
 2.1.265 is the installer that left no launcher, and `stable` could hand the
 whole fleet a build like that. Until 2026-09-25 both halves sat at v1.0.217 /
 2.1.263 (DRE-3416); DRE-3417 moved them together, because the API refuses
@@ -1304,7 +1427,17 @@ opens ONE pin-raise pull request, trialled on the raised pin, instead of
 adopting the model. Dependabot holds `claude-code-action` for every update
 type, so that pull request (or a hand raise, as DRE-5116 made) is the only way
 the pin moves — `tests/test_check_action_pins.py` and
-`tests/test_model_cli_support.py` hold the pair.
+`tests/test_model_cli_support.py` hold the pair. DRE-5121's raise went to
+v1.0.270 / 2.1.321 on 2026-12-01. DRE-12046 raised this default alone to
+2.1.354 by hand on 2026-12-21, for Claude Opus 5.6: from 2.1.339 on, a
+release's model limits cannot be read, and no vendor release installed
+2.1.354 that day. The vendor stayed on v1.0.270 on purpose. Its newer
+releases turn on `restrict_untrusted_prs` by default, which denies the critic
+and the fix agent every interpreter and test runner on a pull request a bot
+opened, and that is nearly every pull request the fleet reviews. So the pair
+is a declared exception. The next move of the vendor pin has to set
+`restrict_untrusted_prs: "false"` on every step a pull request can reach,
+or the review runs without being able to run anything.
 
 **Why it exists.** On 2026-09-08 the vendor's own installer exited clean and
 left no launcher. Nothing checked, so nothing failed at install time: every
@@ -1334,15 +1467,14 @@ rides `pipeline_ref` like every other internal path and the next section's
 
 ### Which ref a repo may use — this is not a style choice
 
-**`@main` is for the canary repos only.** `standards/engineering.md` is explicit:
-*"the fleet consumes tagged releases (`vN`, paired `pipeline_ref`), never this
-repo's live `main`; only agent-bureau and bureau-pipeline ride `@main` as the
-canary channel."* That quote names `vN` because it predates DRE-2553; the
-channel the fleet actually pins is now `@stable` (see "Release channel"
-below). The half that matters here is unchanged either way — **`@main` is
-still canary-only.** A composite action is no exception — it is consumed by the
-product repo's CI on its very next run, so an unpinned reference means a bad
-merge here reprograms that repo's CI with no canary soak and no promotion step.
+**`@main` is for the canary only.** `standards/engineering.md` is explicit:
+*"the fleet consumes `@stable` (paired `pipeline_ref: stable`, required since
+DRE-2689), never this repo's live `main` — bureau-pipeline itself rides
+`@main` as the canary channel, and every other repo rides the `expected_ref`
+agent-bureau's `config/pipeline-channel.json` gives it."* A composite action
+is no exception — it is consumed by the product repo's CI on its very next
+run, so an unpinned reference means a bad merge here reprograms that repo's CI
+with no canary soak and no promotion step.
 
 **Every other repo pins to the channel ref its stubs are on** — `@stable`
 today — exactly as those stubs do:
@@ -1436,11 +1568,13 @@ stays in the tree is `.github/actions` (a `uses: ./…` local action is only
 resolvable under `$GITHUB_WORKSPACE`) and the assembled `agent-context.md`,
 both read before the agent starts.
 
-**Canary**: **agent-bureau is the designated canary and stays on `@main`**
-(no `pipeline_ref`), so every merge here soaks on the canary's real traffic
-before the fleet sees it. The fleet is one step behind the canary, on
-`@stable` — see the `stable` section below for what the fleet actually
-consumes.
+**Canary**: **bureau-pipeline itself is the canary and rides `@main`**
+(with `pipeline_ref: main`), so every merge here soaks on the canary's real
+traffic before the fleet sees it. Every other repo rides the `expected_ref`
+agent-bureau's `config/pipeline-channel.json` gives it, which
+`make check-channel-fleet` compares against every repo live. The fleet is one
+step behind the canary, on `@stable` — see the `stable` section below for what
+the fleet actually consumes.
 
 **Promotion** (operator-only, never an agent): agents author, human
 promotes, **harness proves** (DRE-2103). After a change has soaked on the

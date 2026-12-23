@@ -445,10 +445,12 @@ def test_the_last_line_is_the_requests_the_phase_made(capsys):
     lines = _tagged(_live(linear, capsys))
     made = linear.requests - BEFORE
     # the shadow's nine Linear reads (its mandates read is the door's, no
-    # Linear request: DRE-10263), then the fresh re-read, the move, the
-    # confirming read and the receipt for DRE-105
+    # Linear request: DRE-10263), the three reads of DRE-105's epic record its
+    # own-blocker gate asks (DRE-11776: its card, its lane moves, its
+    # children), then the fresh re-read, the move, the confirming read and
+    # the receipt for DRE-105
     assert "mandates" in linear.asked
-    assert made == len([a for a in linear.asked if a != "mandates"]) + 4 == 13
+    assert made == len([a for a in linear.asked if a != "mandates"]) + 4 == 16
     assert lines[-1] == f"auto-start: live read made {made} Linear request(s)"
 
 

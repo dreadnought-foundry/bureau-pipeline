@@ -159,6 +159,15 @@ jobs:
           python-version: "3.12"
           requirements: |
             requirements-dev.txt
+      # pytest's temp folder in memory where the runner has one (DRE-10850),
+      # through the shared action (DRE-10849) by its local path: this repo is
+      # its own canary. It exports PYTEST_DEBUG_TEMPROOT for the later steps
+      # and adds no pytest argument; on a runner with no usable /dev/shm it
+      # changes nothing, and it never fails the job. Its one log line,
+      # `pytest-temp: …`, is what the card's measurement quotes.
+      # `tests/test_tests_workflow_pytest_temp.py` holds it before pytest.
+      - name: Keep pytest's temp folder in memory
+        uses: ./.github/actions/pytest-temp-in-memory
       # The files this part runs, and the record `unit-result` checks. Its
       # own step, so a part that cannot be chosen fails here, by name, rather
       # than handing pytest an empty list — which would run everything.
@@ -638,6 +647,10 @@ jobs:
           python-version: "3.12"
           requirements: |
             requirements-dev.txt
+      # As in `unit` (DRE-10850): only on a run whose pytest step runs.
+      - name: Keep pytest's temp folder in memory
+        if: steps.actsreg.outputs.touched == 'true'
+        uses: ./.github/actions/pytest-temp-in-memory
       # Scoped to the console's repository and nothing else. NOT the job's own
       # GITHUB_TOKEN: that one is scoped to this repository, 404s on
       # agent-bureau, and would report "unread" for a reason nobody could act

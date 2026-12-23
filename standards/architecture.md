@@ -21,13 +21,14 @@ Linear card → relay Lambda → repository_dispatch on the product repo
 ```
 - **One source of truth:** the reusable workflows, briefs and standards live in
   `dreadnought-foundry/bureau-pipeline`; product repos carry only ~20-line stubs.
-  **A merge here is not yet live in the fleet.** Each stub pins a release tag
-  (`@vN`, with a matching `pipeline_ref` so the workflow YAML and the scripts it
-  runs come from the same ref); only `agent-bureau` and `bureau-pipeline` ride
-  `@main`, as the canary. Cutting or re-pointing `vN` is a human act
+  **A merge here is not yet live in the fleet.** Each stub pins a channel ref
+  (with a matching `pipeline_ref` so the workflow YAML and the scripts it runs
+  come from the same ref): `bureau-pipeline` itself rides `@main`, as the
+  canary, and every other repo rides the `expected_ref` agent-bureau's
+  `config/pipeline-channel.json` gives it. The fleet rides `stable`, a moving
+  tag this repo advances by itself to every harness-proven commit on `main`
   (`docs/self-hosting.md`), so a change lands for the fleet when the channel
-  advances — not when the PR merges. `stable` is a moving tag this repo advances
-  by itself on every harness-proven commit on `main`; nothing pins it yet.
+  advances — not when the PR merges.
 - **The relay is dumb** — it verifies the HMAC signature, drops replays/stale
   events, routes the repo (explicit `**Repo:**`/`repo:` → inferred → default),
   and dispatches. All intelligence and enforcement live in the GitHub workflows.
@@ -162,6 +163,15 @@ identity is denied above. The decision is recorded in
 - **AWS shape (CDK, us-west-2):** App Runner + Aurora Serverless v2 (RETAIN) +
   Cognito (invite-only) + Route53/ACM (CloudFront certs us-east-1). All infra is
   code in `infra/`.
+- **Addresses follow one pattern (DRE-12193).** Staging puts `-staging` on the
+  first part of the live address: `www-staging.<domain>`,
+  `app-staging.<domain>`, `api-staging.<domain>`. An app Dreadnought keeps for
+  itself gets no domain of its own: it is at `<app>.dreadnoughtfoundry.com`,
+  with `signin.` and `api.` in front of that. The rules and the exceptions are
+  in agent-bureau's
+  [`adr-staging-addresses.md`](https://github.com/dreadnought-foundry/agent-bureau/blob/main/architecture/decisions/adr-staging-addresses.md)
+  and
+  [`adr-internal-app-addresses.md`](https://github.com/dreadnought-foundry/agent-bureau/blob/main/architecture/decisions/adr-internal-app-addresses.md).
 
 ## The release time on `/health` (DRE-11220)
 Every app's account block shows when the release it is running was cut

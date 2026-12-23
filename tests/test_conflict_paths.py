@@ -1202,7 +1202,7 @@ def test_the_document_states_the_contract():
                   "writes nothing to `--env-out`", "merge commits only",
                   "order of the drawings", "--any-bot", "`user.type`"):
         assert words in text, words
-    assert re.search(r"^#+ .*conflict round only", text, re.M | re.I)
+    assert re.search(r"^#+ .*server-side merge reads it first", text, re.M | re.I)
     assert "```json" in text
     lowered = text.lower()
     assert "never loses a drawing" not in lowered

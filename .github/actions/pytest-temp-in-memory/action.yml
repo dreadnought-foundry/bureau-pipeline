@@ -1,0 +1,67 @@
+# Keep pytest's temp folder in memory on a runner that has a usable in-memory
+# disk, and change nothing on one that does not (DRE-10849).
+#
+# DeltaSolv measured pytest's temporary files on a network disk making its
+# backend suite about three times slower: 1,459 s against 493 s with the temp
+# folder on /dev/shm (DeltaSolv PR #408, DRE-10844). The fleet's RunsOn runners
+# write to a network disk too (gp3), and the Mac Studio's runners and other
+# self-hosted machines may have no usable /dev/shm, so the decision is made on
+# the runner, as the job runs, by pytest_temp.py beside this file. Its
+# docstring carries the rules; in short, a tmpfs /dev/shm without noexec, with
+# room, and no PYTEST_DEBUG_TEMPROOT already set gets
+# PYTEST_DEBUG_TEMPROOT=/dev/shm/pytest-temp exported to every later step of
+# the job. Anything else changes nothing.
+#
+# Only pytest reads PYTEST_DEBUG_TEMPROOT, so a suite that is not pytest sees
+# nothing change, and a command that passes its own --basetemp still wins.
+#
+# THE STEP NEVER FAILS A JOB. The script exits 0 in every case and reports any
+# error it meets as `on-disk reason=error`; the run: below adds nothing that
+# could turn red around it.
+#
+# NAME YOUR CALLING STEP `Keep pytest's temp folder in memory`, as
+# setup-python-cached's header asks of every caller: GitHub's jobs API reports
+# a composite action as one step under the caller's name, and the epic's proof
+# (DRE-10855) quotes this step's one log line by that name.
+#
+# HOW CALLERS PIN THIS: `@stable` from another repo, `./.github/actions/...`
+# from bureau-pipeline itself — see the README's "Which ref a repo may use".
+#
+# WHAT THIS ACTION MUST NEVER DO: check out dreadnought-foundry/bureau-pipeline
+# (tests/test_shared_node_action.py sweeps every action here for one).
+
+name: Keep pytest's temp folder in memory
+description: >-
+  Point PYTEST_DEBUG_TEMPROOT at /dev/shm/pytest-temp for the rest of the job
+  when the runner has a usable in-memory disk; change nothing otherwise. Never
+  fails the job.
+
+inputs:
+  min-free-mb:
+    description: >-
+      The least free space, in MiB, /dev/shm must have for the temp folder to
+      go there.
+    required: false
+    default: "1024"
+
+outputs:
+  in-memory:
+    description: >-
+      "true" when PYTEST_DEBUG_TEMPROOT was exported for the rest of the job,
+      "false" when pytest keeps its default temp folder.
+    value: ${{ steps.decide.outputs.in-memory }}
+
+runs:
+  using: composite
+  steps:
+    - name: Decide where pytest's temp folder goes
+      id: decide
+      shell: bash
+      env:
+        # Through env, never interpolated into the shell line.
+        MIN_FREE_MB: ${{ inputs.min-free-mb }}
+      # No path flags: every default is the real runner's path — /dev/shm,
+      # /proc/mounts, $GITHUB_ENV and $GITHUB_OUTPUT.
+      # github.action_path is the runner's own path to this action, not caller
+      # input.
+      run: python3 "${{ github.action_path }}/pytest_temp.py" --min-free-mb "$MIN_FREE_MB"

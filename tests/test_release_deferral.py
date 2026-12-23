@@ -80,6 +80,7 @@ class FakeLinear:
         self.created: list[dict] = []
         self.comments: list[tuple] = []
         self.moves: list[tuple] = []
+        self.descriptions: list[tuple] = []
         self.fail = fail
         self._next = 9000
 
@@ -154,9 +155,16 @@ class FakeLinear:
         self.card(ident)["state"] = state
         return True
 
+    def set_description(self, ident, body):
+        self.calls.append(("set_description", ident))
+        self._raise()
+        self.descriptions.append((ident, body))
+        self.card(ident)["description"] = body
+
     def writes(self):
         return [c for c in self.calls
-                if c[0] in ("create_card", "cmd_comment", "cmd_state")]
+                if c[0] in ("create_card", "cmd_comment", "cmd_state",
+                            "set_description")]
 
 
 @pytest.fixture
@@ -787,7 +795,9 @@ def test_the_card_filed_held_has_its_row_in_the_hold_registry():
     import hold
     doc = json.loads((ROOT / "config" / "holds.json").read_text())
     sites = [s for s in hold.discover() if s.file == "scripts/release_deferral.py"]
-    assert [s.scope for s in sites] == ["<module>"]
+    # The card filed held, and (DRE-11538) the hold a turn to a hand card
+    # puts on, in `file_deferral`.
+    assert [s.scope for s in sites] == ["<module>", "file_deferral"]
     rows = [r for r in doc["sites"] if hold.row_matches(r, sites[0])]
     assert len(rows) == 1
     assert [e["reason"] for e in rows[0]["reasons"]] == ["manual"]
@@ -1135,9 +1145,9 @@ def test_the_infra_body_says_it_deploys_itself_and_sends_no_one_to_deploy():
 
     assert text.startswith(release_deferral._facts(INFRA_LINE, SHA, RUN_URL) + "\n\n")
     assert "deploys itself from GitHub Actions" in text
-    assert "No one should run `deploy.sh` or any other hand deploy" in text
+    assert "No one should run a hand deploy for it" in text
     assert "same stacks the automatic deploy is changing" in text
-    assert "Only a delete stops it" in text and "CEO" in text
+    assert release_deferral.INFRA_STOPS in text and "CEO" in text
     assert release_deferral.HAND_TOOL not in text
     assert "run the tool it names" not in text
     # The closing sentence is body()'s own.
@@ -1214,3 +1224,285 @@ def test_a_failed_infra_dispatch_leaves_the_release_jobs_return_code(
     assert "caller stub lacks actions: write" in not_started[0]
     assert len(warnings(lines, "Infra deploy not started")) == 1
     assert lines[-1] == f"release-train: no-op {PORTICO} portals — {INFRA_LINE}"
+
+
+def test_the_infra_body_says_what_stops_the_deploy_and_names_no_surfaces_tool():
+    """DRE-11538: a delete is not the only stop, and `deploy.sh` is one
+    surface's tool. The words after the facts name neither."""
+    line = ("deferred: infrastructure-changed: ConsoleStack would update 2 "
+            "resources at 3f2a1bc")
+    text = release_deferral.infra_body(line, SHA, RUN_URL)
+    words = text[len(release_deferral._facts(line, SHA, RUN_URL)):]
+
+    assert release_deferral.INFRA_STOPS in words
+    assert ("No one should run a hand deploy for it, because that would change "
+            "the same stacks the automatic deploy is changing.") in words
+    assert "Only a delete" not in text
+    assert "deploy.sh" not in text
+
+
+def test_infra_stops_names_a_replacement_and_the_failed_comment():
+    stops = release_deferral.INFRA_STOPS
+    assert stops == (
+        "A delete, or a replacement that is not routine, stops it, and then the "
+        "CEO is asked on a card of its own. When the deploy fails, or the "
+        "surface's own deploy script refuses the release before applying "
+        "anything, a comment on this card opening `❌ infra-deploy-failed:` says "
+        "what failed and who acts next, which may be a person deploying it by "
+        "hand.")
+    import infra_deploy
+    assert f"`{infra_deploy.FAILED_OPENER}`" in stops
+    assert "deploy.sh" not in stops and "Only a delete" not in stops
+
+
+# --------------------------------------------------------------------------
+# 12. An open card follows its newest line (DRE-11538). On a surface that
+#     declares `infra`, a changed reason that changes the card's kind — a
+#     hand card meeting a routed line, or an automatic card meeting a hand
+#     line — turns the card: its labels and description become those of a
+#     card newly filed for the line, and the one "The reason changed"
+#     comment says which way it turned.
+# --------------------------------------------------------------------------
+
+#: A routed line at a later commit, a reason no open card records.
+ROUTED_LINE = ("deferred: infrastructure-changed: PortalsStack would update 3 "
+               "resources and add a grant at 9c8d7e6")
+#: A hand line on the same surface: a stack only a person can create.
+HAND_LINE = "deferred: portals at 9c8d7e6 — EdgeStack would be created"
+OLD_SHA = "1" * 40
+OLD_URL = "https://github.com/dreadnought-foundry/portico/actions/runs/1"
+OLD_INFRA_LINE = ("deferred: infrastructure-changed: PortalsStack would update "
+                  "1 resource at 1111111 — the bucket policy")
+
+TO_AUTOMATIC = "This card now deploys itself:"
+TO_HAND = "This card now needs a person:"
+
+
+@pytest.fixture
+def holds(monkeypatch):
+    """`hold.apply` and `hold.lift` as `release_deferral` calls them, recorded
+    instead of reaching Linear."""
+    import hold
+    made: list[tuple] = []
+    monkeypatch.setattr(hold, "apply",
+                        lambda card, reason, at, by: made.append(
+                            ("apply", card, reason, at, by)))
+    monkeypatch.setattr(hold, "lift",
+                        lambda card, because, by, *, reason=None: made.append(
+                            ("lift", card, because, by, reason)))
+    return made
+
+
+def _file(line, *, infra):
+    lines: list[str] = []
+    release_deferral.file_deferral(repo="portico", surface="portals", line=line,
+                                   sha=SHA, url=RUN_URL, out=lines.append,
+                                   infra=infra)
+    return lines
+
+
+def _hand_card(fake):
+    return fake.add(f"{PREFIX} — the documents arm refused",
+                    description=release_deferral.body(LINE, OLD_SHA, OLD_URL))
+
+
+def _automatic_card(fake):
+    return fake.add(f"{PREFIX} — infrastructure-changed",
+                    description=release_deferral.infra_body(OLD_INFRA_LINE,
+                                                            OLD_SHA, OLD_URL))
+
+
+def _paragraphs(text):
+    return text.split("\n\n")
+
+
+def test_the_started_opener_is_the_trains_own():
+    assert release_deferral.INFRA_STARTED == release_train.INFRA_STARTED_OPENER
+
+
+def test_a_routed_line_turns_an_open_hand_card_automatic(fake, holds):
+    ident = _hand_card(fake)
+
+    lines = _file(ROUTED_LINE, infra=True)
+
+    assert fake.created == []
+    assert [c[0] for c in fake.writes()] == ["set_description", "cmd_comment"]
+    assert len(fake.comments) == 1
+    card, comment = fake.comments[0]
+    assert card == ident
+    assert comment.startswith("The reason changed.\n\n"
+                              + release_deferral._facts(ROUTED_LINE, SHA, RUN_URL))
+    turned = [p for p in _paragraphs(comment) if p.startswith(TO_AUTOMATIC)]
+    assert len(turned) == 1, comment
+    assert "starts the deploy at this commit" in turned[0]
+    assert "no one should run a hand deploy" in turned[0]
+    assert TO_HAND not in comment
+    assert fake.descriptions == [
+        (ident, release_deferral.infra_body(ROUTED_LINE, SHA, RUN_URL))]
+    import hold
+    assert holds == [("lift", ident, hold.DEFERRAL_ROUTED,
+                      release_deferral.HOLD_BY, "manual")]
+    # The facts the next lap reads back are the newest line and commit.
+    after = {**fake._node(fake.card(ident))}
+    assert release_deferral.last_line(after) == ROUTED_LINE
+    assert release_deferral.last_commit(after) == SHA
+    assert any("turned automatic" in l for l in tagged(lines)), lines
+
+
+def test_a_hand_line_turns_an_open_automatic_card_into_a_hand_card(fake, holds):
+    ident = _automatic_card(fake)
+
+    lines = _file(HAND_LINE, infra=True)
+
+    assert fake.created == []
+    assert [c[0] for c in fake.writes()] == ["set_description", "cmd_comment"]
+    assert len(fake.comments) == 1
+    card, comment = fake.comments[0]
+    assert card == ident
+    assert comment.startswith("The reason changed.\n\n"
+                              + release_deferral._facts(HAND_LINE, SHA, RUN_URL))
+    turned = [p for p in _paragraphs(comment) if p.startswith(TO_HAND)]
+    assert len(turned) == 1, comment
+    assert "🚀 infra-deploy-started:" in turned[0]
+    assert "deployed by hand" in turned[0]
+    assert "has not ended" in turned[0]
+    assert TO_AUTOMATIC not in comment
+    assert fake.descriptions == [
+        (ident, release_deferral.body(HAND_LINE, SHA, RUN_URL))]
+    assert holds == [("apply", ident, "manual", None, release_deferral.HOLD_BY)]
+    assert any("turned to a person" in l for l in tagged(lines)), lines
+
+
+def test_the_hold_is_written_before_the_description_and_the_comment(
+        fake, monkeypatch):
+    """The hold and the description, which the card's kind is read off, are
+    written before the comment, the line's record."""
+    import hold
+    ident = _automatic_card(fake)
+    order: list[str] = []
+    monkeypatch.setattr(hold, "apply",
+                        lambda *a, **kw: order.append("hold"))
+    real_set, real_comment = fake.set_description, fake.cmd_comment
+    monkeypatch.setattr(fake, "set_description",
+                        lambda *a: order.append("description") or real_set(*a))
+    monkeypatch.setattr(fake, "cmd_comment",
+                        lambda *a: order.append("comment") or real_comment(*a))
+
+    _file(HAND_LINE, infra=True)
+
+    assert order == ["hold", "description", "comment"]
+    assert fake.card(ident)["description"] == release_deferral.body(
+        HAND_LINE, SHA, RUN_URL)
+
+
+@pytest.mark.parametrize("make,line", [
+    (_automatic_card, ROUTED_LINE),
+    (_hand_card, LINE_OTHER),
+], ids=["routed-onto-automatic", "hand-onto-hand"])
+def test_a_changed_reason_of_the_same_kind_only_comments(make, line, fake, holds):
+    ident = make(fake)
+    before = fake.card(ident)["description"]
+
+    _file(line, infra=True)
+
+    assert fake.created == []
+    assert [c[0] for c in fake.writes()] == ["cmd_comment"]
+    assert fake.comments == [
+        (ident, f"The reason changed.\n\n{release_deferral._facts(line, SHA, RUN_URL)}")]
+    assert fake.descriptions == []
+    assert holds == []
+    assert fake.card(ident)["description"] == before
+
+
+def test_without_infra_a_routed_line_on_a_hand_card_only_comments(fake, holds):
+    ident = _hand_card(fake)
+
+    _file(ROUTED_LINE, infra=False)
+
+    assert fake.created == []
+    assert fake.comments == [
+        (ident, f"The reason changed.\n\n"
+                f"{release_deferral._facts(ROUTED_LINE, SHA, RUN_URL)}")]
+    assert fake.descriptions == []
+    assert holds == []
+
+
+def test_without_infra_a_hand_line_on_an_automatic_card_only_comments(fake, holds):
+    _automatic_card(fake)
+
+    _file(HAND_LINE, infra=False)
+
+    assert len(fake.comments) == 1
+    assert TO_HAND not in fake.comments[0][1]
+    assert fake.descriptions == []
+    assert holds == []
+
+
+def test_a_turned_card_ends_as_a_card_newly_filed_for_its_line(fake, holds):
+    """The contract: the turned card's labels and description are exactly
+    those of a card newly filed for its newest line."""
+    import hold
+    hand = _hand_card(fake)
+    _file(ROUTED_LINE, infra=True)
+    fake.card(hand)["state"] = "Done"
+    automatic = _automatic_card(fake)
+    _file(HAND_LINE, infra=True)
+
+    fresh = FakeLinear()
+    for line in (ROUTED_LINE, HAND_LINE):
+        release_deferral.linear_ops = fresh
+        try:
+            fresh.cards.clear()
+            release_deferral.file_deferral(repo="portico", surface="portals",
+                                           line=line, sha=SHA, url=RUN_URL,
+                                           out=lambda _l: None, infra=True)
+        finally:
+            release_deferral.linear_ops = fake
+    routed_new, hand_new = fresh.created
+
+    assert fake.card(hand)["description"] == routed_new["description"]
+    assert fake.card(automatic)["description"] == hand_new["description"]
+    # Labels: the routed card loses only the hold; the hand card gains it.
+    assert set(hand_new["labels"]) - set(routed_new["labels"]) == {hold.HOLD_LABEL}
+    assert routed_new["labels"][1:] == release_deferral.INFRA_CARD_LABELS
+    assert hand_new["labels"][1:] == release_deferral.CARD_LABELS
+    assert [h[0] for h in holds] == ["lift", "apply"]
+
+
+def test_the_hold_put_on_by_a_turn_has_its_row_in_the_hold_registry():
+    import hold
+    doc = json.loads((ROOT / "config" / "holds.json").read_text())
+    sites = [s for s in hold.discover()
+             if s.file == "scripts/release_deferral.py" and s.scope == "file_deferral"]
+    assert len(sites) == 1
+    rows = [r for r in doc["sites"] if hold.row_matches(r, sites[0])]
+    assert len(rows) == 1
+    assert rows[0]["anchor"] == TO_HAND
+    assert [e["reason"] for e in rows[0]["reasons"]] == ["manual"]
+    module_row = next(r for r in doc["sites"]
+                      if r["file"] == "scripts/release_deferral.py"
+                      and r["scope"] == "<module>")
+    assert "lifts the hold" in module_row["note"]
+    assert hold.lift_line("manual", hold.DEFERRAL_ROUTED, release_deferral.HOLD_BY)
+
+
+def test_the_docstring_and_the_standard_say_an_open_card_follows_its_newest_line():
+    standard = (ROOT / "standards" / "release-train.md").read_text()
+    doc = release_deferral.__doc__
+    rendered = release_train.render_markdown()
+    for name, text in (("standard", standard), ("docstring", doc),
+                       ("rendered", rendered)):
+        flat = " ".join(text.split())
+        kept = "A card already open from before keeps its words and its label" in flat
+        left = "left as it is" in flat
+        follows = "an open card follows its newest line" in flat.lower()
+        assert (kept, left, follows) == (False, False, True), name
+
+
+def test_the_started_acts_declared_meaning_names_every_stop():
+    acts = json.loads((ROOT / "config" / "pipeline-acts.json").read_text())
+    means = next(a["means"] for a in acts["acts"]
+                 if a["name"] == "infra-deploy-start")
+    assert "only a delete would stop it" not in means
+    assert "a replacement that is not routine" in means
+    assert "`❌ infra-deploy-failed:`" in means

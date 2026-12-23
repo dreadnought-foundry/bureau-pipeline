@@ -353,6 +353,28 @@ jobs:
             --login "$GH_CALLS_WORKER_APP:$GH_CALLS_WORKER_INSTALLATION:GH_CALLS_WORKER_TOKEN" \
             --login "$GH_CALLS_BOT_APP:$GH_CALLS_BOT_INSTALLATION:GH_CALLS_BOT_TOKEN"
 
+      # KEEL'S PACKAGE REGISTRY, FOR A REPOSITORY THAT OPTS IN (DRE-11784).
+      # A repository sets its variable `KEEL_AGENT_READ` to `on`; with it
+      # unset this step is skipped and the run is what it was before. The
+      # script assumes `keel-read-agent-sandbox` from the run's OIDC token
+      # inside one AWS CLI call — no AWS session is left in this job, whose
+      # working-log step signs in as another role — and writes one line to
+      # `$GITHUB_ENV`, `KEEL_INDEX_URL=<address>`, masked first. That one
+      # write reaches the setup script below and all five agent steps; no
+      # `with:` block changes. The agent's shell keeps it only while Claude
+      # Code's subprocess scrub is off, so this file must not set that
+      # action input or that variable (tests/test_keel_agent_read.py).
+      # The lifetime outlasts the job's 120 minutes, inside AWS's 43,200.
+      # Every path exits 0: a refusal is one line, never a stopped build.
+      - name: Sign in to Keel's package registry (opt-in)
+        if: vars.KEEL_AGENT_READ == 'on'
+        continue-on-error: true
+        env:
+          KEEL_CODEARTIFACT_DOMAIN_OWNER: ${{ vars.KEEL_CODEARTIFACT_DOMAIN_OWNER }}
+          KEEL_AWS_REGION: ${{ vars.KEEL_AWS_REGION }}
+        run: |
+          python3 .bureau-pipeline/scripts/keel_agent_read.py --duration-seconds 10800 || true
+
       # Product-specific environment setup (submodules, toolchains, test DB).
       # Optional by design: a repo that needs nothing ships no setup.sh.
       - name: Product environment setup (optional)
@@ -1850,7 +1872,7 @@ jobs:
       # is destroyed with the runner. usage_reading.py keeps that ONE message
       # type (never the transcript: several repos are public) as a small JSON
       # document shaped as the Record's `body_raw`, and the step after it
-      # uploads the file. No contract change, no secret, nothing to deploy.
+      # uploads the file. No contract change, nothing to deploy.
       # The Record's ingestion, its source and event names and the account
       # attribution are the Record card's, and can BACKFILL from these.
       #
@@ -1858,10 +1880,17 @@ jobs:
       # anyone for its 90 days. What it carries — window utilization, reset
       # times, status, overage flags, auth_mode — is the same class of fact
       # execution_result.py already prints to these public logs (total_cost_usd,
-      # num_turns), names no account or credential, and is published
-      # deliberately. The event's unknown fields are NOT: usage_reading.py's
-      # `raw` block is an allowlist, so a field a future SDK adds is dropped
-      # and only its name is reported.
+      # num_turns), and is published deliberately. The event's unknown fields
+      # are NOT: usage_reading.py's `raw` block is an allowlist, so a field a
+      # future SDK adds is dropped and only its name is reported.
+      #
+      # IT ALSO IDENTIFIES THE CREDENTIAL (DRE-12117): `account.credential_fp`
+      # is a short SHA-256 fingerprint of the subscription token the run
+      # signed in with. It cannot be turned back into the token, but it shows
+      # anyone reading the artifact when two runs used the same sign-in. The
+      # CEO accepted that for public repos on 2026-12-22, so a run's cost can
+      # be charged to the subscription that paid. No account name is
+      # published, and the token itself is never written or printed.
       #
       # `always()` + `continue-on-error`: a reading not taken is a log line,
       # never a red build. Gated exactly like the result gate below, so a
@@ -1882,6 +1911,9 @@ jobs:
           # secret; the one fact that says whether this is a subscription
           # reading at all. The account itself stays unattributed.
           CLAUDE_AUTH_MODE: ${{ vars.CLAUDE_AUTH_MODE }}
+          # The token the agent step signed in with, by the same expression.
+          # Read only to fingerprint it; never written or printed.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
           python3 .bureau-pipeline/scripts/usage_reading.py emit \
@@ -2070,6 +2102,20 @@ jobs:
           SCRUB_LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           SCRUB_LINEAR_PLANNER_KEY: ${{ secrets.LINEAR_PLANNER_KEY }}
         run: |
+          # DRE-11784: Keel's registry address, when the sign-in wrote one, and
+          # the bare token cut out of it — the text between `https://aws:`
+          # and the first `@` — because a product's install uses the token
+          # alone. Neither is a `secrets.` value, so neither has an `env:`
+          # line above; a run that did not sign in passes neither.
+          if [ -n "${KEEL_INDEX_URL:-}" ]; then
+            export SCRUB_KEEL_INDEX_URL="$KEEL_INDEX_URL"
+            case "$KEEL_INDEX_URL" in
+              https://aws:*@*)
+                KEEL_AFTER_USER="${KEEL_INDEX_URL#https://aws:}"
+                export SCRUB_KEEL_TOKEN="${KEEL_AFTER_USER%%@*}"
+                ;;
+            esac
+          fi
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
           python3 .bureau-pipeline/scripts/upload_agent_log.py \
               --secrets-env-prefix SCRUB_ \
