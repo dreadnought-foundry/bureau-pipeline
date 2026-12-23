@@ -955,6 +955,23 @@ def _pushed_ranges(lines, base: str) -> list:
     return ranges
 
 
+def _new_merges(rng: str, base_sha: str, root: str) -> list:
+    """The merge commits in a pushed range that the base does not already have
+    (DRE-12797). A branch that takes in a newer base also pushes the merges the
+    base holds; no conflict round of this run made them, so none has a record.
+
+    Only the base's own history excuses a merge. A base behind the real one
+    excuses fewer, and one whose history cannot be read excuses none: that
+    read's failure must not reach `guard`, which lets a push it cannot read
+    through."""
+    merges = git("rev-list", "--merges", rng, cwd=root).split()
+    try:
+        new = set(git("rev-list", "--merges", rng, "--not", base_sha, cwd=root).split())
+    except GitError:
+        return merges
+    return [m for m in merges if m in new]
+
+
 def guard_refusals(decl: Declaration, record: Optional[dict], merges, root) -> list:
     refusals = []
     for merge in merges:
@@ -996,7 +1013,7 @@ def guard(args) -> int:
             raise GitError(f"{DECLARATION_PATH} on {args.base} {exc}") from None
         merges = []
         for rng in _pushed_ranges(lines, base_sha):
-            merges += git("rev-list", "--merges", rng, cwd=root).split()
+            merges += _new_merges(rng, base_sha, root)
         refusals = guard_refusals(decl, read_record(root), merges, root)
     except (GitError, OSError, ValueError) as exc:
         print(f"conflict-paths: guard could not read — {exc}; the push is not "
