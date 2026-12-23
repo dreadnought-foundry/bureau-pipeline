@@ -159,6 +159,116 @@ class DiscoveryTest(unittest.TestCase):
         ])
 
 
+class KeelFreeInstallTest(unittest.TestCase):
+    """DRE-12703: the shared install caches its whole environment, and this
+    repository is public, so Keel's private packages never go through it. It
+    is handed a copy with no `keel-*` line, and the environment is built on
+    the Python agent-bureau's own files name."""
+
+    BACKEND = "console/backend/requirements.txt"
+
+    def _discover(self, trees):
+        """What the install step is handed: (requirement files, python)."""
+        out = trees.agent_bureau.parent / "gh_output"
+        out.write_text("")
+        with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(out)}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(mirror_check.main([
+                "discover", "--agent-bureau", str(trees.agent_bureau),
+                "--prefix", "agent-bureau"]), 0)
+        text = out.read_text()
+        version = re.search(r"(?m)^python_version=(.*)$", text).group(1)
+        return _gh_output("requirements", text), version
+
+    def _handed(self, trees):
+        """The one agent-bureau file handed over, as a path on disk."""
+        files, _ = self._discover(trees)
+        self.assertEqual(files[-1], "requirements-dev.txt")
+        self.assertEqual(len(files), 2, files)
+        return trees.agent_bureau.parent / files[0]
+
+    def test_a_file_with_no_keel_line_is_handed_over_as_it_is(self):
+        trees = _Trees(self)
+        original = trees.write(self.BACKEND, "# keel-db==1 later\nkeeler==1\nfastapi\n")
+        before = sorted(original.parent.iterdir())
+        self.assertEqual(self._handed(trees), original)
+        self.assertEqual(sorted(original.parent.iterdir()), before)
+
+    def test_the_copy_holds_no_keel_line_and_sits_beside_the_original(self):
+        trees = _Trees(self)
+        text = ("fastapi>=0.115\n"
+                "keel-key-store==1.0.0  # the vault\n"
+                "Keel_DB[pg] == 2.0.0 \\\n    --hash=sha256:abc\n"
+                "PyYAML>=6,<7\n")
+        original = trees.write(self.BACKEND, text)
+        handed = self._handed(trees)
+        self.assertNotEqual(handed, original)
+        self.assertEqual(handed.parent, original.parent)
+        self.assertEqual(handed.read_text(), "fastapi>=0.115\nPyYAML>=6,<7\n")
+        self.assertEqual(original.read_text(), text)
+
+    def test_an_included_files_keel_lines_are_left_out_too(self):
+        """`-r` would otherwise carry the pin back into the cached install,
+        and ask the public index for it."""
+        trees = _Trees(self)
+        trees.write("console/backend/parts/vault.txt", "keel-key-store==1.0.0\nhttpx\n")
+        original = trees.write(self.BACKEND, "-r parts/vault.txt\nfastapi\n")
+        handed = self._handed(trees)
+        include, rest = handed.read_text().splitlines()
+        self.assertEqual(rest, "fastapi")
+        included = handed.parent / include.split()[1]
+        self.assertEqual(included.read_text(), "httpx\n")
+        self.assertEqual(mirror_check.keel_lines(original), ["keel-key-store==1.0.0"])
+
+    def test_the_copy_is_not_found_as_a_requirement_file(self):
+        trees = _Trees(self)
+        trees.write(self.BACKEND, "keel-key-store==1.0.0\n")
+        self._discover(trees)
+        self.assertEqual(self._discover(trees)[0], [
+            self._handed(trees).relative_to(trees.agent_bureau.parent).as_posix(),
+            "requirements-dev.txt"])
+
+    def test_the_python_is_the_one_beside_the_requirement_file(self):
+        trees = _Trees(self)
+        trees.write(".python-version", "3.13\n")
+        trees.write("console/backend/.python-version", "3.15\n")
+        self.assertEqual(self._discover(trees)[1], "3.15")
+
+    def test_the_newest_of_several_wins_by_number(self):
+        trees = _Trees(self)
+        trees.write("console/backend/.python-version", "3.9\n")
+        trees.write("cloud/relay/requirements.txt", "httpx\n")
+        trees.write("cloud/relay/.python-version", "3.14.2\n")
+        self.assertEqual(self._discover(trees)[1], "3.14.2")
+
+    def test_a_directory_without_a_requirement_file_does_not_count(self):
+        trees = _Trees(self)
+        trees.write("cloud/relay/.python-version", "3.15\n")
+        trees.write(".python-version", "3.13\n")
+        self.assertEqual(self._discover(trees)[1], "3.13")
+
+    def test_with_none_at_all_it_is_3_12(self):
+        self.assertEqual(self._discover(_Trees(self))[1], "3.12")
+
+    def test_the_mirror_tests_cannot_ask_for_the_jobs_identity(self):
+        """The job may ask GitHub for an identity since DRE-12703. The tests
+        of another repository are not handed that."""
+        trees = _Trees(self)
+        trees.write("cloud/relay/test_identity.py",
+                    "import os\n# .bureau-pipeline\n"
+                    "def test_none():\n"
+                    "    assert not [k for k in os.environ\n"
+                    "                if k.startswith('ACTIONS_ID_TOKEN')]\n")
+        with mock.patch.dict(os.environ, {
+                "ACTIONS_ID_TOKEN_REQUEST_URL": "http://stand-in.invalid",
+                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "stand-in"}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            run = mirror_check.run_pytest(
+                trees.agent_bureau, ["cloud/relay/test_identity.py"],
+                python=sys.executable, timeout=60)
+        self.assertEqual(run["totals"]["passed"], 1, run)
+
+
 # --------------------------------------------------------------------------- #
 # 2. Which file each test mirrors — read from the test itself                 #
 # --------------------------------------------------------------------------- #
