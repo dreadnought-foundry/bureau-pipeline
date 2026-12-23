@@ -198,8 +198,8 @@ always has.
   `Batch closes:` line is built as today, whatever its size, and is never
   handed back for its size.
 - **A review that could not finish.** When the critic's review of your batch
-  names files it did not review, the batch is split and reviewed again, or,
-  once it has merged, those files get a review of their own.
+  names files it did not review, the batch is split and reviewed again, or, once
+  it has merged, those files get a review of their own.
 - **The `Batch closes:` line.** When the card carries one, copy it into the
   pull request's body verbatim and run
   `python3 .bureau-pipeline/scripts/batch_cards.py check --body-file <the body>`

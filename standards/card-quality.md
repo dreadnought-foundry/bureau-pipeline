@@ -1253,19 +1253,18 @@ already runs its `large` strategy: it reviews from the changed-file list, file
 by file, until its turn budget runs out, and names the files it did not review.
 A batch closes several cards, and in a `prelaunch` repo the review is how anyone
 learns a closed card was not delivered (`briefs/critic.md`, "A pre-launch pull
-request"), so every file of a batch is owed a review. When the critic's review
-of a batch names files it did not review, that batch is split and reviewed
-again. The critic lists those files as one finding under
-`### Needed for the first version`, which makes its verdict `REQUEST_CHANGES`,
-and that verdict is what carries them on. While the pull request is open, the
-fix run cannot split it, because it opens no pull request, so it asks the
-operator to, through its blocker file. A part whose own review names unread
-files is split again. Once the batch has merged, the review follow-up writer,
-`scripts/review_follow_up.py`, files that finding on one card, and the engineer
-who builds the card reads each file it names against the criteria of the cards
-the batch closed. Anything wrong is fixed in a new pull request. Nothing holds
-the batch's cards open meanwhile: until the unread files are read, a card the
-batch closed can read Done with its work unreviewed.
+request"), so the files the critic did not reach are owed a review. When the
+critic's review of a batch names files it did not review, that batch is split
+and reviewed again. The session or agent that opened the pull request splits it,
+and splits again if a review of a part still names an unread file. When the
+batch has already merged, its unread files get a review of their own instead,
+on a card that names the pull request and every unread file. After a
+`REQUEST_CHANGES` that is the findings card `scripts/review_follow_up.py` files,
+which carries the critic's list. After an `APPROVE` no script files one yet, so
+the Program Manager session reads the review and files it. Each of those files
+is read against the criteria of the cards the batch closed, and anything wrong
+is fixed in a new pull request. The merge has already closed the batch's cards,
+so until those files are read a card can read Done with its work unreviewed.
 
 A batch also still fits one build run. The size tells in
 `## When a card is too big for one run` still apply to the batch as a whole,
