@@ -187,26 +187,30 @@ class SplitTest(unittest.TestCase):
 
 
 class UnreadFilesTest(unittest.TestCase):
-    """A batch whose review names files it did not review (DRE-12472). The
-    standard says this writer files them once the batch has merged, and that
-    holds only for the verdict the critic brief asks for."""
+    """A batch whose review names files it did not review (DRE-12472), listed
+    before both headings as `briefs/critic.md` asks. The standard says this
+    writer carries the list after a REQUEST_CHANGES and files nothing for it
+    after an APPROVE."""
 
-    UNREAD = "1. DRE-5555: not reviewed — `app/one.py`, `app/two.py`."
-    FINDINGS = f"### Needed for the first version\n\n{UNREAD}\n\n### Polish\n\nNone.\n"
+    UNREAD = "Not reviewed: `app/one.py`, `app/two.py`."
+    DEFECT = "1. DRE-5555: the total is wrong."
 
-    def test_a_merged_batch_s_unread_files_go_on_the_findings_card(self):
-        world = _World(_record(), [_verdict("REQUEST_CHANGES", self.FINDINGS)])
+    def _section(self, needed: str) -> str:
+        return (f"{self.UNREAD}\n\n### Needed for the first version\n\n{needed}\n\n"
+                "### Polish\n\nNone.\n")
+
+    def test_request_changes_carries_the_list_onto_the_findings_card(self):
+        world = _World(_record(), [_verdict("REQUEST_CHANGES", self._section(self.DEFECT))])
         code, out = _run(world)
         self.assertEqual(code, 0, out)
         self.assertEqual(world.titles(), [FINDINGS_TITLE], out)
-        card = world.card(FINDINGS_TITLE)
-        self.assertIn(self.UNREAD, card["description"])
-        self.assertNotIn(polish_list.LABEL, card["labels"])
+        self.assertIn(self.UNREAD, world.card(FINDINGS_TITLE)["description"])
 
-    def test_an_approve_naming_them_would_file_nothing(self):
-        world = _World(_record(), [_verdict("APPROVE", self.FINDINGS)])
-        _run(world)
-        self.assertEqual(world.titles(), [])
+    def test_an_approve_files_nothing_for_them(self):
+        world = _World(_record(), [_verdict("APPROVE", self._section("None."))])
+        code, out = _run(world)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(world.titles(), [], out)
 
 
 # ── a polish-only APPROVE ──────────────────────────────────────────────────

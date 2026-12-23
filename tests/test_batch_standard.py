@@ -74,23 +74,8 @@ SPLIT_SENTENCE = (
     "batch is split and reviewed again."
 )
 MERGED_SENTENCE = (
-    "Once the batch has merged, the review follow-up writer, "
-    "scripts/review_follow_up.py, files that finding on one card, and the "
-    "engineer who builds the card reads each file it names against the criteria "
-    "of the cards the batch closed."
-)
-OPEN_SENTENCE = (
-    "While the pull request is open, the fix run cannot split it, because it "
-    "opens no pull request, so it asks the operator to, through its blocker file."
-)
-LIMIT_OF_THE_PROMISE = (
-    "Nothing holds the batch's cards open meanwhile: until the unread files are "
-    "read, a card the batch closed can read Done with its work unreviewed."
-)
-# Both branches, word for word in every role's short form.
-BOTH_BRANCHES = (
-    "the batch is split and reviewed again, or, once it has merged, those files "
-    "get a review of their own"
+    "When the batch has already merged, its unread files get a review of their "
+    "own instead, on a card that names the pull request and every unread file."
 )
 INTAKE_SENTENCE = "Absorb only cards still in Intake."
 REPO_SENTENCE = "Absorb only a card that carries the batch card's repo: label."
@@ -340,40 +325,35 @@ class TestBatchSize:
                 "critic still refuses any pull request past its refusal line.") in flat
         assert "line below" not in flat
 
-    def test_the_critic_files_unread_files_as_a_needed_finding(self):
-        """`review_follow_up.py` files a merged pull request's findings only on
-        REQUEST_CHANGES, so an APPROVE naming unread files would reach nobody."""
-        words = _flat(_section(BRIEFS / "critic.md", CRITIC_HEADING))
-        assert ("List them as one finding under ### Needed for the first version, "
-                "never under ### Polish, so the verdict is REQUEST_CHANGES") in words
-        assert "An APPROVE with unread files" not in words
-        assert ("the files of a batch the critic did not review"
-                in _flat(_section(ENGINEERING, ENG_HEADING)))
+    def test_the_critic_lists_unread_files_outside_the_polish_list(self):
+        words = _words(_section(BRIEFS / "critic.md", CRITIC_HEADING))
+        assert ("List them under ## For the fixing agent, before both headings, "
+                "never under ### Polish. An APPROVE with unread files carries that "
+                "section too.") in words.replace("`", "")
+        assert ("no findings and no unread files carries no such section"
+                in words.replace("`", ""))
 
     def test_an_unfinished_review_splits_the_batch(self):
-        flat = _flat(_section(CARD_QUALITY, CQ_HEADING))
-        for sentence in (SPLIT_SENTENCE, OPEN_SENTENCE, MERGED_SENTENCE,
-                         LIMIT_OF_THE_PROMISE):
-            assert sentence in flat, sentence
-        assert "Yes, the bigger size, and split any push the reviewer couldn't finish" in flat
-
-    def test_every_role_reads_both_branches(self):
+        words = _words(_section(CARD_QUALITY, CQ_HEADING))
+        assert SPLIT_SENTENCE in words
+        assert MERGED_SENTENCE in words
+        assert "Yes, the bigger size, and split any push the reviewer couldn't finish" in words
         for name in ("engineering.md", "critic.md", *BUILD_BRIEFS):
             flat = self._places()[name]
             assert "names files it did not review" in flat, name
-            assert BOTH_BRANCHES in flat, name
+            assert "once it has merged, those files get a review of their own" in flat, name
 
-    def test_no_place_hands_the_job_to_a_role_nobody_holds(self):
-        for name, flat in self._places().items():
-            for phrase in ("Whoever coordinates", "Whoever holds the pull request",
-                           "no file of a batch is left unread"):
-                assert phrase not in flat, f"{name}: {phrase}"
-
-    def test_the_fix_run_hands_the_split_to_the_operator(self):
-        assert ("A finding that names unread files is not one a fix run can build: "
-                "it fixes the other findings, and when that one is all that is left "
-                "it asks the operator, in its blocker file, to split the batch."
-                ) in _flat(_section(ENGINEERING, ENG_HEADING))
+    def test_the_standard_says_who_acts_on_the_unread_files(self):
+        words = _words(_section(CARD_QUALITY, CQ_HEADING))
+        assert "The session or agent that opened the pull request splits it" in words
+        assert ("After a REQUEST_CHANGES that is the findings card "
+                "scripts/review_follow_up.py files, which carries the critic's list. "
+                "After an APPROVE no script files one yet, so the Program Manager "
+                "session reads the review and files it.") in words.replace("`", "")
+        assert ("The merge has already closed the batch's cards, so until those files "
+                "are read a card can read Done with its work unreviewed.") in words
+        assert "Whoever" not in words
+        assert "no file of a batch is left unread" not in words
 
     def test_the_rule_is_for_a_prelaunch_repo_only(self):
         flat = _flat(_section(CARD_QUALITY, CQ_HEADING))
