@@ -1,13 +1,13 @@
-# What's New standard — one line per pull request, one file per release
+# What's New standard — one line per change, one file per release
 
-The pull request line is the ONE place an entry is ever written. The release's
+A pull request line is the ONE place an entry is ever written. The release's
 `whats-new.json` and its Linear release note are both derived from it — never
 edit either by hand. `scripts/whats_new.py` parses and validates it all.
 
 ## The line
 
-Put exactly one `What's new:` line in the pull request body, in its first lines
-and above any quoted card text. Most pull requests say `none`:
+A pull request body carries one `What's new:` line for each change a person will notice,
+or a single `What's new: none`, as most do. Put them first, above any quoted card text:
 
 ```
 What's new: none
@@ -20,9 +20,9 @@ What's new: <kind>, <audience>: <sentence> [<second sentence>] [(open: </path>)]
   the body. `(open: /path)` is optional and names a page in the product: one
   leading `/`, never `//` or `/\`, no spaces or control characters.
 - The label may be bold (`**What's new:**`) and the apostrophe curly. It counts
-  only at the start of a line and outside fenced code. The first one wins.
-- For example: `What's new: improved, everyone: Searching a document now finds
-  words inside tables. (open: /documents)`
+  only at the start of a line and outside fenced code. Every line counts, in the order
+  written: one that does not fit, or a `none` beside a real line, fails the check.
+- For example: `What's new: improved, everyone: Searching finds words in tables. (open: /documents)`
 
 ## The wording
 

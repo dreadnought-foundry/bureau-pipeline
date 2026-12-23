@@ -82,8 +82,9 @@ supplement to this brief — it adds to these conventions, it does not replace t
   (Origin: atlas PR #7 / DRE-1226 collided with DRE-1208's 0012.)
 - **One PR per card**, branch `agent/DRE-N-<slug>`, title `feat(DRE-N): ...`
   (or fix/chore as appropriate). PR body: what + why in 2-3 sentences, card
-  URL, test evidence ("N new tests, all green locally"), and the `What's new:`
-  line written to `standards/whats-new.md` (most say `What's new: none`).
+  URL, test evidence ("N new tests, all green locally"), and a `What's new:`
+  line for each change a person will notice, written to
+  `standards/whats-new.md` (most say a single `What's new: none`).
 - **A pull request held or sent back over its `What's new:` line** — a
   merge-gate hold or a critic finding that reads `What's new: …` — is answered
   in the pull request body (`gh pr edit <n> --body-file <file>`), then ONE
