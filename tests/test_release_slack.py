@@ -318,7 +318,7 @@ def test_a_library_with_no_items_and_no_summary_names_no_app(slack, kind):
     _handoff(slack["temp"], surface="keel", kind=kind, items=[])
     assert slack["run"]("keel") == 0
     text = _text(slack)
-    assert _lines(text)[1] == "Summary: none was written for this release."
+    assert _lines(text)[1] == "Summary: none came with this release."
     assert "the app" not in text
     _never_says_nothing_changed(text)
 

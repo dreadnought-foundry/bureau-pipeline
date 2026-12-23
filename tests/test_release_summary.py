@@ -300,6 +300,12 @@ def test_the_cut_is_at_the_stated_length(lap, over, cut):
     assert ("Full summary:" in lap["sent"][0]) is cut
 
 
+def test_one_very_long_word_does_not_empty_the_cut_summary(lap):
+    assert lap["run"]("package", "See " + "x" * 5000) == 0
+    shown = _shown(lap["sent"][0]).splitlines()[0]
+    assert len(shown) == release_slack.MOST_SUMMARY + 1
+
+
 # ── 4. never a failed or held release ──────────────────────────────────────
 
 
