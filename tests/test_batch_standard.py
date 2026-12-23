@@ -35,6 +35,7 @@ SCRIPT = ROOT / "scripts" / "assemble_context.py"
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import planning_classify  # noqa: E402
+import pr_size_strategy  # noqa: E402
 
 CQ_HEADING = "## A pre-launch project builds in batches (DRE-10828)"
 # The section follows the size tells, not `## Body` directly:
@@ -53,6 +54,7 @@ RECORD = "### Record that you acted, machine-readably"
 BUILD_BRIEFS = ("engineer.md", "devops.md", "frontend.md")
 
 CRITIC_HEADING = "## A pre-launch pull request (DRE-10828)"
+PLANNER_HEADING = "## A pre-launch project is planned in batches (DRE-10828)"
 
 NEEDED = "### Needed for the first version"
 POLISH = "### Polish"
@@ -61,6 +63,19 @@ POLISH = "### Polish"
 SIZE_SENTENCE = (
     "The size limit binds only a batch: a card holding one ruling and no "
     "Batch closes: line is built and reviewed as it is today, whatever its size."
+)
+LIMIT_SENTENCE = (
+    "A batch stays within the critic's refusal line: at most "
+    "`pr_size_strategy.OVERSIZED_FILES` files and "
+    "`pr_size_strategy.OVERSIZED_LINES` changed lines"
+)
+SPLIT_SENTENCE = (
+    "When the critic's review of a batch names files it did not review, that "
+    "batch is split and reviewed again."
+)
+MERGED_SENTENCE = (
+    "When the batch has already merged, its unread files get a review of their "
+    "own instead."
 )
 INTAKE_SENTENCE = "Absorb only cards still in Intake."
 REPO_SENTENCE = "Absorb only a card that carries the batch card's repo: label."
@@ -203,7 +218,7 @@ class TestCardQualitySection:
         section = _section(CARD_QUALITY, CQ_HEADING)
         flat = _flat(section)
         for name in (
-            "LARGE_FILES", "LARGE_LINES", "pr_size_strategy",
+            "OVERSIZED_FILES", "OVERSIZED_LINES", "pr_size_strategy",
             "Batch closes:", "scripts/batch_cards.py",
             "scripts/review_follow_up.py", "scripts/polish_list.py",
             "polish-list", "one pull request per lane per batch",
@@ -216,10 +231,10 @@ class TestCardQualitySection:
         for sentence in (INTAKE_SENTENCE, REPO_SENTENCE, SIZE_SENTENCE):
             assert sentence in words, sentence
 
-    def test_says_a_partial_review_makes_two_batches(self):
+    def test_work_over_the_line_is_two_batches(self):
         flat = _flat(_section(CARD_QUALITY, CQ_HEADING))
         assert re.search(r"\blarge\b", flat)
-        assert "two batches" in flat
+        assert "work that would go over the refusal line is two batches" in flat
 
     def test_carries_no_subheading(self):
         for line in _section(CARD_QUALITY, CQ_HEADING).splitlines():
@@ -239,6 +254,81 @@ class TestCardQualitySection:
     def test_classifier_tells_are_unchanged(self):
         assert planning_classify.size_tells() == SIZE_TELLS
         assert planning_classify.seam_tells() == SEAM_TELLS
+
+
+# ---------------------------------------------------------------------------
+# The size of a batch (DRE-12472)
+# ---------------------------------------------------------------------------
+
+class TestBatchSize:
+    """The CEO, 2026-12-22 4:26 PM PT, under `group-size`: a batch may go up to
+    200 files and 20,000 lines, and one the reviewer couldn't finish is split.
+
+    No script measures a batch before it is built. The planner's classifier is
+    handed the standard's batch section word for word (`batch_block`), so the
+    limit that text names is the limit the planner applies."""
+
+    def _places(self) -> dict[str, str]:
+        places = {
+            "card-quality.md": _section(CARD_QUALITY, CQ_HEADING),
+            "engineering.md": _section(ENGINEERING, ENG_HEADING),
+            "the classifier's batch rule": planning_classify.batch_block(),
+        }
+        for name in BUILD_BRIEFS:
+            places[name] = _section(BRIEFS / name, BRIEF_HEADING)
+        places["planner.md"] = _section(BRIEFS / "planner.md", PLANNER_HEADING)
+        places["critic.md"] = _section(BRIEFS / "critic.md", CRITIC_HEADING)
+        return {name: _flat(text) for name, text in places.items()}
+
+    def test_no_place_limits_a_batch_to_the_one_pass_line(self):
+        for name, flat in self._places().items():
+            for old in ("LARGE_FILES", "LARGE_LINES", "10 files", "1,500",
+                        "within the critic's one-pass"):
+                assert old not in flat, f"{name}: {old}"
+
+    def test_every_place_names_the_refusal_line(self):
+        for name, flat in self._places().items():
+            assert "refusal line" in flat, name
+
+    def test_the_planner_is_handed_the_limit(self):
+        for text in (_section(CARD_QUALITY, CQ_HEADING), planning_classify.batch_block()):
+            assert LIMIT_SENTENCE in _words(text)
+            assert (f"{pr_size_strategy.OVERSIZED_FILES} files and "
+                    f"{pr_size_strategy.OVERSIZED_LINES:,} changed lines") in _words(text)
+
+    def test_the_line_is_the_one_the_critic_refuses_at(self):
+        """Each side of it: at the line the critic reviews from the file list,
+        past it on either count the critic refuses the pull request."""
+        files, lines = pr_size_strategy.OVERSIZED_FILES, pr_size_strategy.OVERSIZED_LINES
+
+        def strategy(review_files: int, review_lines: int) -> str:
+            return pr_size_strategy.choose(
+                {"review_files": review_files, "review_lines": review_lines})
+
+        between = (pr_size_strategy.LARGE_FILES + 1, pr_size_strategy.LARGE_LINES + 1)
+        assert strategy(*between) == "large"
+        assert strategy(files, lines) == "large"
+        assert strategy(files + 1, lines) == "oversized"
+        assert strategy(files, lines + 1) == "oversized"
+
+    def test_the_planner_fills_a_batch_up_to_the_line(self):
+        flat = _flat(_section(BRIEFS / "planner.md", PLANNER_HEADING))
+        assert "one card per lane per batch, not one card per ruling" in flat
+        assert ("Put a lane's related rulings on one card until the next would take "
+                "its pull request past the critic's refusal line") in flat
+
+    def test_an_unfinished_review_splits_the_batch(self):
+        words = _words(_section(CARD_QUALITY, CQ_HEADING))
+        assert SPLIT_SENTENCE in words
+        assert MERGED_SENTENCE in words
+        assert "Yes, the bigger size, and split any push the reviewer couldn't finish" in words
+        for name in ("engineering.md", "critic.md", *BUILD_BRIEFS):
+            assert "names files it did not review" in self._places()[name], name
+
+    def test_the_rule_is_for_a_prelaunch_repo_only(self):
+        flat = _flat(_section(CARD_QUALITY, CQ_HEADING))
+        assert ("A repo marked live, or with no mark, reads every other section "
+                "of this standard exactly as before.") in flat
 
 
 # ---------------------------------------------------------------------------
