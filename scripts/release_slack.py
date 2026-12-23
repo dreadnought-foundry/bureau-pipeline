@@ -12,11 +12,12 @@ WHAT IT READS
 -------------
 Three facts, each with one owner:
 
-* **Phone or web** — the surface's optional `kind` in the caller's
-  `release.json` (`mobile` or `web`, `release_train.SCHEMA`). A surface that
-  declares none is never posted. The kind picks the webhook:
-  `SLACK_RELEASES_MOBILE_WEBHOOK` or `SLACK_RELEASES_WEB_WEBHOOK`, secrets the
-  caller's stub passes and the `Post the release to Slack` step alone sees.
+* **What kind of release** — the surface's optional `kind` in the caller's
+  `release.json` (`KINDS`, `release_train.SCHEMA`): a phone app, a web
+  release, a `package` other products install or a `template` they start from
+  (DRE-12618). A surface that declares none is never posted. The kind picks
+  the webhook (`WEBHOOK_SECRETS`), secrets the caller's stub passes and the
+  `Post the release to Slack` step alone sees.
 * **Update or build, and the runtime** — a `mobile` surface's script may
   leave `<runner temp>/release-artifacts/<surface>/published.json`, holding
   `{"publish": "update" | "build", "runtime_version": "<text>"}`, beside the
@@ -35,7 +36,13 @@ Three facts, each with one owner:
 THE SUMMARY LINE (DRE-12132)
 ----------------------------
 The second line of every post is one plain `Summary:` line, built only from
-the facts above; no model writes it. An empty list never reads as "nothing
+the facts above; no model writes it. The one exception is a surface whose
+script wrote its own (DRE-12618): `<runner temp>/release-artifacts/<surface>/
+summary.md`, plain text, a few lines. The after-release hook reads that file
+once, puts it on the tag's GitHub release page and carries it here in the
+hand-off with the page's address, so the two always show the same text. The
+post shows it in place of the built line, cut at `MOST_SUMMARY` characters
+with a link to the page. An empty list never reads as "nothing
 changed": the hand-off is the same for a product's first release, for changes
 skipped over their What's new line, and for work behind the scenes. The run
 log says which.
@@ -65,9 +72,16 @@ from zoneinfo import ZoneInfo
 TAG = "release-slack"
 
 #: The kinds a surface may declare, and the secret each one posts with.
-KINDS = ("mobile", "web")
 WEBHOOK_SECRETS = {"mobile": "SLACK_RELEASES_MOBILE_WEBHOOK",
-                   "web": "SLACK_RELEASES_WEB_WEBHOOK"}
+                   "web": "SLACK_RELEASES_WEB_WEBHOOK",
+                   "package": "SLACK_RELEASES_PACKAGE_WEBHOOK",
+                   "template": "SLACK_RELEASES_TEMPLATE_WEBHOOK"}
+KINDS = tuple(WEBHOOK_SECRETS)
+#: The kinds, as a refusal and the schema's page name them.
+KINDS_SAID = (", ".join(f"`{kind}`" for kind in KINDS[:-1])
+              + f" or `{KINDS[-1]}`")
+#: The kinds other products install: nobody uses these as an app.
+INSTALLED_KINDS = ("package", "template")
 
 #: Where the after-release hook leaves what the surface published, under the
 #: runner's temp folder: `<dir>/<surface>.json`.
@@ -76,6 +90,9 @@ HANDOFF_DIR = "release-published"
 #: (DRE-6574): `<dir>/<surface>/published.json`.
 REPORT_DIR = "release-artifacts"
 REPORT_NAME = "published.json"
+#: Where any surface's script may leave its own summary, beside that report
+#: (DRE-12618): `<dir>/<surface>/summary.md`.
+SUMMARY_NAME = "summary.md"
 
 #: The only addresses a post is sent to.
 SLACK_HOOKS = "https://hooks.slack.com/"
@@ -85,6 +102,11 @@ TIMEOUT_SECONDS = 10
 MOST_REASON = 200
 #: The most What's-new titles a post lists before `and N more`.
 MOST_ITEMS = 10
+#: The most characters of a script's own summary a post shows before it is cut
+#: with a link to the release page, counted before Slack's escaping.
+MOST_SUMMARY = 1500
+#: The longest word the cut drops whole; a longer one is cut through.
+LONGEST_WORD = 80
 
 #: What a build's report makes the post, and the line only a build gets: the
 #: release cannot see when Apple finishes with it.
@@ -102,6 +124,23 @@ def handoff_path(runner_temp, surface: str) -> Path:
 def report_path(runner_temp, surface: str) -> Path:
     """The optional report a `mobile` surface's script leaves."""
     return Path(runner_temp) / REPORT_DIR / surface / REPORT_NAME
+
+
+def summary_path(runner_temp, surface: str) -> Path:
+    """The optional summary a surface's script leaves."""
+    return Path(runner_temp) / REPORT_DIR / surface / SUMMARY_NAME
+
+
+def read_summary(path: Path) -> tuple:
+    """`(text, why)`: the script's summary, trimmed; `(None, "")` when it left
+    none, and `None` with the reason when the file has nothing to show."""
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None, ""
+    except (OSError, ValueError) as err:
+        return None, f"unreadable ({type(err).__name__})"
+    return (text, "") if text else (None, "empty")
 
 
 def read_report(path: Path) -> tuple:
@@ -140,8 +179,8 @@ def _when(shipped) -> str:
 
 def what_it_was(kind: str, report) -> tuple:
     """`(name, runtime line or None)` for the post's first line."""
-    if kind == "web":
-        return "web release", None
+    if kind == "web" or kind in INSTALLED_KINDS:
+        return f"{kind} release", None
     if report is None:
         return "phone release", None
     if report["publish"] == "build":
@@ -153,12 +192,31 @@ def what_it_was(kind: str, report) -> tuple:
     return "phone update", "Runtime version: not reported by the release"
 
 
-def summary(titles: list, collected: bool) -> str:
-    """The post's one-line summary, the same for every kind of release. It
-    counts every title, not only the ones the post lists, and never says that
+def written_summary(text: str, page) -> list:
+    """The script's own summary as the post's lines (DRE-12618): escaped, and
+    cut at `MOST_SUMMARY` with a link to the page — at the word before it,
+    unless that word is long enough to lose a real part of the summary."""
+    if len(text) <= MOST_SUMMARY:
+        return ["Summary:", _escape(text)]
+    cut = text[:MOST_SUMMARY]
+    if not text[MOST_SUMMARY].isspace():
+        whole_words = cut.rsplit(None, 1)[0]
+        if len(cut) - len(whole_words) <= LONGEST_WORD:
+            cut = whole_words
+    lines = ["Summary:", f"{_escape(cut.rstrip())}…"]
+    if page:
+        lines.append(f"Full summary: <{_escape(page)}>")
+    return lines
+
+
+def summary(titles: list, collected: bool, kind=None) -> str:
+    """The post's one-line summary when the script wrote none. It counts
+    every title, not only the ones the post lists, and never says that
     nothing changed."""
     if not collected:
         return "Summary: not available for this release. See the run log."
+    if not titles and kind in INSTALLED_KINDS:
+        return "Summary: none came with this release."
     if not titles:
         return ("Summary: this release lists no changes for people using the "
                 "app. The run log says why.")
@@ -175,9 +233,12 @@ def message(handoff: dict, report) -> str:
               if isinstance(item, dict) and isinstance(item.get("title"), str)
               and item["title"].strip()]
     collected = handoff.get("collected") is True
+    written = handoff.get("summary")
+    written = written if isinstance(written, str) and written.strip() else None
     lines = [f"{_escape(handoff.get('product'))} {_escape(handoff.get('surface'))}"
-             f" — {name}",
-             summary(titles, collected)]
+             f" — {name}"]
+    lines += (written_summary(written, handoff.get("page")) if written else
+              [summary(titles, collected, handoff.get("kind"))])
     if name == PHONE_BUILD:
         lines.append(ON_ITS_WAY)
     lines += [f"Tag: {_escape(handoff.get('tag'))}",
@@ -186,13 +247,13 @@ def message(handoff: dict, report) -> str:
         lines.append(runtime)
     if not collected:
         lines.append("What's new: not collected for this release — see the run log")
-    elif not titles:
-        lines.append("No What's new lines in this release")
-    else:
+    elif titles:
         lines.append("What changed:")
         lines.extend(f"• {_escape(title)}" for title in titles[:MOST_ITEMS])
         if len(titles) > MOST_ITEMS:
             lines.append(f"and {len(titles) - MOST_ITEMS} more")
+    elif not written:
+        lines.append("No What's new lines in this release")
     return "\n".join(lines)
 
 
@@ -240,7 +301,7 @@ def run(surface: str, environ, out=print) -> None:
         return
     kind = handoff.get("kind") if isinstance(handoff, dict) else None
     if kind not in KINDS:
-        out(f"{TAG}: {surface}'s hand-off names no kind of `mobile` or `web` — "
+        out(f"{TAG}: {surface}'s hand-off names no kind of {KINDS_SAID} — "
             f"no post")
         return
     secret = WEBHOOK_SECRETS[kind]

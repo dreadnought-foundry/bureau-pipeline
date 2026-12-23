@@ -271,13 +271,18 @@ on:
       EAS_PROJECT_ID:
         required: false
       # The Slack incoming webhooks a product's releases are posted to
-      # (DRE-11823), one per surface `kind` in release.json: `mobile` posts
-      # with the first, `web` with the second. Optional: a stub that passes
-      # neither hands the train empty strings and gets no post. Both reach
-      # the `Post the release to Slack` step's env and no other step.
+      # (DRE-11823, DRE-12618), one per surface `kind` in release.json:
+      # `mobile`, `web`, `package` and `template`, in that order. Optional: a
+      # stub that passes none hands the train empty strings and gets no post.
+      # All four reach the `Post the release to Slack` step's env and no
+      # other step.
       SLACK_RELEASES_MOBILE_WEBHOOK:
         required: false
       SLACK_RELEASES_WEB_WEBHOOK:
+        required: false
+      SLACK_RELEASES_PACKAGE_WEBHOOK:
+        required: false
+      SLACK_RELEASES_TEMPLATE_WEBHOOK:
         required: false
 
 jobs:
@@ -778,7 +783,9 @@ jobs:
       # once the tag is cut and verified, and only for a surface whose
       # release.json declares `kind`; this step reads it, plus a `mobile`
       # surface's optional `release-artifacts/<surface>/published.json`, and
-      # posts one message with the webhook the kind names. No file, or no
+      # posts one message with the webhook the kind names. A summary the
+      # surface's script left (`summary.md`, DRE-12618) is already in the
+      # hand-off: the hook read it once, for the release page and this post. No file, or no
       # secret for that kind: one line, no post. The job's last step, so the
       # run log above is kept whatever the post does; the default `if:`
       # (success()) skips it when `Run the surface` failed, and the upload
@@ -804,8 +811,10 @@ jobs:
       #      re-run never double-posts. A refused or failed post is not
       #      retried.
       #   Q4 COMMAND LIMITS. One JSON POST of `text`, sent with a 10-second
-      #      timeout; Slack's own markup characters in a title are escaped,
-      #      so a title can never become a link or a mention.
+      #      timeout; Slack's own markup characters in a title or a
+      #      script's summary are escaped, so neither can become a link or a
+      #      mention, and a long summary is cut (`MOST_SUMMARY`) with a link
+      #      to the release page.
       #   Q5 CRASH MID-FLOW. A crash before the post leaves no post, and
       #      nothing retries it: the tag is the release's record, and the
       #      post is only a report of it, so nothing waits on it.
@@ -817,6 +826,8 @@ jobs:
         env:
           SLACK_RELEASES_MOBILE_WEBHOOK: ${{ secrets.SLACK_RELEASES_MOBILE_WEBHOOK }}
           SLACK_RELEASES_WEB_WEBHOOK: ${{ secrets.SLACK_RELEASES_WEB_WEBHOOK }}
+          SLACK_RELEASES_PACKAGE_WEBHOOK: ${{ secrets.SLACK_RELEASES_PACKAGE_WEBHOOK }}
+          SLACK_RELEASES_TEMPLATE_WEBHOOK: ${{ secrets.SLACK_RELEASES_TEMPLATE_WEBHOOK }}
           # Through env, never interpolated into the shell line (tests.yml).
           SURFACE: ${{ matrix.surface }}
         run: |
