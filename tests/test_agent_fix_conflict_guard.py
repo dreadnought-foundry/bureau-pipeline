@@ -1282,6 +1282,37 @@ class ADeclarationTheBaseChangesDuringTheRun(_RecordedBase):
             ws.git("checkout", "-q", BRANCH)
         self._judged(None, None, after=after)
 
+    def test_a_checkout_that_replaces_commits_pushes_nothing(self):
+        """The hook refuses, and the rescue pushes nothing: no merge was
+        judged, so the work is kept as a patch."""
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                ws = self.scratch(declared=False)
+                ws.install_hook(mode)
+                before = ws.remote_head()
+                ws.whole_side_merge()
+                base = ws.sha("refs/remotes/origin/main")
+                ws.git("checkout", "-q", "--detach", base)
+                ws.write(self.DECL, json.dumps(DECLARATION))
+                ws.git("commit", "-qm", "declares")
+                other = ws.sha("HEAD")
+                ws.git("checkout", "-q", BRANCH)
+                ws.git("replace", base, other)
+                pushed = ws.push()
+                self.assertNotEqual(pushed.returncode, 0, pushed.stderr)
+                said = [l for l in pushed.stderr.splitlines()
+                        if l.startswith("conflict-paths: this checkout ")]
+                self.assertEqual(len(said), 1, pushed.stderr)
+                self.assertIn(f"refs/replace/{base}", said[0])
+                done = ws.run_rescue()
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(ws.outputs().get("guard_failed"), said[0])
+                self.assertNotIn("conflict_refused", ws.outputs())
+                self.assertEqual(ws.remote_head(), before)
+                # with the ref gone the same push is judged as it is without one
+                ws.git("replace", "-d", base)
+                self.assertEqual(ws.push().returncode, 0)
+
     def test_a_path_neither_declares_is_pushed(self):
         for mode in MODES:
             with self.subTest(mode=mode):

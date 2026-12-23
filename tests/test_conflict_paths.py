@@ -1196,7 +1196,7 @@ def test_guard_without_a_usable_recorded_base_passes_what_has_nothing_to_judge(t
 
 
 @pytest.mark.parametrize("extra", ["replace", "grafts"])
-def test_guard_reads_parents_from_the_commits_themselves(tmp_path, extra):
+def test_guard_refuses_a_checkout_that_replaces_commits(tmp_path, extra):
     repo = generated_only(tmp_path, write_cmd("build/out.txt", "rebuilt\n"))
     start, base = repo.head(), repo.git("rev-parse", "main")
     merge = _hand_merge(repo, "theirs", ["build/out.txt"])
@@ -1206,10 +1206,39 @@ def test_guard_reads_parents_from_the_commits_themselves(tmp_path, extra):
         info = repo.path / ".git" / "info"
         info.mkdir(exist_ok=True)
         (info / "grafts").write_text(f"{base} {merge}\n")
-    proc = repo.guard_raw(merge, start, base)
+    for given in (base, "main", ""):
+        proc = repo.guard_raw(merge, start, given)
+        assert proc.returncode == 1, proc.stderr
+        [line] = proc.stderr.splitlines()
+        assert line.startswith("conflict-paths: this checkout ")
+        assert {"replace": f"refs/replace/{base}", "grafts": "info/grafts"}[extra] in line
+        assert "Remove" in line and "run again" in line
+
+
+def test_guard_passes_an_empty_grafts_file(tmp_path):
+    repo, start, _older = _takes_in_older_merge(tmp_path)
+    assert repo.prepare().answer == "committed"
+    info = repo.path / ".git" / "info"
+    info.mkdir(exist_ok=True)
+    (info / "grafts").write_text("# none\n\n")
+    proc = repo.guard(repo.head(), start)
+    assert (proc.returncode, proc.stderr) == (0, "")
+
+
+def test_guard_refuses_when_the_replace_refs_cannot_be_listed(tmp_path, monkeypatch):
+    repo, start, _older = _takes_in_older_merge(tmp_path)
+    assert repo.prepare().answer == "committed"
+    head, base = repo.head(), repo.git("rev-parse", "main")
+    shim = tmp_path / "bin" / "git"
+    shim.parent.mkdir()
+    shim.write_text('#!/bin/sh\ncase " $* " in *" for-each-ref "*) exit 128;; esac\n'
+                    f'exec {shlex.quote(shutil.which("git"))} "$@"\n')
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim.parent}{os.pathsep}{os.environ['PATH']}")
+    proc = repo.guard_raw(head, start, base)
     assert proc.returncode == 1, proc.stderr
-    assert proc.stderr.splitlines() == [
-        _refusal(merge, "no record of the declared merge")]
+    [line] = proc.stderr.splitlines()
+    assert line.startswith("conflict-paths: this checkout ") and "run again" in line
 
 
 def test_every_read_the_guard_makes_leaves_the_commit_graph_out(tmp_path, monkeypatch):
