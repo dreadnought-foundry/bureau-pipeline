@@ -19,7 +19,7 @@ What this file pins:
   3. nothing ever fails or delays the release: no hand-off, no secret, a
      refused address, a failed and a timed-out post each log one line and
      exit 0, and no line ever contains the address;
-  4. the workflow declares both secrets `required: false` and hands them to
+  4. the workflow declares the four secrets `required: false` and hands them to
      the env of `Post the release to Slack` alone, the release job's last step;
   5. the standard says so, beside the Expo paragraph;
   6. every post's second line is a plain summary of the release, built only
@@ -57,9 +57,13 @@ DOC = ROOT / "docs" / "release-train.md"
 
 MOBILE_HOOK = "https://hooks.slack.com/services/T0000/B0000/fake"
 WEB_HOOK = "https://hooks.slack.com/services/T0000/B1111/fakeweb"
+PACKAGE_HOOK = "https://hooks.slack.com/services/T0000/B2222/fakepackage"
+TEMPLATE_HOOK = "https://hooks.slack.com/services/T0000/B3333/faketemplate"
 MOBILE = "SLACK_RELEASES_MOBILE_WEBHOOK"
 WEB = "SLACK_RELEASES_WEB_WEBHOOK"
-SLACK = (MOBILE, WEB)
+PACKAGE = "SLACK_RELEASES_PACKAGE_WEBHOOK"
+TEMPLATE = "SLACK_RELEASES_TEMPLATE_WEBHOOK"
+SLACK = (MOBILE, WEB, PACKAGE, TEMPLATE)
 POST_STEP = "Post the release to Slack"
 
 
@@ -103,7 +107,7 @@ class _Answer:
 
 @pytest.fixture
 def slack(tmp_path, monkeypatch):
-    """The runner's temp folder, both webhooks passed, and `urlopen` replaced
+    """The runner's temp folder, every webhook passed, and `urlopen` replaced
     by a stub that records every request — nothing leaves the machine."""
     temp = tmp_path / "runner-temp"
     temp.mkdir()
@@ -120,7 +124,8 @@ def slack(tmp_path, monkeypatch):
         return _Answer()
 
     monkeypatch.setattr(release_slack.urllib.request, "urlopen", urlopen)
-    env = {"RUNNER_TEMP": str(temp), MOBILE: MOBILE_HOOK, WEB: WEB_HOOK}
+    env = {"RUNNER_TEMP": str(temp), MOBILE: MOBILE_HOOK, WEB: WEB_HOOK,
+           PACKAGE: PACKAGE_HOOK, TEMPLATE: TEMPLATE_HOOK}
 
     def run(surface="mobile", environ=None):
         return release_slack.main(["--surface", surface],
@@ -141,7 +146,8 @@ def _lines(text):
 
 def _no_address(out):
     for line in out.splitlines():
-        assert MOBILE_HOOK not in line and WEB_HOOK not in line, line
+        for hook in (MOBILE_HOOK, WEB_HOOK, PACKAGE_HOOK, TEMPLATE_HOOK):
+            assert hook not in line, line
         assert "hooks.slack.com" not in line, line
 
 
@@ -282,6 +288,39 @@ def test_a_web_surface_with_only_the_mobile_secret_makes_no_post(slack, capsys):
     out = capsys.readouterr().out
     assert WEB in out
     _no_address(out)
+
+
+@pytest.mark.parametrize("kind, hook", [
+    ("package", PACKAGE_HOOK), ("template", TEMPLATE_HOOK)])
+def test_a_library_or_a_template_posts_to_its_own_webhook_only(slack, kind, hook):
+    _handoff(slack["temp"], surface="keel", kind=kind)
+    assert slack["run"]("keel") == 0
+    assert [post["url"] for post in slack["sent"]] == [hook]
+    assert _lines(_text(slack))[0] == f"deltasolv keel — {kind} release"
+
+
+@pytest.mark.parametrize("kind, secret", [
+    ("package", PACKAGE), ("template", TEMPLATE)])
+def test_a_caller_that_passes_neither_new_secret_gets_one_line(slack, capsys,
+                                                               kind, secret):
+    _handoff(slack["temp"], surface="keel", kind=kind)
+    env = {name: value for name, value in slack["env"].items()
+           if name not in (PACKAGE, TEMPLATE)}
+    assert slack["run"]("keel", environ=env) == 0
+    assert slack["sent"] == []
+    out = capsys.readouterr().out
+    assert len(out.strip().splitlines()) == 1 and secret in out, out
+    _no_address(out)
+
+
+@pytest.mark.parametrize("kind", ["package", "template"])
+def test_a_library_with_no_items_and_no_summary_names_no_app(slack, kind):
+    _handoff(slack["temp"], surface="keel", kind=kind, items=[])
+    assert slack["run"]("keel") == 0
+    text = _text(slack)
+    assert _lines(text)[1] == "Summary: none was written for this release."
+    assert "the app" not in text
+    _never_says_nothing_changed(text)
 
 
 # ── 4. what changed: the hand-off's titles, ten at most ─────────────────────
@@ -674,8 +713,9 @@ def test_the_script_runs_as_a_command_and_exits_0_with_nothing_to_post(tmp_path)
 
 
 def test_the_webhook_kinds_are_the_trains_kinds():
-    assert release_slack.KINDS == ("mobile", "web")
-    assert release_slack.WEBHOOK_SECRETS == {"mobile": MOBILE, "web": WEB}
+    assert release_slack.KINDS == ("mobile", "web", "package", "template")
+    assert release_slack.WEBHOOK_SECRETS == {
+        "mobile": MOBILE, "web": WEB, "package": PACKAGE, "template": TEMPLATE}
 
 
 # ── 7. the workflow ─────────────────────────────────────────────────────────
@@ -707,22 +747,24 @@ def _post_step():
     return found[0]
 
 
-def test_both_webhook_secrets_are_declared_optional():
+def test_every_webhook_secret_is_declared_optional():
     declared = _on(_doc())["workflow_call"]["secrets"]
     for name in SLACK:
         assert name in declared, f"{name} is not a workflow_call secret"
         assert declared[name]["required"] is False
 
 
-def test_the_post_step_env_holds_both_secrets_and_the_surface_only():
+def test_the_post_step_env_holds_the_four_secrets_and_the_surface_only():
     assert _post_step()["env"] == {
         MOBILE: "${{ secrets.%s }}" % MOBILE,
         WEB: "${{ secrets.%s }}" % WEB,
+        PACKAGE: "${{ secrets.%s }}" % PACKAGE,
+        TEMPLATE: "${{ secrets.%s }}" % TEMPLATE,
         "SURFACE": "${{ matrix.surface }}",
     }
 
 
-def test_no_other_step_sees_either_webhook_secret():
+def test_no_other_step_sees_any_webhook_secret():
     for job_name, step in _all_steps():
         if step.get("name") == POST_STEP:
             continue
@@ -733,7 +775,7 @@ def test_no_other_step_sees_either_webhook_secret():
                     f"names {name} in its {key}:")
 
 
-def test_no_job_or_workflow_level_env_carries_either_webhook_secret():
+def test_no_job_or_workflow_level_env_carries_any_webhook_secret():
     doc = _doc()
     for name in SLACK:
         assert not _mentions(doc.get("env", {}), name)
@@ -789,12 +831,12 @@ def _standard():
 
 def _slack_paragraph():
     paragraphs = re.split(r"\n\s*\n", _standard())
-    found = [p for p in paragraphs if f"`{MOBILE}`" in p and f"`{WEB}`" in p]
-    assert found, "standards/release-train.md never names the two webhook secrets"
+    found = [p for p in paragraphs if all(f"`{name}`" in p for name in SLACK)]
+    assert found, "standards/release-train.md never names the four webhook secrets"
     return " ".join(found[0].split())
 
 
-def test_the_standard_names_both_webhooks_as_optional_and_slack_step_only():
+def test_the_standard_names_every_webhook_as_optional_and_slack_step_only():
     text = _slack_paragraph()
     assert "optional" in text.lower()
     assert f"`{POST_STEP}`" in text
@@ -810,7 +852,14 @@ def test_the_standard_says_a_stub_maps_them_one_per_line_never_inherit():
 def test_the_standard_describes_kind_and_the_published_report():
     text = _slack_paragraph()
     assert "`kind`" in text and "`mobile`" in text and "`web`" in text
+    assert "`package`" in text and "`template`" in text
     assert "`published.json`" in text
+
+
+def test_the_standard_describes_the_summary_file_and_its_length():
+    text = " ".join(_standard().split())
+    assert "`<runner temp>/release-artifacts/<surface>/summary.md`" in text
+    assert f"{release_slack.MOST_SUMMARY:,} characters" in text
 
 
 def test_the_paragraph_sits_beside_the_expo_one():
@@ -820,7 +869,7 @@ def test_the_paragraph_sits_beside_the_expo_one():
     assert slack == expo + 1
 
 
-def test_the_standards_copy_as_it_stands_stub_passes_neither_webhook():
+def test_the_standards_copy_as_it_stands_stub_passes_no_webhook():
     stub = re.search(
         r"```yaml\n(?:(?!```).)*release-train\.yml@stable(?:(?!```).)*```",
         _standard(), re.S)

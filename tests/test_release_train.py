@@ -2639,9 +2639,10 @@ def test_the_plan_job_checks_the_file_before_it_decides_and_release_needs_it():
 # after-release hook hands the Slack post what this release published.
 # --------------------------------------------------------------------------
 
-@pytest.mark.parametrize("over", [{}, {"kind": "mobile"}, {"kind": "web"}],
-                         ids=["no-kind", "mobile", "web"])
-def test_the_schema_accepts_both_kinds_and_no_kind(over):
+@pytest.mark.parametrize("over", [{}, {"kind": "mobile"}, {"kind": "web"},
+                                  {"kind": "package"}, {"kind": "template"}],
+                         ids=["no-kind", "mobile", "web", "package", "template"])
+def test_the_schema_accepts_every_kind_and_no_kind(over):
     data = {"surfaces": {"console": _good_surface_data(**over)}}
     assert release_train.check_schema(data) == []
 
@@ -2655,6 +2656,8 @@ def test_any_other_kind_is_refused_naming_the_surface_and_the_value(value):
     (problem,) = problems
     assert problem.startswith("console.kind: "), problem
     assert repr(value) in problem, problem
+    for kind in release_train.KINDS:
+        assert f"`{kind}`" in problem, problem
 
 
 def test_kind_is_an_optional_field_of_the_rendered_schema():
@@ -2724,7 +2727,7 @@ def released(tmp_path, monkeypatch):
             "handoff": temp / "release-published" / "demo.json"}
 
 
-@pytest.mark.parametrize("kind", ["mobile", "web"])
+@pytest.mark.parametrize("kind", ["mobile", "web", "package", "template"])
 def test_a_released_surface_with_a_kind_hands_the_post_its_release(
         released, tmp_path, kind, capsys):
     repo = _fake_repo(tmp_path)

@@ -199,12 +199,14 @@ def test_no_job_declares_permissions():
 def test_workflow_call_declares_no_new_secret():
     # The sandbox read added no secret. The two Expo pass-throughs came later,
     # by their own card (DRE-10342, tests/test_release_train_expo_secrets.py),
-    # and so did the two Slack release webhooks (DRE-11823,
+    # and so did the four Slack release webhooks (DRE-11823, DRE-12618,
     # tests/test_release_slack.py).
     secrets = _on(_doc())["workflow_call"]["secrets"]
     assert set(secrets) - {"EXPO_TOKEN", "EAS_PROJECT_ID",
                            "SLACK_RELEASES_MOBILE_WEBHOOK",
-                           "SLACK_RELEASES_WEB_WEBHOOK"} == SECRETS_BEFORE
+                           "SLACK_RELEASES_WEB_WEBHOOK",
+                           "SLACK_RELEASES_PACKAGE_WEBHOOK",
+                           "SLACK_RELEASES_TEMPLATE_WEBHOOK"} == SECRETS_BEFORE
 
 
 # --------------------------------------------------------------------------

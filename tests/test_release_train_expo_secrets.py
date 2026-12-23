@@ -35,9 +35,10 @@ WORKFLOW = ROOT / ".github" / "workflows" / "release-train.yml"
 STANDARD = ROOT / "standards" / "release-train.md"
 
 EXPO = ("EXPO_TOKEN", "EAS_PROJECT_ID")
-# The two Slack release webhooks, declared later by their own card
-# (DRE-11823, tests/test_release_slack.py).
-SLACK = ("SLACK_RELEASES_MOBILE_WEBHOOK", "SLACK_RELEASES_WEB_WEBHOOK")
+# The four Slack release webhooks, declared later by their own cards
+# (DRE-11823, DRE-12618, tests/test_release_slack.py).
+SLACK = ("SLACK_RELEASES_MOBILE_WEBHOOK", "SLACK_RELEASES_WEB_WEBHOOK",
+         "SLACK_RELEASES_PACKAGE_WEBHOOK", "SLACK_RELEASES_TEMPLATE_WEBHOOK")
 RUN_THE_SURFACE = "Run the surface"
 
 # The five secrets declared before DRE-10342, with their `required` values.
@@ -111,7 +112,7 @@ def test_release_role_arn_is_still_the_only_required_secret():
     assert required == ["RELEASE_ROLE_ARN"]
 
 
-def test_exactly_nine_secrets_are_declared():
+def test_exactly_eleven_secrets_are_declared():
     assert set(_declared()) == set(BEFORE) | set(EXPO) | set(SLACK)
 
 
