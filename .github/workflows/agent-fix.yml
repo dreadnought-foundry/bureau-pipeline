@@ -666,8 +666,9 @@ jobs:
       # recorded here (before the agent runs) and the round's starting head:
       # local git only, so it never fails open. It runs for every
       # conflict-round push, whether or not a script made the merge
-      # (DRE-10608) or the repo declares its generated files. Fix mode writes
-      # today's hook, unchanged. `base_commit` is an output so `Push rescue`
+      # (DRE-10608) or the repo declares its generated files. Fix mode does
+      # not run it. `base_commit` is recorded in every mode (DRE-12797), for
+      # the declared-file guard below too, and is an output so `Push rescue`
       # asks the same question before it delivers anything. The guard itself
       # removes the refusal file when it allows a push that delivers a
       # commit, so the file only ever holds the round's latest word.
