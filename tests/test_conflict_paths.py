@@ -1033,6 +1033,116 @@ def test_guard_fails_open_when_git_cannot_read(tmp_path):
                for l in (proc.stdout + proc.stderr).splitlines())
 
 
+# -- merges the base already has (DRE-12797) ---------------------------------
+def _older_merge_on_main(repo: Repo) -> str:
+    """Give `main` a merge of its own that touched build/out.txt: another
+    pull request's conflict round, long since merged. Returns that merge."""
+    repo.git("checkout", "-q", "-b", "other", "main~1")
+    repo.write({"build/out.txt": "v-other\n"})
+    repo.commit("other work")
+    repo.git("checkout", "-q", "main")
+    repo.git("merge", "--no-commit", "--no-ff", "other", check=False)
+    repo.write({"build/out.txt": "v-main-and-other\n"})
+    older = repo.commit("merge other")
+    repo.git("checkout", "-q", "feature")
+    return older
+
+
+def _takes_in_older_merge(tmp_path):
+    repo = generated_only(tmp_path, write_cmd("build/out.txt", "rebuilt\n"))
+    start = repo.head()
+    older = _older_merge_on_main(repo)
+    return repo, start, older
+
+
+def _refusal(merge, why) -> str:
+    return f"conflict-paths: guard refused {merge[:8]} — build/out.txt: {why}"
+
+
+def test_guard_passes_a_declared_merge_that_took_in_an_older_merge_on_main(tmp_path):
+    repo, start, older = _takes_in_older_merge(tmp_path)
+    assert repo.prepare().answer == "committed"
+    # the older merge is in the pushed range, and this run has no record of it
+    assert older in repo.git("rev-list", "--merges", f"{start}..HEAD").split()
+    proc = repo.guard(repo.head(), start)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+
+
+@pytest.mark.parametrize("side", ["ours", "theirs"])
+@pytest.mark.parametrize("recorded, why", [
+    ("none", "no record of the declared merge"),
+    ("pending", "left for the rebuild and never rebuilt"),
+    ("differs", "not the copy the declared merge recorded")])
+def test_guard_still_refuses_this_runs_merge_beside_an_older_one_on_main(
+        tmp_path, side, recorded, why):
+    repo, start, _older = _takes_in_older_merge(tmp_path)
+    if recorded != "none":
+        assert repo.prepare().answer == "committed"
+        repo.git("reset", "-q", "--hard", start)
+    if recorded == "pending":
+        record = repo.record()
+        record["paths"]["build/out.txt"] = "pending"
+        (repo.path / ".git" / RECORD_NAME).write_text(json.dumps(record))
+    merge = _hand_merge(repo, side, ["build/out.txt"])
+    proc = repo.guard(merge, start)
+    assert proc.returncode == 1
+    # its own merge, and only its own merge
+    assert proc.stderr.splitlines() == [_refusal(merge, why)]
+
+
+def test_guard_with_a_base_behind_the_real_one_excuses_only_what_it_holds(tmp_path):
+    repo, start, older = _takes_in_older_merge(tmp_path)
+    repo.git("branch", "stale", "main")
+    # the real main moves on to a second merge the stale copy does not hold
+    repo.git("checkout", "-q", "-b", "third", "main~1")
+    repo.write({"build/out.txt": "v-third\n"})
+    repo.commit("third work")
+    repo.git("checkout", "-q", "main")
+    repo.git("merge", "--no-commit", "--no-ff", "third", check=False)
+    repo.write({"build/out.txt": "v-main-and-third\n"})
+    newer = repo.commit("merge third")
+    repo.git("checkout", "-q", "feature")
+    merge = _hand_merge(repo, "theirs", ["build/out.txt"])
+
+    proc = repo.guard(merge, start, base="stale")
+    assert proc.returncode == 1
+    no_record = "no record of the declared merge"
+    assert sorted(proc.stderr.splitlines()) == sorted(
+        [_refusal(merge, no_record), _refusal(newer, no_record)])
+    assert older[:8] not in proc.stderr
+    # the same push against the real main: this run's merge alone
+    proc = repo.guard(merge, start)
+    assert proc.returncode == 1
+    assert proc.stderr.splitlines() == [_refusal(merge, no_record)]
+
+
+@pytest.mark.parametrize("history", ["missing", "corrupt"])
+def test_guard_still_refuses_when_the_bases_history_cannot_be_read(tmp_path, history):
+    repo = generated_only(tmp_path, write_cmd("build/out.txt", "rebuilt\n"))
+    start = repo.head()
+    merge = _hand_merge(repo, "theirs", ["build/out.txt"])
+    tree = repo.git("rev-parse", "main^{tree}")
+    who = "bot <bot@example.invalid> 4000000000 +0000"
+
+    def commit_on(parent):
+        return repo.git("hash-object", "-t", "commit", "-w", "--literally", "--stdin",
+                        input=f"tree {tree}\nparent {parent}\nauthor {who}\n"
+                              f"committer {who}\n\nmain\n")
+
+    # a base whose own tree reads, on top of history that does not
+    parent = "1" * 40
+    if history == "corrupt":
+        parent = commit_on(repo.git("rev-parse", "main"))
+        loose = repo.path / ".git" / "objects" / parent[:2] / parent[2:]
+        loose.chmod(0o644)
+        loose.write_bytes(b"not an object")
+    proc = repo.guard(merge, start, base=commit_on(parent))
+    assert proc.returncode == 1, proc.stderr
+    assert proc.stderr.splitlines() == [
+        _refusal(merge, "no record of the declared merge")]
+
+
 # ==========================================================================
 # the three stop reports
 # ==========================================================================
