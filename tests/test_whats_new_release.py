@@ -41,6 +41,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -230,6 +231,60 @@ def test_assemble_is_the_document_the_standard_describes():
                         "shipped": "2026-10-01T14:05:30-07:00",
                         "items": [entries[0].as_item()]}
     assert whats_new.validate(document) == []
+
+
+ICON = "What's new: new, everyone: The browser tab shows the product's icon."
+
+
+def _several(tmp_path, *lines):
+    """One squash since the previous tag, #21, whose body carries `lines`."""
+    repo = _repo(tmp_path)
+    sha = _squash(repo, "Ship ten cards together (#21)", "client/panel.ts")
+    return repo, sha, FakeGh({21: ("agent/DRE-5893-batch", "\n".join(lines))})
+
+
+def test_a_three_line_pull_request_is_three_items_and_three_slack_titles(tmp_path):
+    """Release → `whats-new.json` → the hand-off → the Slack post (DRE-12678)."""
+    import release_slack
+    import release_train
+    repo, sha, gh = _several(tmp_path, TABLES, QUEUE, ICON)
+    result = _write(repo, sha, gh)
+    assert result["problem"] is None
+    titles = ["Searching a document now finds words inside tables.",
+              "Approving a flagged post no longer hides the next one in the queue.",
+              "The browser tab shows the product's icon."]
+    [(_, document)] = gh.published
+    assert [item["title"] for item in document["items"]] == titles
+    assert [item["cards"] for item in document["items"]] == [["DRE-5893"]] * 3
+    assert whats_new.validate(document) == []
+
+    path = release_train.hand_off_release(
+        SimpleNamespace(name="portals", kind="web"), repo=REPO, tag=TAG,
+        collected=result,
+        environ={"RUNNER_TEMP": str(tmp_path)})
+    post = release_slack.message(json.loads(path.read_text()), None)
+    assert [line for line in post.splitlines() if line.startswith("• ")] == [
+        f"• {title}" for title in titles]
+
+
+def test_one_title_with_internal_wording_leaves_the_other_lines_in(tmp_path):
+    repo, sha, gh = _several(
+        tmp_path, TABLES, "What's new: fixed, everyone: The loader PR works.", ICON)
+    lines = []
+    result = _write(repo, sha, gh, lines=lines)
+    assert [item["title"] for item in result["items"]] == [
+        "Searching a document now finds words inside tables.",
+        "The browser tab shows the product's icon."]
+    [(number, reason)] = result["skipped"]
+    assert number == 21 and reason.startswith("wording: ")
+    assert "The loader PR works." in reason
+    assert any("#21" in line and "The loader PR works." in line for line in lines)
+
+
+def test_a_line_quoting_the_no_line_message_is_not_read_as_no_line(tmp_path):
+    repo, sha, gh = _several(tmp_path, "What's new: broken has no `What's new:` line")
+    [(_, reason)] = _write(repo, sha, gh)["skipped"]
+    assert reason.startswith("does not parse: ")
 
 
 def _one_pull(tmp_path, head):

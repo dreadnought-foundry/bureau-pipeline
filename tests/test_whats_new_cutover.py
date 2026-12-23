@@ -102,7 +102,7 @@ class TestTheHarnessCarriesTheLine:
 
     def test_every_harness_body_says_none(self):
         for branch, body in self._bodies():
-            assert whats_new.parse_line(body) is None, branch
+            assert whats_new.parse_lines(body) == [], branch
 
     def test_the_line_opens_the_body(self):
         for branch, body in self._bodies():
