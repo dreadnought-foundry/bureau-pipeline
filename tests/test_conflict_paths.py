@@ -22,9 +22,11 @@ Run: python3 -m pytest tests/test_conflict_paths.py -v
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -1225,6 +1227,99 @@ def test_every_read_the_guard_makes_leaves_the_commit_graph_out(tmp_path, monkey
     calls = log.read_text().splitlines()
     assert any(" rev-list " in f" {c} " for c in calls), calls
     assert [c for c in calls if not c.startswith("-c core.commitGraph=false ")] == []
+
+
+# -- every history: nothing the ref's own declaration refuses is passed ------
+def _load_script():
+    spec = importlib.util.spec_from_file_location("conflict_paths_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class _History:
+    """Commits written straight to the object store, no working tree."""
+    PATHS = ("art/x", "design/x")
+    DECLS = (None, ["art/"], ["design/"], ["art/", "design/"], "broken")
+
+    def __init__(self, path: Path, seed: int):
+        self.rng, self.repo, self.files, self.n = random.Random(seed), Repo(path), {}, 0
+        _init(path)
+        self.pushed = self.base = self.root = self.commit({p: "0" for p in self.PATHS})
+
+    def commit(self, files, *parents) -> str:
+        self.n += 1
+        repo, rows = self.repo, []
+        for name, text in files.items():
+            if text is not None:
+                blob = repo.git("hash-object", "-w", "--stdin", input=text)
+                rows.append(f"100644 {blob}\t{name}\n")
+        repo.git("read-tree", "--empty")
+        repo.git("update-index", "--add", "--index-info", input="".join(rows))
+        args = [a for p in parents for a in ("-p", p)]
+        sha = repo.git("commit-tree", repo.git("write-tree"), *args, "-m", f"c{self.n}")
+        self.files[sha] = files
+        return sha
+
+    def edit(self, parent, declares=False) -> str:
+        files = dict(self.files[parent])
+        files[self.rng.choice(self.PATHS)] = f"edit {self.n}"
+        if declares:
+            decl = self.rng.choice(self.DECLS)
+            files[DECL_PATH] = decl if decl in (None, "broken") else json.dumps(
+                {"design_sources": decl, "generated": []})
+        return self.commit(files, parent)
+
+    def merge(self, a, b) -> str:
+        """Each path is one side's whole copy, or a third text."""
+        files = dict(self.files[self.rng.choice((a, b))])
+        for p in self.PATHS:
+            files[p] = self.rng.choice((self.files[a][p], self.files[b][p], f"both {self.n}"))
+        return self.commit(files, a, b)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_guard_refuses_every_merge_the_refs_own_declaration_refuses(tmp_path, seed, monkeypatch):
+    cp, h = _load_script(), _History(tmp_path / "r", seed)
+    rng, repo = h.rng, h.repo
+    start = h.edit(h.edit(h.root))
+    base = h.edit(h.root, declares=True)
+    base = h.merge(base, h.edit(h.root))
+    recorded, head, made, seen = base, start, [], [base]
+    for _ in range(6):
+        act = rng.choice(("edit", "merge", "merge", "aside", "gains", "gains", "rewritten"))
+        if act == "edit":
+            head = h.edit(head)
+        elif act == "merge":
+            head = h.merge(head, rng.choice(seen))
+            made.append(head)
+        elif act == "aside":
+            made.append(h.merge(rng.choice(seen), h.edit(h.root)))
+            head = h.merge(head, made[-1])
+            made.append(head)
+        else:
+            base = h.edit(base if act == "gains" else h.root, declares=True)
+            seen.append(base)
+    repo.git("update-ref", "refs/remotes/origin/main", rng.choice((base, base, rng.choice(made or seen))))
+    if rng.random() < 0.3:
+        repo.git("update-ref", "refs/heads/origin/main", h.edit(base, declares=True))
+
+    # judged by the declaration `origin/main` reads, with nothing left out
+    monkeypatch.chdir(repo.path)
+    text = cp.declaration_at(repo.git("rev-parse", "origin/main"))
+    expected = set()
+    if text not in (None, b"broken"):
+        expected = set(cp.guard_refusals(cp.parse_declaration(text), None, made, str(repo.path)))
+    full = "refs/remotes/origin/main"
+    for current, given in ((full, recorded), (full, full), (None, "origin/main")):
+        if current:
+            monkeypatch.setenv("CURRENT_BASE_REF", current)
+        else:
+            monkeypatch.delenv("CURRENT_BASE_REF", raising=False)
+        proc = repo.guard_raw(head, start, given)
+        assert expected <= set(proc.stderr.splitlines()), (current, given)
+        assert proc.returncode == 1 or not expected, (current, given)
 
 
 # ==========================================================================

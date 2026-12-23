@@ -1215,9 +1215,72 @@ class ADeclarationTheBaseChangesDuringTheRun(_RecordedBase):
                      after=lambda ws: ws.git("update-ref", "-d", "refs/remotes/origin/main"))
 
     def test_the_ref_reads_an_older_commit(self):
-        self._judged(["design/"], None, says="the recorded base's declaration alone",
+        # that commit's declaration is read too, so nothing is logged
+        self._judged(["design/"], None,
                      after=lambda ws: ws.git("update-ref", "refs/remotes/origin/main",
                                              ws.sha(f"{ws.start}~1")))
+
+    def test_fetched_after_the_merge_was_made(self):
+        self._judged(None, None, after=lambda ws: self.base_declares(ws, ["design/"]))
+
+    def test_fetched_after_the_merge_under_a_caller_that_names_the_ref(self):
+        """The call as it was before the base was recorded: a ref name for
+        `--base` and no second ref."""
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                ws = self.scratch(declared=False)
+                ws.install_hook(mode)
+                hook = ws.work / ".git" / "hooks" / "pre-push"
+                text, n = re.subn(
+                    r"^(?:CURRENT_BASE_REF='[^']*' )?(python3 '[^']*conflict_paths\.py' guard --base) '[^']*'",
+                    r"\1 'origin/main'", hook.read_text(), flags=re.M)
+                self.assertEqual(n, 1, text)
+                hook.write_text(text)
+                merge = ws.whole_side_merge()
+                self.base_declares(ws, ["design/"])
+                pushed = ws.push()
+                self.assertNotEqual(pushed.returncode, 0, pushed.stderr)
+                self.assertIn(f"{GUARD_PREFIX}{merge[:8]} — {DESIGN}: ", pushed.stderr)
+
+    def base_is_rewritten(self, ws):
+        """The base branch is replaced by one that shares only its first
+        commit, and that one declares the drawing."""
+        other = ws.dir / "other"
+        _run_git(other, "reset", "-q", "--hard", "HEAD~1")
+        (other / self.DECL).parent.mkdir(parents=True, exist_ok=True)
+        (other / self.DECL).write_text(json.dumps(DECLARATION))
+        (other / DESIGN).write_text('{"children": [{"id": "tab", "name": "Tabs", "mark": "new"}]}\n')
+        _run_git(other, "add", "-A")
+        _run_git(other, "-c", "user.email=o@example.invalid", "-c", "user.name=other",
+                 "commit", "-qm", "main: rewritten")
+        _run_git(other, "push", "-q", "origin", "+main")
+        ws.git("fetch", "-q", "origin")
+
+    def test_the_base_is_rewritten_after_the_merge(self):
+        self._judged(None, None, after=self.base_is_rewritten)
+
+    def test_the_base_is_rewritten_before_the_merge(self):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                ws = self.scratch(declared=False)
+                ws.install_hook(mode)
+                self.base_is_rewritten(ws)
+                merge = ws.whole_side_merge()
+                if mode == "fix":
+                    self.refused(ws, merge)
+                    continue
+                # the merge guard refuses first: the recorded base is not in it
+                self.assertNotEqual(ws.push().returncode, 0)
+                self.assertNotEqual(ws.remote_head(), merge)
+
+    def test_a_local_branch_carries_the_refs_short_name(self):
+        def after(ws):
+            ws.git("checkout", "-q", "--detach", "refs/remotes/origin/main")
+            ws.write(self.DECL, json.dumps(DECLARATION))
+            ws.git("commit", "-qm", "declares")
+            ws.git("update-ref", "refs/heads/origin/main", "HEAD")
+            ws.git("checkout", "-q", BRANCH)
+        self._judged(None, None, after=after)
 
     def test_a_path_neither_declares_is_pushed(self):
         for mode in MODES:
