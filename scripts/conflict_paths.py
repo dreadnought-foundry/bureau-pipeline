@@ -1020,6 +1020,31 @@ def guard_refusals(decl: Declaration, record: Optional[dict], merges, root) -> l
     return refusals
 
 
+def _replaced_commits(root: str) -> Optional[str]:
+    """Why this checkout's history cannot be judged, or None. The pipeline's
+    checkouts fetch branches and tags only, so none has a replace ref or a
+    graft of its own; one that cannot be checked is refused as well."""
+    try:
+        other = os.environ.get("GIT_REPLACE_REF_BASE")
+        refs = git("for-each-ref", "--format=%(refname)", "refs/replace/",
+                   *([other] if other else []), cwd=root).split()
+        if refs:
+            return (f"replaces commits ({refs[0]}), so its merges cannot be judged. "
+                    "Remove every replace ref and run again")
+        grafts = os.environ.get("GIT_GRAFT_FILE") or os.path.join(
+            root, git("rev-parse", "--git-common-dir", cwd=root), "info", "grafts")
+        if os.path.exists(grafts):
+            with open(grafts, "rb") as fh:
+                if any(row.strip() and not row.startswith(b"#") for row in fh):
+                    return (f"replaces commits' parents ({grafts}), so its merges "
+                            "cannot be judged. Remove that file and run again")
+    except (GitError, OSError) as exc:
+        return ("could not be checked for replaced commits "
+                f"({' '.join(str(exc).split())}), so its merges cannot be judged. "
+                "Fix that and run again")
+    return None
+
+
 def _current_declarations(base: str, root: str) -> list:
     """The declarations on the checkout's copy of the base branch: the ref in
     `$CURRENT_BASE_REF`, or the name given as the base when the caller sets
@@ -1068,6 +1093,10 @@ def guard(args) -> int:
     try:
         lines = sys.stdin.read().splitlines()
         root = toplevel()
+        replaced = _replaced_commits(root)
+        if replaced:
+            print(f"conflict-paths: this checkout {replaced}", file=sys.stderr)
+            return 1
         base_sha = _recorded_base(args.base, root)
         current = _current_declarations(args.base, root)
         if base_sha is None:

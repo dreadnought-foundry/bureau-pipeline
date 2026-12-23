@@ -178,6 +178,11 @@ excuses a merge. When it is missing or does not parse, the recorded declaration
 is used alone and the log says so. A caller that sets no `$CURRENT_BASE_REF` and
 gives a ref name for `<commit>` has the declaration read from that name.
 
+A checkout that holds a replace ref (`refs/replace/`) or a graft
+(`.git/info/grafts`) is refused with one line that names it, because its merges
+cannot be judged. So is one where git cannot list them. The pipeline's own
+checkouts have neither. Remove it and run again.
+
 For each merge commit new to the remote it recomputes the
 declared paths in play from the commit's two parents, and refuses the push when one holds a blob other than the record's for the same
 parents, is still `pending`, or has no record. A refusal is one line on stderr:
