@@ -1241,19 +1241,30 @@ Such a card above the line below is reviewed with the critic's `large`
 strategy, as it is today, and is never handed back for its size, because the
 limit exists to keep a review whole across several closed cards, and a
 single-ruling card closes only itself. A batch stays within the critic's
-one-pass line: at most `pr_size_strategy.LARGE_FILES` files and
-`pr_size_strategy.LARGE_LINES` changed lines (as of writing, 10 files and 1,500
-changed lines — the constants are the rule, not these numbers). The reason:
-above that line the critic runs its `large` strategy. It reviews from the
-changed-file list, file by file, until its turn budget runs out, and names the
-files it did not review. Its refusal line, `pr_size_strategy.OVERSIZED_FILES`
-and `pr_size_strategy.OVERSIZED_LINES`, is far above that, so a batch under the
-refusal line can still get only a partial review. A batch closes several
-cards, and in a `prelaunch` repo the review is how anyone learns a closed card
-was not delivered (`briefs/critic.md`, "A pre-launch pull request"). A partial
-review would leave some closed cards unread, and that is not acceptable for a
-batch: work that would go over the one-pass line is two batches. A batch also
-still fits one build run. The size tells in
+refusal line: at most `pr_size_strategy.OVERSIZED_FILES` files and
+`pr_size_strategy.OVERSIZED_LINES` changed lines (as of writing, 200 files and
+20,000 changed lines — the constants are the rule, not these numbers), counted
+as the critic counts them. Past that line the critic refuses the pull request,
+so work that would go over the refusal line is two batches. The CEO set this on
+2026-12-22 at 4:26 PM PT, under `group-size`. Asked "May a grouped push go up to
+200 files and 20,000 lines for apps that aren't live yet?", he answered: "Yes,
+the bigger size, and split any push the reviewer couldn't finish".
+
+**A batch the critic could not finish.** Well under the refusal line the critic
+already runs its `large` strategy: it reviews from the changed-file list, file
+by file, until its turn budget runs out, and names the files it did not review.
+A batch closes several cards, and in a `prelaunch` repo the review is how anyone
+learns a closed card was not delivered (`briefs/critic.md`, "A pre-launch pull
+request"), so no file of a batch is left unread. When the critic's review of a
+batch names files it did not review, that batch is split and reviewed again.
+Whoever holds the pull request splits it, and splits again if a review of a part
+still names an unread file. When the batch has already merged, its unread files
+get a review of their own instead. Whoever coordinates the project files one
+card for it that names the pull request and every unread file. Its criterion is
+that each of those files is read against the criteria of the cards the batch
+closed, and anything wrong is fixed in a new pull request.
+
+A batch also still fits one build run. The size tells in
 `## When a card is too big for one run` still apply to the batch as a whole,
 and the number of rulings in it is not one of them.
 

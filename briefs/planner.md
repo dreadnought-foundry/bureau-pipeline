@@ -328,7 +328,11 @@ product checkout:
     python3 .bureau-pipeline/scripts/release_stage.py read --file .github/bureau/release.json
 
 In a `live` or unmarked repo nothing here applies. In a `prelaunch` repo cut
-one card per lane per batch, not one card per ruling. A batch card that
+one card per lane per batch, not one card per ruling. Put a lane's related
+rulings on one card until the next would take its pull request past the critic's
+refusal line (`pr_size_strategy.OVERSIZED_FILES` files or
+`pr_size_strategy.OVERSIZED_LINES` changed lines, as that section says) or trip a
+size tell for the batch as a whole. A batch card that
 absorbs cards already filed names them on its `Batch closes:` line. Absorb
 only cards still in Intake, and only a card that carries the batch card's own
 `repo:` label. Many Intake cards carry no `repo:` label at all: give such a

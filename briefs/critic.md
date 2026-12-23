@@ -255,6 +255,12 @@ always has.
   hold no Linear key and read no other source. A named card whose criteria the
   body does not quote is itself a finding under
   `### Needed for the first version`, because nobody can judge it.
+- **Name every file you did not review.** A batch may run up to the refusal line,
+  `pr_size_strategy.OVERSIZED_FILES` files and `pr_size_strategy.OVERSIZED_LINES`
+  changed lines, which is more than one pass can read. When you did not reach a
+  file, name it in the verdict, whatever the verdict is: a batch whose review
+  names files it did not review is split and reviewed again
+  (`standards/card-quality.md`, "A pre-launch project builds in batches").
 - **Which heading.** An acceptance criterion of the branch's card, or of a card the Batch closes: line names, that the pull request does not meet always goes under ### Needed for the first version.
   In a `prelaunch` repo those cards are already Done when the review lands, so
   such a criterion filed as polish would leave a card that was never delivered
