@@ -1152,6 +1152,7 @@ def test_guard_still_refuses_when_the_bases_history_cannot_be_read(tmp_path, his
 # -- the base is the commit recorded before the run -------------------------
 UNUSABLE_BASES = {
     "empty": "", "a branch name": "main", "a remote ref": "origin/main",
+    "a full ref": "refs/remotes/origin/main",
     "short": "1234abcd", "not in the checkout": "1" * 40, "upper case": "A" * 40}
 
 
