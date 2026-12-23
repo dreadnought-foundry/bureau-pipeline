@@ -714,23 +714,24 @@ jobs:
           mkdir -p "$HOOKS"
           STRANDED="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/stranded_fix.py' guard --repo '$HOOK_REPO' --pr '$HOOK_PR'"
           # The base's head as this run starts, fetched and recorded in every
-          # mode before the agent can run (DRE-12797). A base that cannot be
-          # read is recorded empty: the guards then judge every merge, and the
-          # run goes on.
-          BASE_COMMIT=""
+          # mode before the agent can run (DRE-12797). When the fetch fails
+          # it is the commit the checkout above already holds for the base. A
+          # base that neither gives is recorded empty: the guards then judge
+          # every merge, and the run goes on.
           for TRY in 1 2 3; do
-            if git fetch --quiet origin "+refs/heads/$HOOK_BASE_REF:refs/remotes/origin/$HOOK_BASE_REF"; then
-              BASE_COMMIT=$(git rev-parse --verify --quiet "refs/remotes/origin/$HOOK_BASE_REF^{commit}" || true)
-              break
-            fi
+            git fetch --quiet origin "+refs/heads/$HOOK_BASE_REF:refs/remotes/origin/$HOOK_BASE_REF" && break
             [ "$TRY" = 3 ] || sleep "$TRY"
           done
+          BASE_COMMIT=$(git rev-parse --verify --quiet "refs/remotes/origin/$HOOK_BASE_REF^{commit}" || true)
           if ! [[ "$BASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::warning::the head of $HOOK_BASE_REF could not be recorded; every merge this run pushes is judged"
             BASE_COMMIT=""
           fi
           echo "base_commit=$BASE_COMMIT" >> "$GITHUB_OUTPUT"
-          DECLARED="python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_paths.py' guard --base '$BASE_COMMIT'"
+          # With no recorded commit the guard is handed a ref name, which is
+          # not a commit id, so it judges every merge. CURRENT_BASE_REF only
+          # adds the paths the base declares since the run began.
+          DECLARED="CURRENT_BASE_REF='refs/remotes/origin/$HOOK_BASE_REF' python3 '$HOOK_ROOT/.bureau-pipeline/scripts/conflict_paths.py' guard --base '${BASE_COMMIT:-refs/remotes/origin/$HOOK_BASE_REF}'"
           MERGE_GUARD=""
           ROUND_CHECK=""
           if [ "$HOOK_MODE" = "conflict" ]; then
@@ -2540,7 +2541,7 @@ jobs:
           if [ -n "$RESCUE_HEAD" ]; then
             GUARD_ERR="$RUNNER_TEMP/conflict-paths-guard.err"
             if ! printf 'refs/heads/%s %s refs/heads/%s %s\n' "$BRANCH" "$RESCUE_HEAD" "$BRANCH" "$PRE_SHA" \
-                 | python3 .bureau-pipeline/scripts/conflict_paths.py guard --base "$BASE_COMMIT" 2> "$GUARD_ERR"; then
+                 | CURRENT_BASE_REF="refs/remotes/origin/$BASE_REF" python3 .bureau-pipeline/scripts/conflict_paths.py guard --base "${BASE_COMMIT:-refs/remotes/origin/$BASE_REF}" 2> "$GUARD_ERR"; then
               cat "$GUARD_ERR" >&2
               REFUSED=$(grep -m1 '^conflict-paths: guard refused ' "$GUARD_ERR" || true)
               if [ -n "$REFUSED" ]; then

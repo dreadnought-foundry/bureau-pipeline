@@ -48,7 +48,9 @@ It records the round in `.git/bureau-conflict-rebuild.json`, which `guard`
 reads at push time: a declared path in play passes only as the copy recorded
 for the same two parents. `prepare` sets no git identity; the caller does.
 `guard` takes the base as the full commit id the caller recorded before the
-run began, never as a branch name (DRE-12797).
+run began, never as a branch name (DRE-12797). A path is judged when that
+commit's declaration names it or when the one on `$CURRENT_BASE_REF`, the
+checkout's copy of the base branch, does.
 
 Nothing in this file calls the GitHub API, and nothing posts: the callers
 (the fix loop's wiring cards DRE-10608, DRE-10638 to DRE-10641) post the
@@ -1018,16 +1020,39 @@ def guard_refusals(decl: Declaration, record: Optional[dict], merges, root) -> l
     return refusals
 
 
+def _current_declaration(base_sha: Optional[str], root: str) -> Optional[bytes]:
+    """The declaration on the checkout's copy of the base branch, or None. It
+    only adds paths to judge; no merge is ever excused by that ref. One that is
+    missing, does not hold the recorded base or does not parse adds nothing."""
+    ref = os.environ.get("CURRENT_BASE_REF")
+    if not ref:
+        return None
+    try:
+        now = resolve(ref, cwd=root)
+        if base_sha and not git_ok("merge-base", "--is-ancestor", base_sha, now, cwd=root):
+            raise GitError("it does not hold the recorded base")
+        text = declaration_at(now, cwd=root)
+        if text is not None:
+            parse_declaration(text)
+        return text
+    except (GitError, DeclarationError) as exc:
+        print(f"conflict-paths: {ref} was not used — {exc}; judging by the "
+              "recorded base's declaration alone", file=sys.stderr)
+        return None
+
+
 def _refusals_without_a_base(lines, root: str) -> list:
     """Every merge in the push, judged. With no base to read the declaration
-    from, each merge is held to the ones its parents and the branch's old head
-    carry."""
+    from, each merge is held to the ones its parents, the branch's old head and
+    the checkout's copy of the base branch carry."""
     record, refusals = read_record(root), []
+    current = _current_declaration(None, root)
     for rng in _pushed_ranges(lines, None):
         old = rng.split("..")[:-1]
         for merge in git("rev-list", "--merges", rng, cwd=root).split():
             parents = git("rev-list", "--parents", "-n", "1", merge, cwd=root).split()[1:]
-            texts = {declaration_at(rev, cwd=root) for rev in [*parents, *old]} - {None}
+            texts = {declaration_at(rev, cwd=root) for rev in [*parents, *old]}
+            texts = (texts | {current}) - {None}
             for text in sorted(texts):
                 try:
                     decl = parse_declaration(text)
@@ -1047,17 +1072,23 @@ def guard(args) -> int:
                   "is judged", file=sys.stderr)
             refusals = _refusals_without_a_base(lines, root)
         else:
-            text = declaration_at(base_sha, cwd=root)
-            if text is None:
+            recorded = declaration_at(base_sha, cwd=root)
+            current = _current_declaration(base_sha, root)
+            decls = []
+            for text in dict.fromkeys(t for t in (recorded, current) if t is not None):
+                try:
+                    decls.append(parse_declaration(text))
+                except DeclarationError as exc:
+                    if current is None:
+                        raise GitError(f"{DECLARATION_PATH} on {args.base} {exc}") from None
+            if not decls:
                 return 0
-            try:
-                decl = parse_declaration(text)
-            except DeclarationError as exc:
-                raise GitError(f"{DECLARATION_PATH} on {args.base} {exc}") from None
             merges = []
             for rng in _pushed_ranges(lines, base_sha):
                 merges += _new_merges(rng, base_sha, root)
-            refusals = guard_refusals(decl, read_record(root), merges, root)
+            record = read_record(root)
+            refusals = list(dict.fromkeys(
+                line for decl in decls for line in guard_refusals(decl, record, merges, root)))
     except (GitError, OSError, ValueError) as exc:
         print(f"conflict-paths: guard could not read — {exc}; the push is not "
               "held by this guard", file=sys.stderr)

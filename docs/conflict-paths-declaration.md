@@ -165,16 +165,26 @@ missing file as a crash, never as an answer still to come.
 `guard --base <commit>` is the pre-push backstop, and it covers the round's
 merge commits only. `<commit>` is the base's full commit id, which
 `agent-fix.yml` records before the agent starts; merges that commit already
-holds are not judged again. When it is missing or cannot be read, every merge
-in the push is judged, by the declaration its parents or the branch's old head
-carry. For each merge commit new to the remote it recomputes the
+holds are not judged again. When the fetch of the base fails, it is the commit
+the checkout already held for it. When it is missing or cannot be read, every
+merge in the push is judged, by the declarations its parents, the branch's old
+head and the checkout's copy of the base carry.
+
+A path is judged when the declaration on `<commit>` names it, or when the one
+on `$CURRENT_BASE_REF` does: the checkout's copy of the base branch, which may
+have gained paths since the run began. That second declaration only adds paths.
+It never narrows the first, and that ref never excuses a merge. When it is
+missing, does not hold `<commit>` or does not parse, the recorded declaration
+is used alone and the log says so.
+
+For each merge commit new to the remote it recomputes the
 declared paths in play from the commit's two parents, and refuses the push when one holds a blob other than the record's for the same
 parents, is still `pending`, or has no record. A refusal is one line on stderr:
 `conflict-paths: guard refused <commit8> — <path>: <why>`, where `<why>` is
 `not the copy the declared merge recorded`, `left for the rebuild and never
 rebuilt` or `no record of the declared merge`. So taking the base's or the
-branch's copy of a declared file whole is refused. A repo with no declaration
-on the base passes; a git read that fails prints
+branch's copy of a declared file whole is refused. A repo with neither
+declaration passes; a git read that fails prints
 `conflict-paths: guard could not read` and lets the push through. An ordinary
 (single-parent) commit pushed after the merge is not inspected: a declared file
 taken whole in one is not refused by `guard`.
