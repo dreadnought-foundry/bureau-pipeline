@@ -22,11 +22,14 @@ Run: python3 -m pytest tests/test_conflict_paths.py -v
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
 import json
 import os
+import random
 import re
 import shlex
+import shutil
 import subprocess  # nosec B404 — git and the script under test, argv lists
 import sys
 import time
@@ -131,6 +134,11 @@ class Repo:
         return Prepared(proc, env, report)
 
     def guard(self, local, remote=None, base="main"):
+        """`base` is a branch the caller recorded the commit of."""
+        return self.guard_raw(local, remote, self.git("rev-parse", base))
+
+    def guard_raw(self, local, remote, base):
+        """`base` handed to the script exactly as given."""
         remote = remote or "0" * 40
         line = f"refs/heads/feature {local} refs/heads/feature {remote}\n"
         return self.run("guard", "--base", base, input=line)
@@ -1031,6 +1039,316 @@ def test_guard_fails_open_when_git_cannot_read(tmp_path):
     assert proc.returncode == 0
     assert any(l.startswith("conflict-paths: guard could not read")
                for l in (proc.stdout + proc.stderr).splitlines())
+
+
+# -- merges the base already has (DRE-12797) ---------------------------------
+def _older_merge_on_main(repo: Repo) -> str:
+    """Give `main` a merge of its own that touched build/out.txt: another
+    pull request's conflict round, long since merged. Returns that merge."""
+    repo.git("checkout", "-q", "-b", "other", "main~1")
+    repo.write({"build/out.txt": "v-other\n"})
+    repo.commit("other work")
+    repo.git("checkout", "-q", "main")
+    repo.git("merge", "--no-commit", "--no-ff", "other", check=False)
+    repo.write({"build/out.txt": "v-main-and-other\n"})
+    older = repo.commit("merge other")
+    repo.git("checkout", "-q", "feature")
+    return older
+
+
+def _takes_in_older_merge(tmp_path):
+    repo = generated_only(tmp_path, write_cmd("build/out.txt", "rebuilt\n"))
+    start = repo.head()
+    older = _older_merge_on_main(repo)
+    return repo, start, older
+
+
+def _refusal(merge, why) -> str:
+    return f"conflict-paths: guard refused {merge[:8]} — build/out.txt: {why}"
+
+
+def test_guard_passes_a_declared_merge_that_took_in_an_older_merge_on_main(tmp_path):
+    repo, start, older = _takes_in_older_merge(tmp_path)
+    assert repo.prepare().answer == "committed"
+    # the older merge is in the pushed range, and this run has no record of it
+    assert older in repo.git("rev-list", "--merges", f"{start}..HEAD").split()
+    proc = repo.guard(repo.head(), start)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == ""
+
+
+@pytest.mark.parametrize("side", ["ours", "theirs"])
+@pytest.mark.parametrize("recorded, why", [
+    ("none", "no record of the declared merge"),
+    ("pending", "left for the rebuild and never rebuilt"),
+    ("differs", "not the copy the declared merge recorded")])
+def test_guard_still_refuses_this_runs_merge_beside_an_older_one_on_main(
+        tmp_path, side, recorded, why):
+    repo, start, _older = _takes_in_older_merge(tmp_path)
+    if recorded != "none":
+        assert repo.prepare().answer == "committed"
+        repo.git("reset", "-q", "--hard", start)
+    if recorded == "pending":
+        record = repo.record()
+        record["paths"]["build/out.txt"] = "pending"
+        (repo.path / ".git" / RECORD_NAME).write_text(json.dumps(record))
+    merge = _hand_merge(repo, side, ["build/out.txt"])
+    proc = repo.guard(merge, start)
+    assert proc.returncode == 1
+    # its own merge, and only its own merge
+    assert proc.stderr.splitlines() == [_refusal(merge, why)]
+
+
+def test_guard_with_a_base_behind_the_real_one_excuses_only_what_it_holds(tmp_path):
+    repo, start, older = _takes_in_older_merge(tmp_path)
+    repo.git("branch", "stale", "main")
+    # the real main moves on to a second merge the stale copy does not hold
+    repo.git("checkout", "-q", "-b", "third", "main~1")
+    repo.write({"build/out.txt": "v-third\n"})
+    repo.commit("third work")
+    repo.git("checkout", "-q", "main")
+    repo.git("merge", "--no-commit", "--no-ff", "third", check=False)
+    repo.write({"build/out.txt": "v-main-and-third\n"})
+    newer = repo.commit("merge third")
+    repo.git("checkout", "-q", "feature")
+    merge = _hand_merge(repo, "theirs", ["build/out.txt"])
+
+    proc = repo.guard(merge, start, base="stale")
+    assert proc.returncode == 1
+    no_record = "no record of the declared merge"
+    assert sorted(proc.stderr.splitlines()) == sorted(
+        [_refusal(merge, no_record), _refusal(newer, no_record)])
+    assert older[:8] not in proc.stderr
+    # the same push against the real main: this run's merge alone
+    proc = repo.guard(merge, start)
+    assert proc.returncode == 1
+    assert proc.stderr.splitlines() == [_refusal(merge, no_record)]
+
+
+@pytest.mark.parametrize("history", ["missing", "corrupt"])
+def test_guard_still_refuses_when_the_bases_history_cannot_be_read(tmp_path, history):
+    repo = generated_only(tmp_path, write_cmd("build/out.txt", "rebuilt\n"))
+    start = repo.head()
+    merge = _hand_merge(repo, "theirs", ["build/out.txt"])
+    tree = repo.git("rev-parse", "main^{tree}")
+    who = "bot <bot@example.invalid> 4000000000 +0000"
+
+    def commit_on(parent):
+        return repo.git("hash-object", "-t", "commit", "-w", "--literally", "--stdin",
+                        input=f"tree {tree}\nparent {parent}\nauthor {who}\n"
+                              f"committer {who}\n\nmain\n")
+
+    # a base whose own tree reads, on top of history that does not
+    parent = "1" * 40
+    if history == "corrupt":
+        parent = commit_on(repo.git("rev-parse", "main"))
+        loose = repo.path / ".git" / "objects" / parent[:2] / parent[2:]
+        loose.chmod(0o644)
+        loose.write_bytes(b"not an object")
+    proc = repo.guard(merge, start, base=commit_on(parent))
+    assert proc.returncode == 1, proc.stderr
+    assert proc.stderr.splitlines() == [
+        _refusal(merge, "no record of the declared merge")]
+
+
+# -- the base is the commit recorded before the run -------------------------
+UNUSABLE_BASES = {
+    "empty": "", "a branch name": "main", "a remote ref": "origin/main",
+    "a full ref": "refs/remotes/origin/main",
+    "short": "1234abcd", "not in the checkout": "1" * 40, "upper case": "A" * 40}
+
+
+@pytest.mark.parametrize("base", UNUSABLE_BASES.values(), ids=UNUSABLE_BASES.keys())
+def test_guard_judges_every_merge_without_a_usable_recorded_base(tmp_path, base):
+    repo, start, older = _takes_in_older_merge(tmp_path)
+    repo.git("update-ref", "refs/remotes/origin/main", "main")
+    assert repo.prepare().answer == "committed"
+    proc = repo.guard_raw(repo.head(), start, base)
+    assert proc.returncode == 1, proc.stderr
+    # this run's recorded merge passes; the other has no record
+    refused = [l for l in proc.stderr.splitlines() if "guard refused" in l]
+    assert refused == [_refusal(older, "no record of the declared merge")]
+
+
+@pytest.mark.parametrize("base", UNUSABLE_BASES.values(), ids=UNUSABLE_BASES.keys())
+def test_guard_without_a_usable_recorded_base_still_reads_the_declaration(tmp_path, base):
+    repo = generated_only(tmp_path, write_cmd("build/out.txt", "rebuilt\n"))
+    start = repo.head()
+    merge = _hand_merge(repo, "theirs", ["build/out.txt"])
+    repo.git("update-ref", "refs/remotes/origin/main", merge)
+    for remote in (start, None):
+        proc = repo.guard_raw(merge, remote, base)
+        assert proc.returncode == 1, proc.stderr
+        assert _refusal(merge, "no record of the declared merge") in proc.stderr.splitlines()
+
+
+def test_guard_without_a_usable_recorded_base_passes_what_has_nothing_to_judge(tmp_path):
+    repo = generated_only(tmp_path, write_cmd("build/out.txt", "rebuilt\n"))
+    start = repo.head()
+    repo.write({"later.txt": "x\n"})
+    assert repo.guard_raw(repo.commit("later"), start, "").returncode == 0
+    undeclared = round_repo(tmp_path, name="undeclared", base_files={"build/out.txt": "0\n"},
+                            main_files={"build/out.txt": "m\n"},
+                            branch_files={"build/out.txt": "b\n"})
+    start = undeclared.head()
+    merge = _hand_merge(undeclared, "theirs", ["build/out.txt"])
+    assert undeclared.guard_raw(merge, start, "").returncode == 0
+
+
+@pytest.mark.parametrize("extra", ["replace", "grafts"])
+def test_guard_refuses_a_checkout_that_replaces_commits(tmp_path, extra):
+    repo = generated_only(tmp_path, write_cmd("build/out.txt", "rebuilt\n"))
+    start, base = repo.head(), repo.git("rev-parse", "main")
+    merge = _hand_merge(repo, "theirs", ["build/out.txt"])
+    if extra == "replace":
+        repo.git("replace", "--graft", base, merge)
+    else:
+        info = repo.path / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        (info / "grafts").write_text(f"{base} {merge}\n")
+    for given in (base, "main", ""):
+        proc = repo.guard_raw(merge, start, given)
+        assert proc.returncode == 1, proc.stderr
+        [line] = proc.stderr.splitlines()
+        assert line.startswith("conflict-paths: this checkout ")
+        assert {"replace": f"refs/replace/{base}", "grafts": "info/grafts"}[extra] in line
+        assert "Remove" in line and "run again" in line
+
+
+def test_guard_passes_an_empty_grafts_file(tmp_path):
+    repo, start, _older = _takes_in_older_merge(tmp_path)
+    assert repo.prepare().answer == "committed"
+    info = repo.path / ".git" / "info"
+    info.mkdir(exist_ok=True)
+    (info / "grafts").write_text("# none\n\n")
+    proc = repo.guard(repo.head(), start)
+    assert (proc.returncode, proc.stderr) == (0, "")
+
+
+def test_guard_refuses_when_the_replace_refs_cannot_be_listed(tmp_path, monkeypatch):
+    repo, start, _older = _takes_in_older_merge(tmp_path)
+    assert repo.prepare().answer == "committed"
+    head, base = repo.head(), repo.git("rev-parse", "main")
+    shim = tmp_path / "bin" / "git"
+    shim.parent.mkdir()
+    shim.write_text('#!/bin/sh\ncase " $* " in *" for-each-ref "*) exit 128;; esac\n'
+                    f'exec {shlex.quote(shutil.which("git"))} "$@"\n')
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim.parent}{os.pathsep}{os.environ['PATH']}")
+    proc = repo.guard_raw(head, start, base)
+    assert proc.returncode == 1, proc.stderr
+    [line] = proc.stderr.splitlines()
+    assert line.startswith("conflict-paths: this checkout ") and "run again" in line
+
+
+def test_every_read_the_guard_makes_leaves_the_commit_graph_out(tmp_path, monkeypatch):
+    repo, start, _older = _takes_in_older_merge(tmp_path)
+    assert repo.prepare().answer == "committed"
+    log = tmp_path / "git.log"
+    shim = tmp_path / "bin" / "git"
+    shim.parent.mkdir()
+    shim.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {shlex.quote(str(log))}\n'
+                    f'exec {shlex.quote(shutil.which("git"))} "$@"\n')
+    shim.chmod(0o755)
+    head, base = repo.head(), repo.git("rev-parse", "main")
+    monkeypatch.setenv("PATH", f"{shim.parent}{os.pathsep}{os.environ['PATH']}")
+    assert repo.guard_raw(head, start, base).returncode == 0
+    calls = log.read_text().splitlines()
+    assert any(" rev-list " in f" {c} " for c in calls), calls
+    assert [c for c in calls if not c.startswith("-c core.commitGraph=false ")] == []
+
+
+# -- every history: nothing the ref's own declaration refuses is passed ------
+def _load_script():
+    spec = importlib.util.spec_from_file_location("conflict_paths_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class _History:
+    """Commits written straight to the object store, no working tree."""
+    PATHS = ("art/x", "design/x")
+    DECLS = (None, ["art/"], ["design/"], ["art/", "design/"], "broken")
+
+    def __init__(self, path: Path, seed: int):
+        self.rng, self.repo, self.files, self.n = random.Random(seed), Repo(path), {}, 0
+        _init(path)
+        self.pushed = self.base = self.root = self.commit({p: "0" for p in self.PATHS})
+
+    def commit(self, files, *parents) -> str:
+        self.n += 1
+        repo, rows = self.repo, []
+        for name, text in files.items():
+            if text is not None:
+                blob = repo.git("hash-object", "-w", "--stdin", input=text)
+                rows.append(f"100644 {blob}\t{name}\n")
+        repo.git("read-tree", "--empty")
+        repo.git("update-index", "--add", "--index-info", input="".join(rows))
+        args = [a for p in parents for a in ("-p", p)]
+        sha = repo.git("commit-tree", repo.git("write-tree"), *args, "-m", f"c{self.n}")
+        self.files[sha] = files
+        return sha
+
+    def edit(self, parent, declares=False) -> str:
+        files = dict(self.files[parent])
+        files[self.rng.choice(self.PATHS)] = f"edit {self.n}"
+        if declares:
+            decl = self.rng.choice(self.DECLS)
+            files[DECL_PATH] = decl if decl in (None, "broken") else json.dumps(
+                {"design_sources": decl, "generated": []})
+        return self.commit(files, parent)
+
+    def merge(self, a, b) -> str:
+        """Each path is one side's whole copy, or a third text."""
+        files = dict(self.files[self.rng.choice((a, b))])
+        for p in self.PATHS:
+            files[p] = self.rng.choice((self.files[a][p], self.files[b][p], f"both {self.n}"))
+        return self.commit(files, a, b)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_guard_refuses_every_merge_the_refs_own_declaration_refuses(tmp_path, seed, monkeypatch):
+    cp, h = _load_script(), _History(tmp_path / "r", seed)
+    rng, repo = h.rng, h.repo
+    start = h.edit(h.edit(h.root))
+    base = h.edit(h.root, declares=True)
+    base = h.merge(base, h.edit(h.root))
+    recorded, head, made, seen = base, start, [], [base]
+    for _ in range(6):
+        act = rng.choice(("edit", "merge", "merge", "aside", "gains", "gains", "rewritten"))
+        if act == "edit":
+            head = h.edit(head)
+        elif act == "merge":
+            head = h.merge(head, rng.choice(seen))
+            made.append(head)
+        elif act == "aside":
+            made.append(h.merge(rng.choice(seen), h.edit(h.root)))
+            head = h.merge(head, made[-1])
+            made.append(head)
+        else:
+            base = h.edit(base if act == "gains" else h.root, declares=True)
+            seen.append(base)
+    repo.git("update-ref", "refs/remotes/origin/main", rng.choice((base, base, rng.choice(made or seen))))
+    if rng.random() < 0.3:
+        repo.git("update-ref", "refs/heads/origin/main", h.edit(base, declares=True))
+
+    # judged by the declaration `origin/main` reads, with nothing left out
+    monkeypatch.chdir(repo.path)
+    text = cp.declaration_at(repo.git("rev-parse", "origin/main"))
+    expected = set()
+    if text not in (None, b"broken"):
+        expected = set(cp.guard_refusals(cp.parse_declaration(text), None, made, str(repo.path)))
+    full = "refs/remotes/origin/main"
+    for current, given in ((full, recorded), (full, full), (None, "origin/main")):
+        if current:
+            monkeypatch.setenv("CURRENT_BASE_REF", current)
+        else:
+            monkeypatch.delenv("CURRENT_BASE_REF", raising=False)
+        proc = repo.guard_raw(head, start, given)
+        assert expected <= set(proc.stderr.splitlines()), (current, given)
+        assert proc.returncode == 1 or not expected, (current, given)
 
 
 # ==========================================================================

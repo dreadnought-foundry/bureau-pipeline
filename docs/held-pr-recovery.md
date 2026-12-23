@@ -266,9 +266,12 @@ stands only for its head and its base, because its fix can land on the base
 branch. The next round after the release runs as normal.
 
 **A push that kept one whole side of a declared file is refused.** Every fix
-run's pre-push hook runs `conflict_paths.py guard --base origin/<base_ref>`
-beside its other guards. A merge commit that kept the base's or the branch's
-whole copy of a declared file, instead of the copy the declared merge
+run's pre-push hook runs `conflict_paths.py guard --base <commit>` beside its
+other guards, where `<commit>` is the base commit recorded before the agent
+starts. Merges that commit already holds are not judged. Paths `main` declares
+during the run are judged too. `docs/conflict-paths-declaration.md` has the
+rest, a base that cannot be recorded included. A merge commit that kept the
+base's or the branch's whole copy of a declared file, instead of the copy the declared merge
 recorded, is refused, and the branch on GitHub is left as it was. `Push
 rescue` asks the same guard before it delivers anything, so such a refused
 merge is neither rescued nor saved: no second push, no patch, no artifact,
