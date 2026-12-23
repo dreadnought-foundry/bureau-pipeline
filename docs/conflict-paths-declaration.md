@@ -172,10 +172,11 @@ head and the checkout's copy of the base carry.
 
 A path is judged when the declaration on `<commit>` names it, or when the one
 on `$CURRENT_BASE_REF` does: the checkout's copy of the base branch, which may
-have gained paths since the run began. That second declaration only adds paths.
-It never narrows the first, and that ref never excuses a merge. When it is
-missing, does not hold `<commit>` or does not parse, the recorded declaration
-is used alone and the log says so.
+have gained paths since the run began, or have been rewritten. That second
+declaration only adds paths. It never narrows the first, and that ref never
+excuses a merge. When it is missing or does not parse, the recorded declaration
+is used alone and the log says so. A caller that sets no `$CURRENT_BASE_REF` and
+gives a ref name for `<commit>` has the declaration read from that name.
 
 For each merge commit new to the remote it recomputes the
 declared paths in play from the commit's two parents, and refuses the push when one holds a blob other than the record's for the same

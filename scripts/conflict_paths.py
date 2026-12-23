@@ -1020,39 +1020,41 @@ def guard_refusals(decl: Declaration, record: Optional[dict], merges, root) -> l
     return refusals
 
 
-def _current_declaration(base_sha: Optional[str], root: str) -> Optional[bytes]:
-    """The declaration on the checkout's copy of the base branch, or None. It
-    only adds paths to judge; no merge is ever excused by that ref. One that is
-    missing, does not hold the recorded base or does not parse adds nothing."""
-    ref = os.environ.get("CURRENT_BASE_REF")
-    if not ref:
-        return None
-    try:
-        now = resolve(ref, cwd=root)
-        if base_sha and not git_ok("merge-base", "--is-ancestor", base_sha, now, cwd=root):
-            raise GitError("it does not hold the recorded base")
-        text = declaration_at(now, cwd=root)
-        if text is not None:
-            parse_declaration(text)
-        return text
-    except (GitError, DeclarationError) as exc:
-        print(f"conflict-paths: {ref} was not used — {exc}; judging by the "
-              "recorded base's declaration alone", file=sys.stderr)
-        return None
+def _current_declarations(base: str, root: str) -> list:
+    """The declarations on the checkout's copy of the base branch: the ref in
+    `$CURRENT_BASE_REF`, or the name given as the base when the caller sets
+    none. Its short name is read too, as git reads it. They only add paths to
+    judge; no merge is ever excused by that ref. One that is missing or does
+    not parse adds nothing."""
+    ref = os.environ.get("CURRENT_BASE_REF") or base
+    read, texts = set(), []
+    for name in dict.fromkeys([ref, ref.removeprefix("refs/remotes/")] if ref else []):
+        try:
+            now = resolve(name, cwd=root)
+            text = None if now in read else declaration_at(now, cwd=root)
+            if text is not None:
+                parse_declaration(text)
+                texts.append(text)
+            read.add(now)
+        except (GitError, DeclarationError) as exc:
+            print(f"conflict-paths: {name} was not used — {exc}", file=sys.stderr)
+    if not read:
+        print("conflict-paths: judging by the recorded base's declaration alone",
+              file=sys.stderr)
+    return texts
 
 
-def _refusals_without_a_base(lines, root: str) -> list:
+def _refusals_without_a_base(lines, current: list, root: str) -> list:
     """Every merge in the push, judged. With no base to read the declaration
     from, each merge is held to the ones its parents, the branch's old head and
     the checkout's copy of the base branch carry."""
     record, refusals = read_record(root), []
-    current = _current_declaration(None, root)
     for rng in _pushed_ranges(lines, None):
         old = rng.split("..")[:-1]
         for merge in git("rev-list", "--merges", rng, cwd=root).split():
             parents = git("rev-list", "--parents", "-n", "1", merge, cwd=root).split()[1:]
             texts = {declaration_at(rev, cwd=root) for rev in [*parents, *old]}
-            texts = (texts | {current}) - {None}
+            texts = {*texts, *current} - {None}
             for text in sorted(texts):
                 try:
                     decl = parse_declaration(text)
@@ -1067,19 +1069,19 @@ def guard(args) -> int:
         lines = sys.stdin.read().splitlines()
         root = toplevel()
         base_sha = _recorded_base(args.base, root)
+        current = _current_declarations(args.base, root)
         if base_sha is None:
             print("conflict-paths: no recorded base commit to read; every merge "
                   "is judged", file=sys.stderr)
-            refusals = _refusals_without_a_base(lines, root)
+            refusals = _refusals_without_a_base(lines, current, root)
         else:
             recorded = declaration_at(base_sha, cwd=root)
-            current = _current_declaration(base_sha, root)
             decls = []
-            for text in dict.fromkeys(t for t in (recorded, current) if t is not None):
+            for text in dict.fromkeys(t for t in (recorded, *current) if t is not None):
                 try:
                     decls.append(parse_declaration(text))
                 except DeclarationError as exc:
-                    if current is None:
+                    if not current:
                         raise GitError(f"{DECLARATION_PATH} on {args.base} {exc}") from None
             if not decls:
                 return 0
