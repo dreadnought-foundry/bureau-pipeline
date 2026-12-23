@@ -186,6 +186,29 @@ class SplitTest(unittest.TestCase):
         self.assertGreaterEqual(self.world.stage_reads, 1)
 
 
+class UnreadFilesTest(unittest.TestCase):
+    """A batch whose review names files it did not review (DRE-12472). The
+    standard says this writer files them once the batch has merged, and that
+    holds only for the verdict the critic brief asks for."""
+
+    UNREAD = "1. DRE-5555: not reviewed — `app/one.py`, `app/two.py`."
+    FINDINGS = f"### Needed for the first version\n\n{UNREAD}\n\n### Polish\n\nNone.\n"
+
+    def test_a_merged_batch_s_unread_files_go_on_the_findings_card(self):
+        world = _World(_record(), [_verdict("REQUEST_CHANGES", self.FINDINGS)])
+        code, out = _run(world)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(world.titles(), [FINDINGS_TITLE], out)
+        card = world.card(FINDINGS_TITLE)
+        self.assertIn(self.UNREAD, card["description"])
+        self.assertNotIn(polish_list.LABEL, card["labels"])
+
+    def test_an_approve_naming_them_would_file_nothing(self):
+        world = _World(_record(), [_verdict("APPROVE", self.FINDINGS)])
+        _run(world)
+        self.assertEqual(world.titles(), [])
+
+
 # ── a polish-only APPROVE ──────────────────────────────────────────────────
 
 
