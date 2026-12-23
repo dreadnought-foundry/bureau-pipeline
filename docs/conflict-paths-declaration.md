@@ -162,8 +162,12 @@ missing file as a crash, never as an answer still to come.
    is `--base` with one leading `origin/` removed. `prepare` sets no git
    identity; the caller does.
 
-`guard --base <ref>` is the pre-push backstop, and it covers the round's
-merge commits only. For each merge commit new to the remote it recomputes the
+`guard --base <commit>` is the pre-push backstop, and it covers the round's
+merge commits only. `<commit>` is the base's full commit id, which
+`agent-fix.yml` records before the agent starts; merges that commit already
+holds are not judged again. When it is missing or cannot be read, every merge
+in the push is judged, by the declaration its parents or the branch's old head
+carry. For each merge commit new to the remote it recomputes the
 declared paths in play from the commit's two parents, and refuses the push when one holds a blob other than the record's for the same
 parents, is still `pending`, or has no record. A refusal is one line on stderr:
 `conflict-paths: guard refused <commit8> — <path>: <why>`, where `<why>` is

@@ -26,7 +26,7 @@ path is in play when git leaves it unmerged or it is changed on both sides.
     conflict_paths.py check [--rebuild] [--repo-root DIR]
     conflict_paths.py prepare --base REF --round N --env-out F --report-out F
     conflict_paths.py rebuild --base REF
-    conflict_paths.py guard --base REF            (git's pre-push lines on stdin)
+    conflict_paths.py guard --base SHA            (git's pre-push lines on stdin)
     conflict_paths.py standing --comments-file F (--worker-login LOGIN | --any-bot)
                                --head SHA --base-sha SHA
 
@@ -47,6 +47,8 @@ one line on --env-out — `CONFLICT_PATHS=undeclared`, `current`, `stop`,
 It records the round in `.git/bureau-conflict-rebuild.json`, which `guard`
 reads at push time: a declared path in play passes only as the copy recorded
 for the same two parents. `prepare` sets no git identity; the caller does.
+`guard` takes the base as the full commit id the caller recorded before the
+run began, never as a branch name (DRE-12797).
 
 Nothing in this file calls the GitHub API, and nothing posts: the callers
 (the fix loop's wiring cards DRE-10608, DRE-10638 to DRE-10641) post the
@@ -123,12 +125,16 @@ def _git_env() -> dict:
     # Every path this script hands git is a file name, never a glob.
     env["GIT_LITERAL_PATHSPECS"] = "1"
     env["GIT_MERGE_AUTOEDIT"] = "no"
+    # A commit's parents are the ones it names (DRE-12797).
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    env["GIT_GRAFT_FILE"] = os.devnull
     env.setdefault("LC_ALL", "C")
     return env
 
 
 def _run_git(args, cwd=None, input_=None) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True,  # nosec B603 B607
+    return subprocess.run(["git", "-c", "core.commitGraph=false", *args],  # nosec B603 B607
+                          cwd=cwd, capture_output=True,
                           input=input_, env=_git_env())
 
 
@@ -940,7 +946,18 @@ def rebuild(args) -> int:
 # --------------------------------------------------------------------------
 # guard (pre-push)
 # --------------------------------------------------------------------------
-def _pushed_ranges(lines, base: str) -> list:
+def _recorded_base(rev: str, root: str) -> Optional[str]:
+    """The base commit the caller recorded, or None when it is not a full
+    commit id this checkout holds. A branch name is not one."""
+    if not _SHA.fullmatch(rev):
+        return None
+    try:
+        return rev if resolve(rev, cwd=root) == rev else None
+    except GitError:
+        return None
+
+
+def _pushed_ranges(lines, base: Optional[str]) -> list:
     ranges = []
     for raw in lines:
         parts = raw.split()
@@ -951,7 +968,8 @@ def _pushed_ranges(lines, base: str) -> list:
         local, remote = parts[1], parts[3]
         if local == _ZERO:
             continue
-        ranges.append(f"{remote}..{local}" if remote != _ZERO else f"{base}..{local}")
+        old = remote if remote != _ZERO else base
+        ranges.append(f"{old}..{local}" if old else local)
     return ranges
 
 
@@ -960,10 +978,11 @@ def _new_merges(rng: str, base_sha: str, root: str) -> list:
     (DRE-12797). A branch that takes in a newer base also pushes the merges the
     base holds; no conflict round of this run made them, so none has a record.
 
-    Only the base's own history excuses a merge. A base behind the real one
-    excuses fewer, and one whose history cannot be read excuses none: that
-    read's failure must not reach `guard`, which lets a push it cannot read
-    through."""
+    Only the history of the base recorded before the run excuses a merge, so
+    every merge made on the pull request's own branch is judged. A base behind
+    the real one excuses fewer, and one whose history cannot be read excuses
+    none: that read's failure must not reach `guard`, which lets a push it
+    cannot read through."""
     merges = git("rev-list", "--merges", rng, cwd=root).split()
     try:
         new = set(git("rev-list", "--merges", rng, "--not", base_sha, cwd=root).split())
@@ -999,22 +1018,46 @@ def guard_refusals(decl: Declaration, record: Optional[dict], merges, root) -> l
     return refusals
 
 
+def _refusals_without_a_base(lines, root: str) -> list:
+    """Every merge in the push, judged. With no base to read the declaration
+    from, each merge is held to the ones its parents and the branch's old head
+    carry."""
+    record, refusals = read_record(root), []
+    for rng in _pushed_ranges(lines, None):
+        old = rng.split("..")[:-1]
+        for merge in git("rev-list", "--merges", rng, cwd=root).split():
+            parents = git("rev-list", "--parents", "-n", "1", merge, cwd=root).split()[1:]
+            texts = {declaration_at(rev, cwd=root) for rev in [*parents, *old]} - {None}
+            for text in sorted(texts):
+                try:
+                    decl = parse_declaration(text)
+                except DeclarationError:
+                    continue
+                refusals += guard_refusals(decl, record, [merge], root)
+    return list(dict.fromkeys(refusals))
+
+
 def guard(args) -> int:
     try:
         lines = sys.stdin.read().splitlines()
         root = toplevel()
-        base_sha = resolve(args.base, cwd=root)
-        text = declaration_at(base_sha, cwd=root)
-        if text is None:
-            return 0
-        try:
-            decl = parse_declaration(text)
-        except DeclarationError as exc:
-            raise GitError(f"{DECLARATION_PATH} on {args.base} {exc}") from None
-        merges = []
-        for rng in _pushed_ranges(lines, base_sha):
-            merges += _new_merges(rng, base_sha, root)
-        refusals = guard_refusals(decl, read_record(root), merges, root)
+        base_sha = _recorded_base(args.base, root)
+        if base_sha is None:
+            print("conflict-paths: no recorded base commit to read; every merge "
+                  "is judged", file=sys.stderr)
+            refusals = _refusals_without_a_base(lines, root)
+        else:
+            text = declaration_at(base_sha, cwd=root)
+            if text is None:
+                return 0
+            try:
+                decl = parse_declaration(text)
+            except DeclarationError as exc:
+                raise GitError(f"{DECLARATION_PATH} on {args.base} {exc}") from None
+            merges = []
+            for rng in _pushed_ranges(lines, base_sha):
+                merges += _new_merges(rng, base_sha, root)
+            refusals = guard_refusals(decl, read_record(root), merges, root)
     except (GitError, OSError, ValueError) as exc:
         print(f"conflict-paths: guard could not read — {exc}; the push is not "
               "held by this guard", file=sys.stderr)
@@ -1170,7 +1213,9 @@ def main(argv=None) -> int:
     p.set_defaults(fn=rebuild)
 
     p = sub.add_parser("guard", help="pre-push: refuse an unrecorded declared merge")
-    p.add_argument("--base", required=True)
+    p.add_argument("--base", required=True,
+                   help="the base's full commit id, recorded before the run; "
+                        "anything else and every merge is judged")
     p.set_defaults(fn=guard)
 
     p = sub.add_parser("standing", help="does a stop already stand for head and base")
