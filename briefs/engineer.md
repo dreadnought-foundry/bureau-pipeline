@@ -381,12 +381,15 @@ always has.
   several rulings, several closed cards and a pull request touching many files
   are what a batch is. Build it as one pull request. Hand it back only when it
   spans more than one lane, when it would go over the size limit that section
-  names (the critic's one-pass line, `pr_size_strategy.LARGE_FILES` files and
-  `pr_size_strategy.LARGE_LINES` changed lines), or when a size tell in
+  names (the critic's refusal line, `pr_size_strategy.OVERSIZED_FILES` files and
+  `pr_size_strategy.OVERSIZED_LINES` changed lines), or when a size tell in
   `## When a card is too big for one run` trips for the batch as a whole.
 - **The size limit binds only a batch.** A card holding one ruling and no
   `Batch closes:` line is built as today, whatever its size, and is never
   handed back for its size.
+- **A review that could not finish.** When the critic's review of your batch
+  names files it did not review, the batch is split and reviewed again, or, once
+  it has merged, those files get a review of their own.
 - **The `Batch closes:` line.** When the card carries one, copy it into the
   pull request's body verbatim and run
   `python3 .bureau-pipeline/scripts/batch_cards.py check --body-file <the body>`
