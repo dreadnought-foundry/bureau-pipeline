@@ -4,7 +4,8 @@
 A person who uses a product learns what changed from one place: the release's
 `whats-new.json`, which the train publishes as an asset on the product's
 GitHub Release. Every entry in that file is written exactly ONCE, as a line in
-the body of the pull request that made the change:
+the body of the pull request that made the change. A pull request carries one
+line for each change a person will notice, or a single `none` (DRE-12678):
 
     What's new: none
     What's new: <kind>, <audience>: <sentence> [<second sentence>] [(open: </path>)]
@@ -124,9 +125,9 @@ def _valid_open(path: object) -> bool:
     return isinstance(path, str) and _OPEN_PATH.fullmatch(path) is not None
 
 
-def _first_line(pr_body: str) -> str | None:
-    """The text after the first `What's new:` label outside fenced code."""
-    fence = None
+def _labeled(pr_body: str) -> list[str]:
+    """The text after each `What's new:` label outside fenced code, in order."""
+    found, fence = [], None
     for line in pr_body.splitlines():
         opened = _FENCE.match(line)
         if fence is not None:
@@ -139,22 +140,42 @@ def _first_line(pr_body: str) -> str | None:
             continue
         label = _LABEL.match(line.rstrip())
         if label:
-            return label["rest"].strip()
-    return None
+            found.append(label["rest"].strip())
+    return found
 
 
-def parse_line(pr_body: str) -> Entry | None:
-    """The body's `What's new:` line: None for `none`, an Entry for a sentence.
+def parse_lines(pr_body: str) -> list[Entry]:
+    """The body's `What's new:` lines, one Entry each in the order written;
+    [] when the body says `none`.
 
-    Raises NoLineError when there is no line, WhatsNewError when the line
-    does not fit."""
-    rest = _first_line(pr_body or "")
-    if rest is None:
+    Raises NoLineError when there is no line, WhatsNewError when `none` stands
+    beside a real line or any line does not fit. Among several lines the
+    message quotes each wrong one."""
+    lines = _labeled(pr_body or "")
+    if not lines:
         raise NoLineError(
             "The pull request body has no `What's new:` line outside fenced code "
             "— put one in the first lines of the body.")
-    if rest.lower() == "none":
-        return None
+    real = [rest for rest in lines if rest.lower() != "none"]
+    if real and len(real) < len(lines):
+        raise WhatsNewError(
+            f"The body says `What's new: none` beside the line {real[0]!r} "
+            "— remove one of them.")
+    entries, problems = [], []
+    for rest in real:
+        try:
+            entries.append(_parse_sentence(rest))
+        except WhatsNewError as error:
+            if len(real) == 1:
+                raise
+            problems.append(f"In the `What's new:` line {rest!r}: {error.problem}")
+    if problems:
+        raise WhatsNewError(" ".join(problems))
+    return entries
+
+
+def _parse_sentence(rest: str) -> Entry:
+    """One line's text after the label, `none` excluded, as an Entry."""
     head = _HEAD.match(rest)
     if not head:
         raise WhatsNewError(
@@ -375,11 +396,14 @@ def main(argv: list[str]) -> int:
         return 1
     if command == "line":
         try:
-            entry = parse_line(text)
+            entries = parse_lines(text)
         except WhatsNewError as error:
             print(error, file=sys.stderr)
             return 1
-        print("none" if entry is None else json.dumps(entry.as_item()))
+        for entry in entries:
+            print(json.dumps(entry.as_item()))
+        if not entries:
+            print("none")
         return 0
     try:
         document = json.loads(text)
