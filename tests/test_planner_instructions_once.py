@@ -77,9 +77,10 @@ CONTRACT_HEADINGS = (
 #: by DRE-10034, which adds the `recommendation` key to the classification
 #: section's answer list. Re-pinned by DRE-10832, which adds the section
 #: `## A pre-launch project is planned in batches (DRE-10828)` after
-#: `## What good decomposition looks like`.
-FIRST_HALF_LEN = 26844
-FIRST_HALF_SHA256 = "0b8ada33d62339db3b74aa57eb5e57b38bc78b6a450fe571810bc59addf21c82"
+#: `## What good decomposition looks like`. Re-pinned by DRE-12472, which has
+#: that section fill a batch up to the critic's refusal line.
+FIRST_HALF_LEN = 27222
+FIRST_HALF_SHA256 = "aea788c607c973716a387894ba816fea99546d04bef65146e9be1d6baeee7401"
 
 #: The escalation-choices paragraph, by length and sha256 — identical at
 #: 74ee2b8 and at the merge base. `tests/test_escalation_choices.py` holds it
