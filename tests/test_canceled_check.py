@@ -1591,6 +1591,37 @@ def test_a_run_re_run_after_a_job_failed_is_never_re_run_a_second_time():
     assert _act(sweep.posted[0][1]) == canceled_check.AGAIN_ACT
 
 
+def _summary_run(**summary) -> list:
+    """agent-bureau run 50925569872, attempt 1 (2026-12-21): a shard canceled in
+    line after 19 minutes, then the job that sums the shards up, which ran only
+    because they were over, and failed because one was canceled. The machine's
+    name is invented."""
+    return [{"id": 9004, "name": "Console backend shard 11", "conclusion": "cancelled",
+             "runner_name": "", "created_at": "2026-12-21T23:30:36Z",
+             "completed_at": "2026-12-21T23:49:46Z"},
+            {"id": 9005, "name": "Console backend (pytest)", "conclusion": "failure",
+             "runner_name": "runs-on--i-1", "created_at": "2026-12-21T23:49:46Z",
+             "completed_at": "2026-12-21T23:50:15Z", **summary}]
+
+
+def test_a_summary_job_that_failed_for_the_canceled_one_is_no_failure():
+    assert runner_service.never_ran(_summary_run()) is True
+    sweep = GateSweep(ci=ON_RUNS_ON, attempt=2, jobs={1: _summary_run(), 2: _jobs()}).run()
+    assert len(sweep.reruns) == 1 and _act(sweep.posted[0][1]) == canceled_check.RERUN_ACT
+
+
+@pytest.mark.parametrize("jobs", [
+    _summary_run(created_at="2026-12-21T23:49:45Z"),   # it had not waited on the shard
+    _summary_run(created_at=None), _summary_run(created_at="soon"),
+    _summary_run(conclusion="timed_out"),
+    # A second canceled job was still in line when it began, or does not say when it ended.
+    _summary_run() + [{**_summary_run()[0], "completed_at": "2026-12-21T23:55:00Z"}],
+    _summary_run() + [{**_summary_run()[0], "completed_at": None}],
+])
+def test_any_other_failure_counts(jobs):
+    assert runner_service.never_ran(jobs) is False
+
+
 def test_the_acts_entry_for_a_re_run_names_the_later_attempt_too():
     root = Path(__file__).resolve().parents[1]
     acts = json.loads((root / "config" / "pipeline-acts.json").read_text(encoding="utf-8"))
