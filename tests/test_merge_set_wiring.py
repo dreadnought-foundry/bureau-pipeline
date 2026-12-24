@@ -11,7 +11,9 @@ Run: python3 -m pytest tests/test_merge_set_wiring.py -v
 """
 from __future__ import annotations
 
+import functools
 import os
+import subprocess  # nosec B404 — the gate's own script, through World
 import sys
 import unittest
 from pathlib import Path
@@ -24,7 +26,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from test_merge_gate_current_main_wiring import (  # noqa: E402
-    H, ON, QA, UNIT_RED, World, approve, verifier_fail,
+    H, MIGRATION_PR, ON, QA, UNIT_RED, World, approve, verifier_fail,
 )
 from test_merge_gate_onboard_branch import gate_job_runs, shell_admits  # noqa: E402
 
@@ -49,7 +51,9 @@ class SetWorld(World):
         self.log.write_text("")
 
     def run(self, number, says="", exit_code=0, **kw):
-        with mock.patch.dict(os.environ, {
+        # One run of the gate, and two minutes for it.
+        limited = functools.partial(subprocess.run, timeout=120)
+        with mock.patch.object(subprocess, "run", limited), mock.patch.dict(os.environ, {
                 "SET_LOG": str(self.log), "SET_SAYS": says, "SET_EXIT": str(exit_code)}):
             return self.evaluate(number, **kw)
 
@@ -115,6 +119,16 @@ class TheHolderIsBehindTest(unittest.TestCase):
         ev = w.run(246, "set=formed\npull=900\n")
         self.assertEqual(w.asked, [])
         self.assertEqual(len(ev.updates), 1, ev.explain())
+
+    def test_a_refresh_for_any_other_reason_is_never_a_set(self):
+        w = SetWorld(self, declaration={**SETS_ON, "require_current_main": False})
+        w.check_lines = False
+        w.open_pr(246, H)
+        w.comment(246, approve(H))
+        w.land_on_main(245, files=[{"filename": "migrations/0002_main.py", "status": "added"}])
+        ev = w.run(246, "set=formed\npull=900\n", pr_files=MIGRATION_PR)
+        self.assertEqual(w.asked, [], ev.explain())
+        self.assertTrue(any("update-branch" in " ".join(c) for c in ev.calls), ev.explain())
 
     def test_one_already_on_the_latest_main_merges_at_once(self):
         w = SetWorld(self)

@@ -262,6 +262,16 @@ def test_the_waiting_join_the_leader_on_one_branch_and_one_draft(hub, gate):
         assert f"| #{n} | `{head}` |" in made["body"]
 
 
+def test_a_leader_that_moved_on_makes_no_set(hub, gate):
+    asked = hub.pull(9)
+    hub.pull(3)
+    head = hub.pulls[9]["head"]["sha"] = hub.commit([asked], "more")
+    hub.checks[head] = GREEN
+    answer = sets(hub, gate).form(9, asked)
+    assert answer["set"] == "none" and asked in answer["reason"]
+    assert hub.writes == []
+
+
 def test_the_line_is_by_who_has_waited_longest(hub, gate):
     hub.pull(9)
     hub.pull(3)
@@ -523,6 +533,13 @@ def test_switched_off_while_it_runs_drops_it(hub, gate):
     nothing_landed(hub, pull, answer, start)
 
 
+def test_switched_off_it_is_dropped_before_its_checks_finish(hub, gate):
+    pull, _ = formed(hub, gate, 3)
+    answer = land(hub, gate, pull, declaration={"require_current_main": True})
+    nothing_landed(hub, pull, answer, hub.refs["main"])
+    assert "switched off" in answer["reason"] and gate.checked == []
+
+
 def test_a_commit_somebody_added_to_its_branch_never_lands(hub, gate):
     pull, tip = formed(hub, gate, 3)
     start = hub.refs["main"]
@@ -544,6 +561,14 @@ def test_a_look_alike_nobody_here_opened_is_left_alone(hub, gate):
     hub.pull(3, branch="bot/merge-set", author="someone")
     hub.checks[hub.pulls[3]["head"]["sha"]] = GREEN
     assert land(hub, gate, 3)["set"] == "none"
+    assert hub.writes == []
+
+
+def test_a_set_is_only_ever_from_this_repo(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip] = GREEN
+    hub.pulls[pull]["head"]["repo"] = {"full_name": "other/shop"}
+    assert land(hub, gate, pull)["set"] == "none"
     assert hub.writes == []
 
 
@@ -657,6 +682,21 @@ def test_an_approval_that_arrives_then_changes_nothing(hub, gate):
         return ask(number)
     gate.check = check
     assert land(hub, gate, pull)["set"] == "landed"
+
+
+def test_reviews_that_keep_changing_land_nothing(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    start, ask = hub.refs["main"], gate.check
+    hub.checks[tip] = GREEN
+
+    def check(number):
+        hub.say(number, f"🔎 QA Critic — VERDICT: APPROVE @{hub.pulls[number]['head']['sha']}")
+        return ask(number)
+    gate.check = check
+    answer = land(hub, gate, pull)
+    nothing_landed(hub, pull, answer, start)
+    assert "keep changing" in answer["reason"]
+    assert gate.checked == [9, 3] * (1 + run.MOST_LOOKS), "it stops asking"
 
 
 def test_it_lands_only_while_its_leader_holds_the_slot(hub, gate):
@@ -925,6 +965,19 @@ def test_a_red_set_tests_its_first_half_again(hub, gate):
     assert "CI" in hub.notes[7][-1]["body"]
 
 
+@pytest.mark.parametrize("change", ["closed", "a new commit"])
+def test_a_first_half_that_changed_is_not_made_again(hub, gate, change):
+    pull, tip = formed(hub, gate, 3, 7, 5)
+    hub.checks[tip] = RED
+    if change == "closed":
+        hub.pulls[3]["state"] = "closed"
+    else:
+        hub.pulls[3]["head"]["sha"] = hub.commit([], "more")
+    answer = land(hub, gate, pull)
+    assert answer["set"] == "split" and answer["members"] == [] and answer["nudge"] == 9
+    assert hub.wrote("POST", "merges") == []
+
+
 def test_the_rest_go_alone_until_they_change(hub, gate):
     pull, tip = formed(hub, gate, 3, 7, 5)
     hub.checks[tip] = RED
@@ -1010,6 +1063,68 @@ def test_when_neither_step_works_it_waits_and_says_so(hub, gate, capsys):
     said = capsys.readouterr().err
     assert f"pulls/{pull}" in said and "git/refs/heads/bot/merge-set" in said
     assert hub.said(9, run.DROPPED) == []
+
+
+# ---------------------------------------------------------------------------
+# The programs it starts
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def few_programs(monkeypatch):
+    """Each program started here has ten seconds, and a test starts at most four."""
+    start, started = run.subprocess.run, []
+
+    def limited(argv, **kw):
+        started.append(argv)
+        assert len(started) <= 4, started
+        return start(argv, **{**kw, "timeout": 10})
+    monkeypatch.setattr(run.subprocess, "run", limited)
+
+
+@pytest.fixture
+def the_script(tmp_path, few_programs):
+    """The gate's script, played by the lines a test gives it."""
+    script = tmp_path / "gate.sh"
+
+    def says(lines):
+        script.write_text(lines + "\n")
+        return run.GateScript(str(script), str(tmp_path), REPO, None)
+    return says
+
+
+SAYS_MERGE = 'echo merge > "$MERGE_SET_SAYS"'
+
+
+def test_no_answer_now_is_no_answer_whatever_it_said_before(the_script):
+    assert the_script(SAYS_MERGE).check(3) == "merge"
+    assert the_script("exit 0").check(3) == ""
+
+
+def test_an_answer_from_a_script_that_failed_is_none(the_script):
+    assert the_script(SAYS_MERGE + "; exit 1").check(3) == ""
+
+
+def test_only_a_member_finished_again_is_marked_so(the_script, tmp_path):
+    gate = the_script('echo "$MERGE_SET_MODE $PR again=${MERGE_SET_AGAIN:-no}"'
+                      f' >> "{tmp_path}/log"')
+    gate.finish(3)
+    gate.finish(3, {"SHA": "abc"})
+    assert (tmp_path / "log").read_text().splitlines() == [
+        "finish 3 again=no", "finish 3 again=yes"]
+
+
+@pytest.mark.parametrize("path, token", [
+    (f"repos/{REPO}/actions/runs?head_sha=abc", "the workflow's"),
+    (f"repos/{REPO}/pulls/3", "the bot's")])
+def test_only_a_read_of_actions_uses_the_workflows_own_token(
+        tmp_path, monkeypatch, few_programs, path, token):
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/sh\nprintf \'{"token": "%s"}\' "$GH_TOKEN"\n')
+    gh.chmod(0o755)  # nosec B103 — a test stub on PATH
+    monkeypatch.setenv("PATH", f"{tmp_path}{run.os.pathsep}{run.os.environ['PATH']}")
+    monkeypatch.setenv("GH_TOKEN", "the bot's")
+    monkeypatch.setenv("WORKFLOW_TOKEN", "the workflow's")
+    assert run.GitHub().get(path) == {"token": token}
 
 
 # ---------------------------------------------------------------------------
