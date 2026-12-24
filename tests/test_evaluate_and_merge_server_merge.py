@@ -494,7 +494,8 @@ class TheScriptTest(unittest.TestCase):
 
     def test_the_guard_comes_after_proceed_and_before_the_advance_and_the_merge(self):
         proceed = self.code_index(lambda ln: '[ "$REFRESH" = "proceed" ]' in ln)[0]
-        advance = self.code_index(lambda ln: "linear_ops.py advance" in ln)[0]
+        # The merge's own advance: the one before it finishes a member of a set (DRE-12939).
+        advance = self.code_index(lambda ln: "linear_ops.py advance" in ln, proceed)[0]
         merge = self.code_index(lambda ln: "gh pr merge" in ln)[0]
         between = [g for g in self.guard_calls() if proceed < g < advance]
         self.assertEqual(len(between), 1, self.guard_calls())
