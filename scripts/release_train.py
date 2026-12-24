@@ -322,6 +322,11 @@ WAIT_JOB_PREFIX = "Wait until"
 #: in Foundry first. Every other caller still matches the exact minute; when it
 #: is proven this set goes, and so does the exact match.
 ONE_WAIT_REPOS = frozenset({"dreadnought-foundry/foundry"})
+#: How long past its minute a run may still be "waiting" and be relied on: it
+#: is queued for a machine. Past that it is stuck — GitHub left runs queued for
+#: ever after its December 7 outage — and one stuck run must not stand in for
+#: every wait that follows. A wrong guess costs one extra wait.
+STUCK_AFTER_MINUTES = 5
 
 #: The two ways a stub refuses a re-arm, named once so the line and the test
 #: agree on the words.
@@ -1846,7 +1851,8 @@ _WAIT_JOB_MINUTE = re.compile(rf"{WAIT_JOB_PREFIX} (\S+)")
 
 
 def armed_run(runs, not_before: str, own_run_id=None, *,
-              or_earlier: bool = False) -> ArmedRun | None:
+              or_earlier: bool = False,
+              now: datetime | None = None) -> ArmedRun | None:
     """An in-flight run already armed for `not_before`, found by the minute in
     its wait job's name — the COLLAPSE rule for re-arms: two no-ops inside one
     spacing window name the same minute, and the second finds the first's run
@@ -1858,8 +1864,10 @@ def armed_run(runs, not_before: str, own_run_id=None, *,
     before `not_before`, the first to wake when there are several. It decides
     every surface afresh, and re-arms for the exact minute if one still holds.
     Only a run whose wait is unfinished counts then: one that has moved on to
-    deciding may have read the default branch already."""
+    deciding may have read the default branch already. And one that is
+    `STUCK_AFTER_MINUTES` past its minute at `now` is stuck, not waiting."""
     wanted = parse_not_before(not_before)
+    stuck = (now or _now()) - timedelta(minutes=STUCK_AFTER_MINUTES)
     waiting = []
     for run in runs or ():
         if run.get("status") == "completed":
@@ -1871,7 +1879,7 @@ def armed_run(runs, not_before: str, own_run_id=None, *,
             at = parse_not_before(named.group(1)) if named else None
             if at is None or wanted is None:
                 continue
-            if at == wanted or (or_earlier and at < wanted):
+            if at == wanted or (or_earlier and stuck <= at < wanted):
                 waiting.append(ArmedRun(at, run.get("html_url") or "an in-flight run"))
     return min(waiting, key=lambda armed: armed.at, default=None)
 
@@ -3676,7 +3684,10 @@ def render_markdown() -> str:
         + " first.** There a run still waiting for that minute *or an earlier "
         "one* is enough, so the project keeps one waiting run. It decides every "
         "surface afresh when it wakes and re-arms for the exact minute if one "
-        "still holds. A run whose wait has ended doesn't count."
+        "still holds. A run whose wait has ended doesn't count, nor does one "
+        f"more than {STUCK_AFTER_MINUTES} minutes past its time, which is stuck. "
+        "With one wait, canceling it by hand leaves nothing to wake the train "
+        "until the next finished CI run or the morning cron."
     )
     w("")
     w(
@@ -3933,7 +3944,7 @@ def _re_arm(args, data, planned, now) -> tuple:
     try:
         waiting = armed_run(fetch_armed_runs(args.repo, args.workflow), not_before,
                             own_run_id=os.environ.get("GITHUB_RUN_ID"),
-                            or_earlier=args.repo in ONE_WAIT_REPOS)
+                            or_earlier=args.repo in ONE_WAIT_REPOS, now=now)
     except RuntimeError as err:
         waiting = None
         unread = (f" (the in-flight runs could not be read — {err}; dispatched "
