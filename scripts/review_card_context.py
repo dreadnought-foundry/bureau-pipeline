@@ -58,7 +58,8 @@ one thing on the page it can rely on.
 
 DRE-5512 appends a THIRD block, last, to every PR whose head owes a `What's
 new:` line (`whats_new.required_for(branch)` — dependabot/, repair/ and bot/
-heads get nothing): what the body's line reads as, the four rules the critic
+heads get nothing): what each of the body's lines reads as (a body can carry
+several, DRE-12678), the four rules the critic
 applies to a sentence, and the fix shape — the line in the body, then one
 empty commit (standards/whats-new.md, DRE-5632). The reading is machine
 output and enters unfenced like the act-consumer block; everything somebody
@@ -116,7 +117,7 @@ import sys
 
 import untrusted_tags
 from sanitize_untrusted import _write_output, sanitize_body
-from whats_new import NoLineError, WhatsNewError, check_wording, enforced_for, parse_line, required_for
+from whats_new import NoLineError, WhatsNewError, check_wording, enforced_for, parse_lines, required_for
 
 # Same sentinels as card text (repair_context.py's pattern) — reusing them
 # means sanitize_body's defang regex already catches spoofs, and the
@@ -405,7 +406,7 @@ _WHATS_NEW_DATA = (
 
 
 def _whats_new_block(branch, pr_body) -> list[str]:
-    """What the body's `What's new:` line reads as, or nothing (DRE-5512).
+    """What the body's `What's new:` lines read as, or nothing (DRE-5512).
 
     Nothing for a head that owes no line. The reading, the rules and the fix
     are ours and enter unfenced; every piece of text somebody wrote enters
@@ -415,7 +416,7 @@ def _whats_new_block(branch, pr_body) -> list[str]:
         return []
     lines = ["", _WHATS_NEW_HEADER]
     try:
-        entry = parse_line(pr_body or "")
+        entries = parse_lines(pr_body or "")
     except WhatsNewError as error:
         if not isinstance(error, NoLineError):
             # A line somebody wrote is judged whatever the cutover says. The
@@ -433,9 +434,21 @@ def _whats_new_block(branch, pr_body) -> list[str]:
             return [*lines, _WHATS_NEW_MISSING_OFF]
         return [*lines, _WHATS_NEW_MISSING_ON, *_WHATS_NEW_FIX]
 
-    if entry is None:
+    if not entries:
         return [*lines, "the body says none", _WHATS_NEW_NONE_RULE, *_WHATS_NEW_FIX]
 
+    if len(entries) == 1:
+        lines += _whats_new_reading(entries[0], "the line parses:")
+    else:
+        lines.append(f"the body carries {len(entries)} lines and each one parses; "
+                     "judge every one of them")
+        for number, entry in enumerate(entries, 1):
+            lines += _whats_new_reading(entry, f"line {number} of {len(entries)}:")
+    return [*lines, *_WHATS_NEW_RULES, *_WHATS_NEW_FIX]
+
+
+def _whats_new_reading(entry, lead: str) -> list[str]:
+    """One parsed line: what it reads as, unfenced, and its words, fenced."""
     problems = check_wording(entry.title)
     sentence = [entry.title]
     if entry.body:
@@ -443,8 +456,7 @@ def _whats_new_block(branch, pr_body) -> list[str]:
     if entry.open is not None:
         sentence.append(f"(open: {entry.open})")
     return [
-        *lines,
-        "the line parses:",
+        lead,
         f"  kind: {entry.kind}",
         f"  audience: {entry.audience}",
         "  open: " + ("none" if entry.open is None
@@ -453,8 +465,6 @@ def _whats_new_block(branch, pr_body) -> list[str]:
           or ["  no mechanical wording problems in the first sentence"]),
         "The sentence as written " + _WHATS_NEW_DATA,
         *_fenced(" ".join(sentence)),
-        *_WHATS_NEW_RULES,
-        *_WHATS_NEW_FIX,
     ]
 
 

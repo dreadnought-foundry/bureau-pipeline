@@ -159,6 +159,20 @@ class TestTheHold:
         assert_whats_new_hold(d)
         assert "changed" in d.reason
 
+    def test_several_good_lines_merge(self, cutover):
+        body = GOOD_BODY + "What's new: new, admins: Admins can export the log.\n"
+        assert decide(body=body).action == "merge"
+
+    def test_a_wrong_second_line_is_held_and_quoted(self, cutover):
+        d = decide(body=GOOD_BODY + BAD_KIND_BODY)
+        assert_whats_new_hold(d)
+        assert "changed, everyone: X." in d.reason
+
+    def test_none_beside_a_real_line_is_held(self, cutover):
+        d = decide(body=GOOD_BODY + NONE_BODY)
+        assert_whats_new_hold(d)
+        assert "remove one of them" in d.reason
+
     def test_wording_is_not_judged_here(self, cutover):
         """A parseable line naming a card number is the critic's finding."""
         body = "What's new: fixed, everyone: DRE-5484 no longer crashes.\n"

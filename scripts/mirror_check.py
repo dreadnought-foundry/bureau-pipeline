@@ -24,7 +24,11 @@ so a refused run never clones agent-bureau. Three subcommands:
   discover  names the requirement files the install step needs, and the count:
             agent-bureau's own, then this repository's `requirements-dev.txt`,
             which pins the test tools the check runs — pytest, pytest-cov and
-            pytest-asyncio (DRE-6622, DRE-6657).
+            pytest-asyncio (DRE-6622, DRE-6657). A file holding a `keel-*`
+            line is named by its copy without one, because the install caches
+            the environment and Keel's packages are private;
+            `mirror_keel_install.py` installs them in the step after
+            (DRE-12703). It also names the Python agent-bureau runs on.
   run       the check itself — writes the result file `promote_channel.py`
             reads, and the `⏱ mirror check` line to the run summary.
   card      files the one card a refusal owes in agent-bureau, or comments on
@@ -94,6 +98,7 @@ import errno
 import fnmatch
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -138,6 +143,22 @@ SKIP_DIRS = (PIPELINE_DIRNAME, ".git", "node_modules", ".venv", "venv",
 #: The requirement files the install reads, at agent-bureau's root and in every
 #: directory between it and a discovered test.
 REQUIREMENTS = "requirements*.txt"
+
+#: A requirement line naming one of Keel's private packages (DRE-12703), in any
+#: spelling pip reads as `keel-…`.
+KEEL_LINE = re.compile(r"\s*keel[-_.]+[a-z0-9]", re.IGNORECASE)
+#: A line that includes another requirement file.
+INCLUDE_LINE = re.compile(r"(\s*(?:-r|--requirement)[\s=]*)(\S+)")
+#: Put in front of a requirement file's name for its copy without Keel's lines.
+#: `REQUIREMENTS` does not match it, so a copy is never found as a file.
+KEEL_FREE_PREFIX = "keel-free."
+
+#: The Python the check's environment is built on when agent-bureau names none.
+DEFAULT_PYTHON = "3.12"
+
+#: What lets a process ask GitHub for this job's identity. The job may since
+#: DRE-12703; agent-bureau's tests are never handed it.
+IDENTITY_ENV_PREFIX = "ACTIONS_ID_TOKEN_REQUEST_"
 
 #: The check's own test tools (DRE-6622): this repository's pinned manifest,
 #: at the workspace root, installed after agent-bureau's files. agent-bureau's
@@ -342,6 +363,87 @@ def requirement_files(root: Path, tests: list[str]) -> list[str]:
     return sorted(found)
 
 
+def _requirement_lines(path: Path) -> list[tuple[str, str]]:
+    """Each requirement of a file, as written and as pip reads it: continued
+    lines joined, comments gone."""
+    lines, raw, read = [], "", ""
+    text = path.read_text(encoding="utf-8", errors="surrogateescape")
+    for line in text.splitlines(keepends=True):
+        raw += line
+        bare = re.sub(r"(^|\s)#.*$", "", line.rstrip("\r\n"))
+        if bare.endswith("\\"):
+            read += bare[:-1]
+            continue
+        lines.append((raw, (read + bare).strip()))
+        raw = read = ""
+    if raw:
+        lines.append((raw, read.strip()))
+    return lines
+
+
+def _included(path: Path, line: str) -> Path | None:
+    """The requirement file a line includes, when it is one on disk."""
+    found = INCLUDE_LINE.match(line)
+    target = path.parent / found.group(2) if found else None
+    return target if target is not None and target.is_file() else None
+
+
+def keel_lines(path: Path, _seen: tuple = ()) -> list[str]:
+    """The `keel-*` requirements a file asks for, its includes' among them."""
+    path = Path(path)
+    if path.resolve() in _seen:
+        return []
+    found = []
+    for _raw, line in _requirement_lines(path):
+        included = _included(path, line)
+        if included:
+            found += keel_lines(included, (*_seen, path.resolve()))
+        elif KEEL_LINE.match(line):
+            found.append(line)
+    return found
+
+
+def keel_free(path: Path) -> Path:
+    """The requirement file to hand the shared install (DRE-12703): `path`
+    itself when it asks for no `keel-*` package, else a copy beside it without
+    those lines, each include that holds one pointed at its own copy."""
+    path = Path(path)
+    if not keel_lines(path):
+        return path
+    kept = []
+    for raw, line in _requirement_lines(path):
+        included = _included(path, line)
+        if included and keel_lines(included):
+            name = Path(INCLUDE_LINE.match(line).group(2))
+            raw = f"-r {name.with_name(keel_free(included).name).as_posix()}\n"
+        elif not included and KEEL_LINE.match(line):
+            continue
+        kept.append(raw)
+    copy = path.with_name(KEEL_FREE_PREFIX + path.name)
+    copy.write_text("".join(kept), encoding="utf-8", errors="surrogateescape")
+    return copy
+
+
+def _python_named(directory: Path) -> str:
+    """The version a directory's `.python-version` names, or nothing."""
+    try:
+        lines = (directory / ".python-version").read_text().split()
+    except OSError:
+        return ""
+    return lines[0] if lines and re.match(r"\d+(\.\d+)*", lines[0]) else ""
+
+
+def python_version(root: Path, requirements: list[str]) -> str:
+    """The Python agent-bureau's requirements are installed on: the newest a
+    `.python-version` beside one of them names, else the root's, else
+    `DEFAULT_PYTHON` (DRE-12703)."""
+    beside = {_python_named((root / r).parent) for r in requirements} - {""}
+    if beside:
+        return max(beside, key=lambda v: [
+            int(n) for n in re.match(r"\d+(\.\d+)*", v).group().split(".")])
+    return _python_named(root) or DEFAULT_PYTHON
+
+
 # --------------------------------------------------------------------------- #
 # 2. Which file a test mirrors                                                #
 # --------------------------------------------------------------------------- #
@@ -474,7 +576,8 @@ def run_pytest(root: Path, targets: list[str], *, python: str,
         plugin_dir.mkdir()
         (plugin_dir / f"{_PLUGIN}.py").write_text(_PLUGIN_SOURCE)
         report = Path(tmp) / "report.json"
-        env = dict(os.environ)
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(IDENTITY_ENV_PREFIX)}
         env[PIPELINE_ENV] = str((root / PIPELINE_DIRNAME).resolve())
         env["BUREAU_MIRROR_REPORT"] = str(report)
         env["PYTHONPATH"] = os.pathsep.join(
@@ -916,16 +1019,14 @@ def _cmd_discover(args) -> int:
     tests = discover(root) if root.is_dir() else []
     requirements = requirement_files(root, tests) if tests else []
     prefix = args.prefix.rstrip("/") + "/" if args.prefix else ""
-    version_file = root / ".python-version"
-    version = "3.12"
-    if version_file.is_file():
-        version = version_file.read_text().strip().splitlines()[0].strip() or version
+    version = python_version(root, requirements)
+    handed = [keel_free(root / r).relative_to(root).as_posix() for r in requirements]
     print(f"mirror check: {len(tests)} tests read bureau-pipeline; "
           f"{len(requirements)} requirement file(s), and the check's own "
-          f"{TOOLS_MANIFEST}")
+          f"{TOOLS_MANIFEST}; Python {version}")
     # agent-bureau's files first, under the checkout's prefix; then this
     # repository's pinned test tools, at the workspace root (DRE-6622).
-    manifests = [prefix + r for r in requirements] + [TOOLS_MANIFEST]
+    manifests = [prefix + r for r in handed] + [TOOLS_MANIFEST]
     _output({
         "count": str(len(tests)),
         "requirements": "\n".join(manifests),

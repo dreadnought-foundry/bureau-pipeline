@@ -151,6 +151,14 @@ form product CI writes it. The role admits only repositories foundry's
 entry there plus the variable. A refused sign-in is one line in the run, and
 the run goes on without the variable.
 
+bureau-pipeline's own mirror check signs in too (DRE-12703). Before `stable`
+moves, `promote-channel.yml` runs `scripts/mirror_keel_install.py`, which
+assumes `keel-read-dreadnought-foundry-ci` from the run's OIDC token and
+installs the `keel-*` packages agent-bureau pins. It reads the registry's
+account and region from agent-bureau's `scripts/keel_registry_settings.py`,
+because bureau-pipeline is public, and it writes the token nowhere: no later
+step has it (`docs/self-hosting.md`).
+
 ## 4. The environment and the role
 
 - An `infra-deploy` GitHub Environment, whose deployment rule admits only the

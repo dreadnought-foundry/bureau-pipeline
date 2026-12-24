@@ -259,6 +259,34 @@ def test_a_sentence_without_an_open_path_says_so(either_rule):
     assert "open: none" in outside
 
 
+# ── several lines (DRE-12678) ────────────────────────────────────────────────
+
+
+def test_every_line_is_shown_with_its_own_reading(either_rule):
+    body = (WELL_FORMED + BAD_WORDING
+            + "What's new: new, admins: Admins can now export the audit log.\n")
+    block = _block(_context(body))
+    outside = _outside_fence(block)
+    assert "3 lines" in outside
+    kinds = [outside.index(f"kind: {kind}") for kind in ("improved", "fixed", "new")]
+    assert kinds == sorted(kinds), "in the order written"
+    assert outside.index("card number DRE-5484") > kinds[1]
+    assert outside.index("card number DRE-5484") < kinds[2]
+    for sentence in ("Searching a document now finds words inside tables.",
+                     "Fixed DRE-5484 in the loader PR.",
+                     "Admins can now export the audit log."):
+        assert sentence in block
+        assert sentence not in outside
+    assert outside.count(THE_FOUR_RULES[0]) == 1
+
+
+def test_a_wrong_line_among_several_is_quoted_inside_the_fence(either_rule):
+    block = _block(_context(WELL_FORMED + UNPARSABLE))
+    assert "the line does not parse" in block
+    assert "sideways, everyone: Something happened." in _fenced(block)
+    assert "sideways" not in _outside_fence(block)
+
+
 # ── which heads get the block ────────────────────────────────────────────────
 
 

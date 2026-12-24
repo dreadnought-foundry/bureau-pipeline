@@ -5,8 +5,8 @@ WHY
 ---
 A person who uses a product learns what changed from one file per release,
 `whats-new.json`, published beside the product's tag (`standards/whats-new.md`).
-Every entry in it was written once, as the `What's new:` line of the pull
-request that made the change. This module is the collector: it reads the lines
+Every entry in it was written once, as a `What's new:` line of the pull
+request that made the change; a pull request can carry several (DRE-12678). This module is the collector: it reads the lines
 of the pull requests a release carries, drops the `none`s, assembles the
 document, validates it with `whats_new.validate`, and publishes it as the
 `whats-new.json` asset of the tag's GitHub Release. The train's after-release
@@ -20,9 +20,10 @@ The same walk the Linear release uses — `release_linear.surface_filter` and
 carries. Each change's subject names its pull request: `Merge pull request #n
 from …` (the gate merges with `--merge`) or a trailing `(#n)` on a squash. A
 change naming none is skipped by its sha as `uncarded`. Each pull request is
-read once with `gh api`; its line is collected unless the branch owes none
-(`exempt`), the line says `none`, there is no line (`no line`), it does not
-parse, or its title fails the wording check — every one of those is named in a
+read once with `gh api`; its lines are collected, in the order written, unless
+the branch owes none (`exempt`), the body says `none`, there is no line (`no
+line`) or a line does not parse. A line whose title fails the wording check is
+left out alone and the others stay. Every one of those is named in a
 printed line and none of them is fatal: a pull request merged before the gate
 existed is ordinary. A pull request GitHub will not read — a 404, a 502, a
 `(#n)` that names an issue — is skipped the same way, as `unreadable`, and the
@@ -113,7 +114,7 @@ from gh_read_retry import is_rate_limit_refusal  # noqa: E402
 from release_linear import changes_since, surface_filter  # noqa: E402
 from usage_reading import card_from_ref  # noqa: E402 — the one `agent/DRE-<n>-…` pattern
 from whats_new import (  # noqa: E402
-    Entry, WhatsNewError, check_wording, parse_line, required_for, validate)
+    NoLineError, WhatsNewError, check_wording, parse_lines, required_for, validate)
 
 #: Opens every line this module prints, inside the train's own `[surface]`.
 TAG = "whats-new"
@@ -135,7 +136,6 @@ WALK_CAP = 30
 _MERGE_SUBJECT = re.compile(r"^Merge pull request #(\d+) from ")
 _SQUASH_SUBJECT = re.compile(r"\(#(\d+)\)\s*$")
 _FORBIDDEN_ANSWER = re.compile(r"not accessible by integration", re.I)
-_NO_LINE = "no `What's new:` line"
 
 
 class Forbidden(RuntimeError):
@@ -259,25 +259,33 @@ def _since(base: str, reached_over) -> str:
 
 
 def judge(head: str, body: str) -> tuple:
-    """`(entry, None)` for a sentence to publish, `(None, reason)` otherwise."""
+    """`(entries, reasons)`: the sentences to publish, in the order written,
+    and why anything was left out — one reason for the whole pull request, or
+    one per line whose title fails the wording check."""
     if not required_for(head):
-        return None, "exempt"
+        return [], ["exempt"]
     try:
-        entry = parse_line(body)
+        parsed = parse_lines(body)
+    except NoLineError:
+        return [], ["no line"]
     except WhatsNewError as error:
-        if _NO_LINE in error.problem:
-            return None, "no line"
-        return None, f"does not parse: {error.problem}"
-    if entry is None:
-        return None, "none"
-    problems = check_wording(entry.title)
-    if problems:
-        return None, f"wording: {' '.join(problems)}"
-    return entry, None
+        return [], [f"does not parse: {error.problem}"]
+    if not parsed:
+        return [], ["none"]
+    entries, reasons = [], []
+    for entry in parsed:
+        problems = check_wording(entry.title)
+        if problems:
+            which = f"{entry.title!r} — " if len(parsed) > 1 else ""
+            reasons.append(f"wording: {which}{' '.join(problems)}")
+        else:
+            entries.append(entry)
+    return entries, reasons
 
 
 def collect(changes, *, repo: str, run, env, out) -> tuple:
-    """`(entries, skipped)` for the changes, newest change first."""
+    """`(entries, skipped)` for the changes, newest change first; one pull
+    request's entries keep the order they were written in."""
     entries, skipped, seen = [], [], set()
     for sha, message in reversed(list(changes)):
         number = pull_request_number(message)
@@ -294,16 +302,17 @@ def collect(changes, *, repo: str, run, env, out) -> tuple:
             skipped.append((number, f"unreadable: {error}"))
             out(f"{TAG}: #{number} skipped — unreadable: {error}")
             continue
-        entry, reason = judge(pull["head"], pull["body"])
-        if entry is None:
+        said, reasons = judge(pull["head"], pull["body"])
+        for reason in reasons:
             skipped.append((number, reason))
             out(f"{TAG}: #{number} skipped — {reason}")
-            continue
         card = card_from_ref(pull["head"])
-        if card is not None:
-            entry = replace(entry, cards=(card,))
-        entries.append(entry)
-        out(f"{TAG}: #{number} collected — {entry.kind}, {entry.audience}: {entry.title}")
+        for entry in said:
+            if card is not None:
+                entry = replace(entry, cards=(card,))
+            entries.append(entry)
+            out(f"{TAG}: #{number} collected — {entry.kind}, {entry.audience}: "
+                f"{entry.title}")
     return entries, skipped
 
 
@@ -354,7 +363,7 @@ def write(*, data, surface_name: str, repo: str, repo_root, version: str,
     """Collect this release's sentences and publish them. NEVER raises.
 
     Returns `{"items", "skipped", "url", "problem"}`: `items` the published
-    item dicts, `skipped` one `(number_or_sha, reason)` per change left out,
+    item dicts, `skipped` one `(number_or_sha, reason)` per change or line left out,
     `url` the release's URL or None, `problem` None or the first thing that
     went wrong. `dry_run` prints the document and publishes nothing.
     """
