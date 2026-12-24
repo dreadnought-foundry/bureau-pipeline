@@ -690,7 +690,8 @@ if [ "$MERGE_SET_MODE" = finish ]; then
   . "$MERGE_SET_FACTS"
   CURRENT_MAIN=off
   : > /tmp/merge-error.txt
-  [ -n "$CARD" ] && python3 .bureau-pipeline/scripts/linear_ops.py advance "$CARD" "In Review" "In Progress" --not-epic || true
+  . .bureau-pipeline/scripts/merge_set_steps.sh
+  set_member_moves_its_card
   merged
 fi
 
@@ -719,20 +720,8 @@ STATE=$(pr_field state)
 # It is landed or taken apart by merge_set_run.py, and nothing below ever runs for it. A
 # failure stops the step, and the sweep asks again.
 if [ "$BRANCH" = bot/merge-set ] && [ -z "$MERGE_SET_MODE" ]; then
-  python3 .bureau-pipeline/scripts/merge_set_run.py land \
-    --repo "$REPO_FULL" --pr "$PR" --base "$(pr_field baseRefName)" --qa-login "$QA_LOGIN" \
-    --declaration-file .github/bureau/merge-recheck.json \
-    --script "$0" --scratch /tmp/ > /tmp/merge-set.txt
-  sed 's/^/merge set: /' /tmp/merge-set.txt
-  echo "current-main: set #$PR — $(grep -m1 '^set=' /tmp/merge-set.txt | cut -d= -f2- || true)"
-  NUDGE=$(grep -m1 '^nudge=' /tmp/merge-set.txt | cut -d= -f2- || true)
-  if [[ "$NUDGE" =~ ^[1-9][0-9]*$ ]]; then
-    GATE_WF=merge-gate.yml
-    [ "$REPO_FULL" = "dreadnought-foundry/bureau-pipeline" ] && GATE_WF=self-merge-gate.yml
-    # The workflow's own token: the qa-bot App has no Actions permissions.
-    GH_TOKEN="$WORKFLOW_TOKEN" gh workflow run "$GATE_WF" --repo "$REPO_FULL" -f pr_number="$NUDGE" \
-      || echo "merge set: #$NUDGE was not sent back to the gate; the sweep sends it"
-  fi
+  . .bureau-pipeline/scripts/merge_set_steps.sh
+  land_the_set
   exit 0
 fi
 # The pipeline's own branches, as literals (DRE-2426 keeps this set and reconcile's one).
