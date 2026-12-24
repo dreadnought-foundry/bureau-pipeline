@@ -782,9 +782,12 @@ def _refusal(slack, capsys, body, hook=MOBILE_HOOK):
     "/SERVICES/t0aaaa/b0bbbb/MADEUPVALUE",
     "madeupvalue",
 ], ids=["whole", "path", "json", "encoded", "case", "last-part"])
-@pytest.mark.parametrize("pad", [0, 170], ids=["short", "at-the-cut"])
-def test_a_refusal_never_repeats_any_part_of_the_address(slack, capsys, said, pad):
+@pytest.mark.parametrize("cut", [False, True], ids=["short", "at-the-cut"])
+def test_a_refusal_never_repeats_any_part_of_the_address(slack, capsys, said, cut):
     hook = "https://hooks.slack.com/services/T0AAAA/B0BBBB/madeupvalue"
+    # Six characters into the last part is where the quoted reason ends.
+    before = len(" no_team for ") + said.lower().rindex("madeupvalue") + 6
+    pad = release_slack.MOST_REASON - before if cut else 0
     line = _refusal(slack, capsys, "x" * pad + f" no_team for {said} today", hook)
     assert "HTTP 403: " in line and "no_team" in line, line
     for part in ("T0AAAA", "B0BBBB", "madeup"):
