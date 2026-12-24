@@ -44,6 +44,7 @@ class Hub:
         self.runs: list | None = []
         self.conflicts, self.broken, self.writes = set(), set(), []
         self.unmarked: set = set()
+        self.edited: dict = {}  # a comment's id, and when it was edited
         self.refs["main"] = self.commit([], "start")
 
     def commit(self, parents, message):
@@ -72,8 +73,8 @@ class Hub:
     def say(self, number, body, login=QA):
         self.count += 1
         at = f"2026-12-24T02:{self.count % 60:02d}:00Z"
-        self.notes[number].append({"id": self.count, "body": body, "user": {"login": login},
-                                   "created_at": at, "updated_at": at})
+        self.notes[number].append({"id": self.count, "node_id": f"IC_{self.count}", "body": body,
+                                   "user": {"login": login}, "created_at": at, "updated_at": at})
 
     def said(self, number, opener):
         return [c["body"] for c in self.notes[number] if c["body"].startswith(opener)]
@@ -129,6 +130,12 @@ class Hub:
         path = path.removeprefix(f"repos/{REPO}/")
         if any(b == f"{method} {path}" for b in self.broken):
             raise run.GitHubError(502, path)
+        if (method, path) == ("POST", "graphql"):  # a read: when each comment was edited
+            assert "lastEditedAt" in body["query"]
+            known = {c["node_id"] for notes in self.notes.values() for c in notes}
+            return {"data": {"nodes": [
+                {"id": i, "lastEditedAt": self.edited.get(i)} if i in known else None
+                for i in body["variables"]["ids"]]}}
         self.writes.append((method, path, body))
         if (method, path) == ("POST", "git/refs"):
             name = body["ref"].removeprefix("refs/heads/")
@@ -141,7 +148,7 @@ class Hub:
                 raise run.GitHubError(409, "Merge conflict")
             made = self.commit([self.refs[body["base"]], body["head"]], body["commit_message"])
             self.refs[body["base"]] = made
-            return {"sha": made}
+            return {"sha": made, "parents": self.commits[made]["parents"]}
         if (method, path) == ("POST", "pulls"):
             number = 9000 + len(self.pulls)
             self.pulls[number] = {
@@ -693,7 +700,8 @@ def test_the_commit_recorded_is_the_one_the_merge_answered_with(hub, gate):
     assert hub.said(pull, run.MADE)[0].startswith(run.MADE + tip)
 
 
-@pytest.mark.parametrize("change", ["another commit", "no record", "edited", "someone's"])
+@pytest.mark.parametrize("change", ["another commit", "no record", "edited", "someone's",
+                                    "a login like the bot's"])
 def test_nothing_but_the_recorded_commit_lands(hub, gate, change):
     pull, tip = formed(hub, gate, 3)
     start, note = hub.refs["main"], hub.notes[pull][0]
@@ -704,11 +712,83 @@ def test_nothing_but_the_recorded_commit_lands(hub, gate, change):
     elif change == "no record":
         hub.notes[pull].clear()
     elif change == "edited":
-        note["updated_at"] = "2026-12-24T02:59:59Z"
+        hub.edited[note["node_id"]] = note["created_at"]
     else:
-        note["user"]["login"] = "someone"
+        note["user"]["login"] = "someone" if change == "someone's" else QA.removesuffix("[bot]")
     hub.checks[tip] = GREEN
     nothing_landed(hub, pull, land(hub, gate, pull), start)
+
+
+def test_an_unread_record_waits(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    start = hub.refs["main"]
+    hub.checks[tip] = GREEN
+    hub.broken.add("POST graphql")
+    assert land(hub, gate, pull)["set"] == "waiting"
+    assert hub.refs["main"] == start and hub.writes == []
+
+
+def test_a_set_is_the_gates_own_by_its_whole_login(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip] = GREEN
+    hub.pulls[pull]["user"]["login"] = QA.removesuffix("[bot]")
+    assert land(hub, gate, pull)["set"] == "none"
+    assert hub.writes == []
+
+
+def merging(hub, head, before=None, after=None):
+    """`before` runs just before GitHub merges `head`, and `after` changes its answer."""
+    send = hub.send
+
+    def changed(method, path, body):
+        this = path.endswith("/merges") and body["head"] == head
+        if this and before:
+            before()
+        answer = send(method, path, body)
+        return after(answer) if this and after else answer
+    hub.send = changed
+
+
+def one_more_on_the_branch(hub):
+    hub.refs["bot/merge-set"] = hub.commit([hub.refs["bot/merge-set"]], "one more")
+
+
+def no_set_is_left(hub, answer, start):
+    assert answer["set"] == "none", answer
+    assert "bot/merge-set" not in hub.refs and hub.refs["main"] == start
+    assert not [p for p in hub.pulls.values() if p["head"]["ref"] == "bot/merge-set"]
+
+
+@pytest.mark.parametrize("number", [9, 3, 7])
+def test_each_merge_is_made_on_the_one_before_it(hub, gate, number):
+    """The first is made on `main`'s tip."""
+    heads = {n: hub.pull(n) for n in (9, 3, 7)}
+    start = hub.refs["main"]
+    merging(hub, heads[number], before=lambda: one_more_on_the_branch(hub))
+    no_set_is_left(hub, form(hub, gate), start)
+
+
+@pytest.mark.parametrize("parents", [
+    lambda was, other: [was[0], {"sha": other}], lambda was, other: was[:1],
+    lambda was, other: [*was, {"sha": other}], lambda was, other: was[::-1],
+    lambda was, other: None,
+], ids=["another head", "one parent", "three parents", "the other way round", "not said"])
+def test_each_merge_is_of_exactly_its_members_head(hub, gate, parents):
+    hub.pull(9)
+    head, start = hub.pull(3), hub.refs["main"]
+    merging(hub, head, after=lambda answer: {
+        **answer, "parents": parents(answer["parents"], start)})
+    no_set_is_left(hub, form(hub, gate), start)
+
+
+def test_a_first_half_is_made_again_by_the_same_rule(hub, gate):
+    pull, tip = formed(hub, gate, 3, 7, 5)
+    hub.checks[tip] = RED
+    merging(hub, hub.pulls[3]["head"]["sha"], before=lambda: one_more_on_the_branch(hub))
+    answer = land(hub, gate, pull)
+    assert answer["set"] == "split" and answer["members"] == [] and answer["nudge"] == 9
+    assert "bot/merge-set" not in hub.refs
+    assert [len(hub.said(n, run.DROPPED)) for n in (9, 3)] == [1, 1]
 
 
 def test_a_record_that_does_not_post_leaves_no_set(hub, gate):

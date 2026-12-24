@@ -86,7 +86,8 @@ class GitHub:
 
     def say(self, number, body, by=None):
         said = self.pull(number)["comments"]
-        said.append({"id": len(said) + 1, "user": {"login": by or self.now["gate"]}, "body": body,
+        said.append({"id": len(said) + 1, "node_id": f"IC_{number}_{len(said) + 1}",
+                     "user": {"login": by or self.now["gate"]}, "body": body,
                      "created_at": self.clock, "updated_at": self.clock})
         return said[-1]
 
@@ -210,6 +211,8 @@ class GitHub:
         if "--slurp" in argv:  # every page, as a list of pages; one here always holds them all
             return [self.gh([a for a in argv if a not in ("--slurp", "--paginate")])]
         method, path, fields = read_call(argv[1:], stdin)
+        if (method, path) == ("POST", "graphql"):
+            return self.when_edited(fields)
         url = urlsplit(path.removeprefix("https://api.github.com/").lstrip("/"))
         asked = {name: values[-1] for name, values in parse_qs(url.query).items()}
         start = f"repos/{self.now['repo']}/"
@@ -349,6 +352,14 @@ class GitHub:
 
     def comments(self, given, number):
         return a_page(self.pull(number)["comments"], given)
+
+    def when_edited(self, asked):
+        """The one GraphQL question a set asks. Nobody edits a comment here."""
+        if "lastEditedAt" not in asked["query"]:
+            raise Unknown(f"graphql {asked['query']}")
+        known = {c["node_id"] for p in self.now["pulls"].values() for c in p["comments"]}
+        return {"data": {"nodes": [{"id": i, "lastEditedAt": None} if i in known else None
+                                   for i in asked["variables"]["ids"]]}}
 
     def add_comment(self, given, number):
         return self.say(number, given["body"])
