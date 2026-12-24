@@ -423,6 +423,20 @@ def test_a_long_title_is_cut_and_an_ordinary_one_is_whole(slack):
     assert f"• {'b' * most}…" in lines
 
 
+def test_a_line_of_several_sentences_posts_whole(slack):
+    """A What's new line may run to a short paragraph, and a post shows it all,
+    in the summary and in the list. Only past 600 characters is it cut."""
+    whole, long = "a" * 580, "b" * 601
+    _handoff(slack["temp"], items=[{"title": whole}, {"title": long}])
+    assert slack["run"]() == 0
+    text = _text(slack)
+    lines = _lines(text)
+    assert lines[1].endswith(f"starting with: {whole}")
+    assert f"• {whole}" in lines
+    assert f"• {'b' * 600}…" in lines
+    assert len(text) <= 40_000
+
+
 def test_a_cut_summary_is_escaped_too():
     text = release_slack.message(
         _huge(summary="<!channel> & <https://evil.example|here> " + "x " * 2000), None)
