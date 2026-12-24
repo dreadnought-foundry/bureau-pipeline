@@ -318,7 +318,7 @@ def test_a_set_an_earlier_holder_left_is_cleared_first(hub, gate):
     pull, _ = formed(hub, gate, 3)
     hub.pull(5)
     answer = form(hub, gate, leader=5)
-    assert answer["set"] == "formed" and answer["members"] == [5, 3]
+    assert answer["set"] == "formed" and answer["members"] == [5, 9, 3]
     assert hub.pulls[pull]["state"] == "closed"
 
 
