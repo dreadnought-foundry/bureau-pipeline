@@ -356,8 +356,19 @@ class Sets:
         self._send("DELETE", f"git/refs/heads/{branch}")
 
     def _take_apart(self, pull: dict) -> None:
-        self._close(pull["number"])
-        self._delete(pull["head"]["ref"])
+        """Closed, and its branch deleted. Either is enough: GitHub closes the pull request of
+        a deleted branch, and the next set deletes a branch left alone. Each that fails is
+        logged, and only both failing is an error."""
+        failed = []
+        for step, what in ((self._close, pull["number"]), (self._delete, pull["head"]["ref"])):
+            try:
+                step(what)
+            except GitHubError as e:
+                failed.append(e)
+                print(f"merge-set: #{pull['number']} was not all cleared away: {_line(e)}",
+                      file=sys.stderr)
+        if len(failed) == 2:
+            raise failed[0]
 
     def _go_alone(self, member: Any, why: str) -> None:
         """Keep it out of sets at this commit. A new commit may share again."""
@@ -507,9 +518,10 @@ class Sets:
             # The commit is the one the merge itself answered with. Only it may land.
             self._write(made["number"], f"{MADE}{at} on main's {tip}")
         except (GitHubError, ChainError):
-            self._delete(branch)
             if made:
-                self._close(made["number"])
+                self._take_apart(made)
+            else:
+                self._delete(branch)
             raise
         return {"set": "formed", "pull": made["number"],
                 "members": [m.number for m in members], "tip": tip}
