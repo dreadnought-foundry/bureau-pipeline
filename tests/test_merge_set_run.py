@@ -389,6 +389,29 @@ def test_a_website_changes_own_line_comes_first(hub, gate):
     assert "Something else" not in body
 
 
+@pytest.mark.parametrize("label", [
+    "**What's new:**", "What\u2019s new:", "**What\u2019s new:**", "What's new:",
+])
+def test_every_way_the_pipeline_reads_that_line_comes_first(hub, gate, label):
+    """The pipeline takes the line in bold and with a curly apostrophe, so a member
+    written that way is approved. Its set must open with the line too."""
+    said = "improved, everyone: The page is clearer. It loads sooner. (open: /help)"
+    hub.pull(9)
+    hub.pull(3, "docs/help/page.md", body=f"{label} {said}\r\n\r\nmore")
+    body = hub.pulls[form(hub, gate)["pull"]]["body"]
+    assert body.splitlines()[0] == f"What's new: {said}"
+
+
+@pytest.mark.parametrize("said", [
+    "", "What's new: none", "**What's new:** none", "What's new: a line that does not fit",
+])
+def test_with_no_line_the_pipeline_reads_the_set_opens_with_its_own_words(hub, gate, said):
+    hub.pull(9)
+    hub.pull(3, "website/index.html", body=said)
+    body = hub.pulls[form(hub, gate)["pull"]]["body"]
+    assert body.startswith("The merge gate is testing these 2 pull requests together")
+
+
 def test_it_names_who_approved_each_one(hub, gate):
     head = hub.pull(9)
     hub.pull(3)
