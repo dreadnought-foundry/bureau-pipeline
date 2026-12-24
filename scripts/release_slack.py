@@ -106,7 +106,7 @@ MOST_REASON = 200
 MOST_ITEMS = 10
 #: The most characters of one title, and of any other single fact, a post
 #: shows before it is cut, counted before Slack's escaping.
-MOST_TITLE = 300
+MOST_TITLE = 600
 MOST_FACT = 200
 #: The longest a post can be, escaping included: Slack cuts a longer one
 #: itself, link and all. The limits above keep every post under it.
