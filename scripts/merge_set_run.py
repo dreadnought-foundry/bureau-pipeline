@@ -22,7 +22,9 @@ Each prints `key=value` lines. `set=` is the answer:
 Nothing here can merge more than the gate would. Each member is asked about again
 just before the move, by the gate's own script, and `main` moves without force, so
 GitHub refuses the move if `main` is no longer where the test started. A call that
-fails always answers with less: no set, or no landing.
+fails always answers with less: no set, or no landing. A mistake in this file is not
+caught: `form` then refreshes the holder alone with the error in the log, and `land`
+stops the step red.
 """
 
 from __future__ import annotations
@@ -268,7 +270,7 @@ class Sets:
             return {"set": "none", "reason": "sets are switched off in this repo"}
         try:
             return self._form(leader, head)
-        except (GitHubError, ChainError, KeyError, TypeError) as e:
+        except (GitHubError, ChainError) as e:
             return {"set": "none", "reason": f"no set was made: {_line(e)}"}
 
     def _form(self, leader: int, head: str) -> dict:
@@ -422,7 +424,7 @@ class Sets:
             if pull.get("state") != "open" or not self._ours(pull):
                 return {"set": "none", "reason": f"#{number} is not an open set"}
             return self._land(pull)
-        except (GitHubError, KeyError, TypeError) as e:
+        except GitHubError as e:
             return {"set": "waiting", "reason": _line(e)}
 
     def _drop(self, pull: dict, reason: str) -> dict:
@@ -492,7 +494,7 @@ class Sets:
                 wanted.append((pull, self._candidate(pull).paths))
                 notes[member.number] = self._notes(member.number)
             return self._make(members[0].number, wanted, notes)
-        except (GitHubError, KeyError, TypeError):
+        except GitHubError:
             return {"set": "none"}
 
     def _move(self, pull: dict, members: list[Member], tested_on: str) -> dict:
@@ -525,7 +527,10 @@ class Sets:
             self._send("PATCH", f"git/refs/heads/{self.base}", {"sha": tip, "force": False})
         except GitHubError as e:
             # An error can hide a move that was made. Only `main` itself says.
-            if self._tip() != tip:
+            at = self._tip()
+            if at == tested_on:  # `main` never moved, so the same set would be refused again
+                self._go_alone(members[0], "GitHub would not move main to its tested set.")
+            if at != tip:
                 return self._drop(pull, f"GitHub refused the move: {_line(e)}")
         return self._finish(pull, members)
 
@@ -589,7 +594,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         declaration = {}  # unread is switched off: no set forms, and a waiting one is dropped
 
     def clear(number: int, head: str) -> bool:
-        return server_merge_check.decide(args.repo, args.base, head).answer == "clear"
+        answer = server_merge_check.decide(args.repo, args.base, head, server_merge_check.gh_read)
+        return answer.kind == server_merge_check.CLEAR
 
     github = GitHub()
     gate = GateScript(args.script, args.scratch, args.repo, github)

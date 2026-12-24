@@ -78,7 +78,9 @@ tested with. A set whose checks run past 45 minutes is dropped, and its leader g
 
 - **`main` must accept a direct move by the qa-bot.** Where branch protection requires a
   pull request, GitHub refuses the move, and every set would be tested and then dropped.
-  Do not switch sets on in such a repo.
+  Do not switch sets on in such a repo. Nobody loosens a protection to make sets work: a
+  protected repo needs the set's own pull request merged the ordinary way, which is not
+  built.
 - **Its CI must run on a draft pull request** from a `bot/` branch.
 - **GitHub must mark each member as merged** when `main` reaches its commit. The tests
   assume it. A trial in a sandbox repo has to show it before any repo switches sets on. A
