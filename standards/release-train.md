@@ -414,27 +414,30 @@ repository secrets and never with `inherit`, only when its surface publishes a
 phone app. A stub that passes neither hands the train empty strings and runs
 exactly as before, which is why the stub above carries neither.
 
-**The two Slack webhook secrets are optional too, and only the Slack step
-reads them (DRE-11823).** `SLACK_RELEASES_MOBILE_WEBHOOK` and
-`SLACK_RELEASES_WEB_WEBHOOK` are the Slack incoming webhooks of the product's
-release channels, one for its phone app and one for the web. They reach the
-`Post the release to Slack` step's `env:` only — not `Run the surface`, and no
-other step, job or `with:` — and nothing prints either address. A stub maps
-them, one per line from its own repository secrets and never with `inherit`,
-only for a product that wants release posts. A surface opts in by declaring
-`kind` in `release.json`: `mobile` posts with the first secret, `web` with the
-second, and a surface that declares no `kind` is never posted. Once its tag is
+**The four Slack webhook secrets are optional too, and only the Slack step
+reads them (DRE-11823, DRE-12618).** `SLACK_RELEASES_MOBILE_WEBHOOK`,
+`SLACK_RELEASES_WEB_WEBHOOK`, `SLACK_RELEASES_PACKAGE_WEBHOOK` and
+`SLACK_RELEASES_TEMPLATE_WEBHOOK` are the Slack incoming webhooks of the
+product's release channels: its phone app, the web, a library other products
+install and a template they start from. They reach the `Post the release to
+Slack` step's `env:` only — not `Run the surface`, and no other step, job or
+`with:` — and nothing prints any address. A stub maps them, one per line from
+its own repository secrets and never with `inherit`, only for a product that
+wants release posts. A surface opts in by declaring `kind` in `release.json`:
+`mobile`, `web`, `package` and `template` post with those four secrets in that
+order, and a surface that declares no `kind` is never posted. Once its tag is
 cut and verified, the post names the product, the surface, what it was, the
 tag, the publish time in PT and the release's What's-new titles, under one
 plain `Summary:` line that never says nothing changed (DRE-12132). A `mobile`
 surface's script may leave a `published.json` report beside its run log, in
-`<runner temp>/release-artifacts/<surface>/`, holding
-`{"publish": "update" | "build", "runtime_version": "<text>"}`: `update` is
-posted as a phone update with the runtime it reaches, `build` as a phone
-build, and with no readable report it is a phone release. A post that is
-refused, fails or times out never fails the release. A stub that passes
-neither gets no post, which is why the stub above carries neither. A phone
-build with one What's-new item is posted as:
+`<runner temp>/release-artifacts/<surface>/`, holding `{"publish": "update" |
+"build", "runtime_version": "<text>"}`: `update` is posted as a phone update
+with the runtime it reaches, `build` as a phone build, and with no readable
+report it is a phone release. A post that is refused, fails or times out never
+fails the release: the log quotes Slack's own refusal without the address, and
+prints only the error's type for anything else. A title longer than 600
+characters is cut there, so no post outgrows Slack's own limit. A stub that passes none gets no post, which is why the stub
+above carries none. A phone build with one What's-new item is posted as:
 
 ```
 deltasolv mobile — phone build
@@ -445,6 +448,18 @@ Published: Dec 22, 2026, 4:38 PM PT
 What changed:
 • Pause your day from Home.
 ```
+
+**A surface's script may write the summary itself (DRE-12618).** It leaves
+`<runner temp>/release-artifacts/<surface>/summary.md`: plain text, a few
+lines, whatever the surface's `kind`. The train reads it once, after the tag is
+verified, and shows the same text in two places: the Slack post, in place of
+the built `Summary:` line and the `What changed:` list, and the tag's GitHub release page, which it creates
+when the tag has none. Notes already on that page are kept below it. In the
+post Slack's control characters are escaped, and a summary longer than
+1,500 characters is cut there with a link to the page. The page is public to
+everyone who can read the repository, so the file never holds a secret. With
+no file, both are as before. An unreadable or empty file, or a page GitHub
+refuses, is one log line and never fails the release.
 
 **The worker App pair is optional too, and it is what lets a tag cover a
 workflow change (DRE-5949).** `BUREAU_APP_ID` and `BUREAU_APP_PRIVATE_KEY` are

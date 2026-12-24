@@ -565,19 +565,24 @@ SCHEMA: tuple[Field, ...] = (
           "refused, naming the surface and the value, before a release or "
           "deploy job starts.",
           optional=True),
-    Field("kind", "`mobile` or `web`",
+    Field("kind", release_slack.KINDS_SAID,
           "What the surface publishes, for the release post in the product's "
           "Slack channel (DRE-11823): `mobile` is a phone app, `web` a web "
-          "release. Once the tag is cut and verified, the train's "
+          "release, `package` a library other products install and `template` "
+          "a template they start from (DRE-12618). Once the tag is cut and verified, the train's "
           "after-release hook hands the `Post the release to Slack` step the "
           "release — product, surface, kind, tag, publish time and the "
           "What's-new items it collected — and the step posts it with the "
-          "caller's `SLACK_RELEASES_MOBILE_WEBHOOK` or "
-          "`SLACK_RELEASES_WEB_WEBHOOK`. A `mobile` surface's script may "
+          "caller's secret for that kind: "
+          + ", ".join(f"`{name}`" for name in
+                      release_slack.WEBHOOK_SECRETS.values())
+          + ". A `mobile` surface's script may "
           "leave `<runner temp>/release-artifacts/<surface>/published.json`, "
           "`{\"publish\": \"update\" | \"build\", \"runtime_version\": "
           "\"<text>\"}`, to say whether it was a phone update or a phone "
-          "build; without it the post says phone release. A post that fails "
+          "build; without it the post says phone release. Any surface's "
+          "script may leave its own summary beside it, `summary.md` (\"The "
+          "Slack post\", below). A post that fails "
           "never fails the release. **Optional** — omit it and the surface is "
           "never posted. Any other value is refused, naming the surface and "
           "the value.",
@@ -630,7 +635,7 @@ class Surface(NamedTuple):
     #: The chip the surface's jobs need (DRE-11236): `x64`, `arm64`, or `""`
     #: when it declares none. Only `x64` changes where a job runs.
     arch: str = ""
-    #: What the surface publishes (DRE-11823): `mobile`, `web`, or `""` when
+    #: What the surface publishes (DRE-11823): one of `KINDS`, or `""` when
     #: it declares none and is never posted to Slack.
     kind: str = ""
 
@@ -971,7 +976,7 @@ def _check_surface(name: str, entry: dict, repo_root=None) -> list:
 
     if "kind" in entry and not (isinstance(entry["kind"], str)
                                 and entry["kind"] in KINDS):
-        bad("kind", f"must be `mobile` or `web`, not {entry['kind']!r}")
+        bad("kind", f"must be {release_slack.KINDS_SAID}, not {entry['kind']!r}")
 
     return problems
 
@@ -3265,6 +3270,20 @@ def render_markdown() -> str:
     w(release_slack.message(SAMPLE_HANDOFF, SAMPLE_REPORT))
     w("```")
     w("")
+    w(
+        "**A summary the script writes** (DRE-12618). A surface's script may "
+        f"leave `<runner temp>/{release_slack.REPORT_DIR}/<surface>/"
+        f"{release_slack.SUMMARY_NAME}`: plain text, a few lines. The post "
+        "then shows that text in place of the built summary, and the tag's "
+        "GitHub release page shows the same text, whether or not the release "
+        "has What's-new items. The page is created when the tag has none, and "
+        "notes already on it are kept below the summary. In the post, "
+        "Slack's control characters are escaped, and a summary longer than "
+        f"{release_slack.MOST_SUMMARY:,} characters is cut there with a link "
+        "to the page. With no file, or one that is empty or not readable "
+        "text, both are as they would be without it."
+    )
+    w("")
     w("## A sandbox, beside production")
     w("")
     w(
@@ -4247,10 +4266,16 @@ def _cmd_release(args) -> int:
         problem = collected.get("problem")
         if problem:
             _whats_new_not_published(args.surface, decided.tag, problem)
+        # The script's own summary (DRE-12618), read once: the release page
+        # and the Slack post show this one text. Never raises.
+        summary = script_summary(entry.name, out=released["out"])
+        if summary:
+            whats_new_release.write_page(repo=args.repo, tag=decided.tag,
+                                         text=summary, out=released["out"])
         # The Slack post's hand-off (DRE-11823), before the Linear writer so
         # nothing it does can lose the post. Never raises.
         hand_off_release(entry, repo=args.repo, tag=decided.tag,
-                         collected=collected)
+                         collected=collected, summary=summary)
         release_linear.write(**released, whats_new=collected.get("items") or [])
 
     try:
@@ -4281,8 +4306,22 @@ def _cmd_release(args) -> int:
     return 0 if decision.ok else 1
 
 
+def script_summary(surface: str, *, environ=None, out=print) -> str | None:
+    """The summary the surface's script left (DRE-12618), or None. A file that
+    cannot be read, or says nothing, is one line and the same as no file."""
+    temp = (os.environ if environ is None else environ).get("RUNNER_TEMP")
+    if not temp:
+        return None
+    text, why = release_slack.read_summary(
+        release_slack.summary_path(temp, surface))
+    if why:
+        out(f"the script's {release_slack.SUMMARY_NAME} is {why} — the release "
+            f"goes out without it")
+    return text
+
+
 def hand_off_release(entry: Surface, *, repo: str, tag: str, collected: dict,
-                     environ=None, out=print):
+                     summary: str | None = None, environ=None, out=print):
     """Leave the `Post the release to Slack` step what this release published
     (DRE-11823), at `release_slack.handoff_path(<runner temp>, <surface>)`.
 
@@ -4291,7 +4330,9 @@ def hand_off_release(entry: Surface, *, repo: str, tag: str, collected: dict,
     never get here and leave no file, so they get no post. Only for a surface
     that declares `kind`, and only on a runner (`RUNNER_TEMP` set). The items
     are the ones `whats_new_release.write` returned — the post never walks git
-    again — and `collected` says whether that collection worked. Returns the
+    again — and `collected` says whether that collection worked. `summary`, the
+    script's own (DRE-12618), goes with the release page's address, and with
+    none the hand-off carries neither key. Returns the
     path, or None; never raises: a file that cannot be written is one line,
     and no post.
     """
@@ -4308,6 +4349,9 @@ def hand_off_release(entry: Surface, *, repo: str, tag: str, collected: dict,
         "items": list(collected.get("items") or []),
         "collected": collected.get("problem") is None,
     }
+    if summary:
+        document["summary"] = summary
+        document["page"] = whats_new_release.page_url(repo, tag)
     path = release_slack.handoff_path(temp, entry.name)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

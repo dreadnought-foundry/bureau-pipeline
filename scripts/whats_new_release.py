@@ -87,9 +87,19 @@ THE VENDOR, ANSWERED (standards/vendor-boundaries.md)
   train release reaches back over the tag with no file (DRE-6010), and
   `publish` re-creates the file by hand.
 
+THE SCRIPT'S OWN SUMMARY (DRE-12618)
+------------------------------------
+`write_page` puts the summary a surface's script left (`release_slack.
+read_summary`) on the tag's release page, after `write`. It creates the page
+when the tag has none, items or not, and replaces the `What's new in <tag>`
+note `write` creates a page with. Any other note already there is kept below
+the summary, and a page that already shows the text is left alone, so a second
+call changes nothing. With no summary it is never called and the page is
+`write`'s alone.
+
 WHAT IT NEVER DOES
 ------------------
-`write` never raises. Whatever goes wrong is the returned `problem` and a
+Neither `write` nor `write_page` raises. Whatever goes wrong is the returned `problem` and a
 `WARNING` line; the release itself is already live and unaffected.
 """
 
@@ -106,6 +116,7 @@ import tempfile
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -345,7 +356,7 @@ def publish(document: dict, *, repo: str, tag: str, run, env) -> str | None:
         elif "not found" in (err or "").lower():
             code, out, err = run(["gh", "release", "create", tag, str(asset),
                                   "--repo", repo, "--title", tag,
-                                  "--notes", f"What's new in {tag}",
+                                  "--notes", default_notes(tag),
                                   "--verify-tag", "--latest=false"], env=env)
             url = next((line.strip() for line in reversed(out.splitlines())
                         if line.strip().startswith("http")), "")
@@ -355,6 +366,55 @@ def publish(document: dict, *, repo: str, tag: str, run, env) -> str | None:
         if code != 0:
             raise RuntimeError(f"{command} {tag} failed: {(err or '').strip()}")
         return url or None
+
+
+def default_notes(tag: str) -> str:
+    """The note `publish` creates a release page with."""
+    return f"What's new in {tag}"
+
+
+def page_url(repo: str, tag: str) -> str:
+    """The tag's release page."""
+    return f"https://github.com/{quote(repo)}/releases/tag/{quote(tag)}"
+
+
+def write_page(*, repo: str, tag: str, text: str, run=None, env=None,
+               out=print) -> None:
+    """Show `text`, the script's own summary, on the tag's release page.
+    NEVER raises: whatever goes wrong is one `WARNING` line."""
+    try:
+        run = run or _run
+        environ = dict(os.environ if env is None else env)
+        code, body, err = run(["gh", "release", "view", tag, "--repo", repo,
+                               "--json", "body", "--jq", ".body"], env=environ)
+        exists = code == 0
+        if not exists and "not found" not in (err or "").lower():
+            raise RuntimeError(f"gh release view {tag} failed: {(err or '').strip()}")
+        body = body.replace("\r\n", "\n").strip() if exists else ""
+        if f"\n{text}\n" in f"\n{body}\n":
+            out(f"{TAG}: the release page of {tag} already shows the script's summary")
+            return
+        notes = text if body in ("", default_notes(tag)) else f"{text}\n\n{body}"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "notes.md"
+            path.write_text(notes, encoding="utf-8")
+            if exists:
+                command = "gh release edit"
+                argv = ["gh", "release", "edit", tag, "--repo", repo,
+                        "--notes-file", str(path)]
+            else:
+                command = "gh release create"
+                argv = ["gh", "release", "create", tag, "--repo", repo,
+                        "--title", tag, "--notes-file", str(path),
+                        "--verify-tag", "--latest=false"]
+            code, _, err = run(argv, env=environ)
+        if code != 0:
+            raise RuntimeError(f"{command} {tag} failed: {(err or '').strip()}")
+        out(f"{TAG}: the script's summary is on the release page of {tag}")
+    except Exception as error:  # noqa: BLE001 — never fail a release on its page
+        why = " ".join(str(error).split())
+        out(f"{TAG}: WARNING the script's summary is not on the release page of "
+            f"{tag}: {why} — the release itself is unaffected")
 
 
 def write(*, data, surface_name: str, repo: str, repo_root, version: str,

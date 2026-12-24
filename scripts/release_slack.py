@@ -12,11 +12,12 @@ WHAT IT READS
 -------------
 Three facts, each with one owner:
 
-* **Phone or web** — the surface's optional `kind` in the caller's
-  `release.json` (`mobile` or `web`, `release_train.SCHEMA`). A surface that
-  declares none is never posted. The kind picks the webhook:
-  `SLACK_RELEASES_MOBILE_WEBHOOK` or `SLACK_RELEASES_WEB_WEBHOOK`, secrets the
-  caller's stub passes and the `Post the release to Slack` step alone sees.
+* **What kind of release** — the surface's optional `kind` in the caller's
+  `release.json` (`KINDS`, `release_train.SCHEMA`): a phone app, a web
+  release, a `package` other products install or a `template` they start from
+  (DRE-12618). A surface that declares none is never posted. The kind picks
+  the webhook (`WEBHOOK_SECRETS`), secrets the caller's stub passes and the
+  `Post the release to Slack` step alone sees.
 * **Update or build, and the runtime** — a `mobile` surface's script may
   leave `<runner temp>/release-artifacts/<surface>/published.json`, holding
   `{"publish": "update" | "build", "runtime_version": "<text>"}`, beside the
@@ -35,7 +36,13 @@ Three facts, each with one owner:
 THE SUMMARY LINE (DRE-12132)
 ----------------------------
 The second line of every post is one plain `Summary:` line, built only from
-the facts above; no model writes it. An empty list never reads as "nothing
+the facts above; no model writes it. The one exception is a surface whose
+script wrote its own (DRE-12618): `<runner temp>/release-artifacts/<surface>/
+summary.md`, plain text, a few lines. The after-release hook reads that file
+once, puts it on the tag's GitHub release page and carries it here in the
+hand-off with the page's address, so the two always show the same text. The
+post shows it in place of the built line and the list of changes, cut at
+`MOST_SUMMARY` characters with a link to the page. An empty list never reads as "nothing
 changed": the hand-off is the same for a product's first release, for changes
 skipped over their What's new line, and for work behind the scenes. The run
 log says which.
@@ -45,8 +52,9 @@ WHAT IT NEVER DOES
 It never fails or holds a release. No hand-off, no secret, an address that is
 not a Slack incoming webhook, a refused, failed or timed-out post (10 seconds)
 — each is one plain log line and exit 0. It never prints the address: the
-real one lives only in the caller's repository secret, and every message this
-script prints is scrubbed of it.
+real one lives only in the caller's repository secret. A failed post prints
+the error's type. Slack's own refusal is the one thing quoted, with the
+address, every part of its path and Slack's hooks host removed.
 """
 
 from __future__ import annotations
@@ -54,6 +62,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -65,9 +74,16 @@ from zoneinfo import ZoneInfo
 TAG = "release-slack"
 
 #: The kinds a surface may declare, and the secret each one posts with.
-KINDS = ("mobile", "web")
 WEBHOOK_SECRETS = {"mobile": "SLACK_RELEASES_MOBILE_WEBHOOK",
-                   "web": "SLACK_RELEASES_WEB_WEBHOOK"}
+                   "web": "SLACK_RELEASES_WEB_WEBHOOK",
+                   "package": "SLACK_RELEASES_PACKAGE_WEBHOOK",
+                   "template": "SLACK_RELEASES_TEMPLATE_WEBHOOK"}
+KINDS = tuple(WEBHOOK_SECRETS)
+#: The kinds, as a refusal and the schema's page name them.
+KINDS_SAID = (", ".join(f"`{kind}`" for kind in KINDS[:-1])
+              + f" or `{KINDS[-1]}`")
+#: The kinds other products install: nobody uses these as an app.
+INSTALLED_KINDS = ("package", "template")
 
 #: Where the after-release hook leaves what the surface published, under the
 #: runner's temp folder: `<dir>/<surface>.json`.
@@ -76,6 +92,9 @@ HANDOFF_DIR = "release-published"
 #: (DRE-6574): `<dir>/<surface>/published.json`.
 REPORT_DIR = "release-artifacts"
 REPORT_NAME = "published.json"
+#: Where any surface's script may leave its own summary, beside that report
+#: (DRE-12618): `<dir>/<surface>/summary.md`.
+SUMMARY_NAME = "summary.md"
 
 #: The only addresses a post is sent to.
 SLACK_HOOKS = "https://hooks.slack.com/"
@@ -85,6 +104,18 @@ TIMEOUT_SECONDS = 10
 MOST_REASON = 200
 #: The most What's-new titles a post lists before `and N more`.
 MOST_ITEMS = 10
+#: The most characters of one title, and of any other single fact, a post
+#: shows before it is cut, counted before Slack's escaping.
+MOST_TITLE = 600
+MOST_FACT = 200
+#: The longest a post can be, escaping included: Slack cuts a longer one
+#: itself, link and all. The limits above keep every post under it.
+MOST_POST = 40_000
+#: The most characters of a script's own summary a post shows before it is cut
+#: with a link to the release page, counted before Slack's escaping.
+MOST_SUMMARY = 1500
+#: The longest word the cut drops whole; a longer one is cut through.
+LONGEST_WORD = 80
 
 #: What a build's report makes the post, and the line only a build gets: the
 #: release cannot see when Apple finishes with it.
@@ -102,6 +133,23 @@ def handoff_path(runner_temp, surface: str) -> Path:
 def report_path(runner_temp, surface: str) -> Path:
     """The optional report a `mobile` surface's script leaves."""
     return Path(runner_temp) / REPORT_DIR / surface / REPORT_NAME
+
+
+def summary_path(runner_temp, surface: str) -> Path:
+    """The optional summary a surface's script leaves."""
+    return Path(runner_temp) / REPORT_DIR / surface / SUMMARY_NAME
+
+
+def read_summary(path: Path) -> tuple:
+    """`(text, why)`: the script's summary, trimmed; `(None, "")` when it left
+    none, and `None` with the reason when the file has nothing to show."""
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None, ""
+    except (OSError, ValueError) as err:
+        return None, f"unreadable ({type(err).__name__})"
+    return (text, "") if text else (None, "empty")
 
 
 def read_report(path: Path) -> tuple:
@@ -126,12 +174,23 @@ def _escape(text) -> str:
             .replace(">", "&gt;"))
 
 
+def _cut(text, most: int) -> str:
+    """`text` escaped, and cut at `most` characters first, so the cut never
+    falls inside an escaped character."""
+    text = str(text)
+    return _escape(text if len(text) <= most else f"{text[:most].rstrip()}…")
+
+
+def _fact(value) -> str:
+    return _cut(value, MOST_FACT)
+
+
 def _when(shipped) -> str:
     """The publish time on the Pacific clock, labeled `PT`."""
     try:
         moment = datetime.fromisoformat(str(shipped)).astimezone(PACIFIC)
     except (TypeError, ValueError):
-        return f"{_escape(shipped or 'not reported')} PT"
+        return f"{_fact(shipped or 'not reported')} PT"
     hour = moment.hour % 12 or 12
     half = "AM" if moment.hour < 12 else "PM"
     return (f"{moment:%b} {moment.day}, {moment.year}, "
@@ -140,8 +199,8 @@ def _when(shipped) -> str:
 
 def what_it_was(kind: str, report) -> tuple:
     """`(name, runtime line or None)` for the post's first line."""
-    if kind == "web":
-        return "web release", None
+    if kind == "web" or kind in INSTALLED_KINDS:
+        return f"{kind} release", None
     if report is None:
         return "phone release", None
     if report["publish"] == "build":
@@ -149,22 +208,41 @@ def what_it_was(kind: str, report) -> tuple:
     runtime = report.get("runtime_version")
     if isinstance(runtime, str) and runtime.strip():
         return "phone update", (f"Reaches installed builds on runtime "
-                                f"{_escape(runtime.strip())}")
+                                f"{_fact(runtime.strip())}")
     return "phone update", "Runtime version: not reported by the release"
 
 
-def summary(titles: list, collected: bool) -> str:
-    """The post's one-line summary, the same for every kind of release. It
-    counts every title, not only the ones the post lists, and never says that
+def written_summary(text: str, page) -> list:
+    """The script's own summary as the post's lines (DRE-12618): escaped, and
+    cut at `MOST_SUMMARY` with a link to the page — at the word before it,
+    unless that word is long enough to lose a real part of the summary."""
+    if len(text) <= MOST_SUMMARY:
+        return ["Summary:", _escape(text)]
+    cut = text[:MOST_SUMMARY]
+    if not text[MOST_SUMMARY].isspace():
+        whole_words = cut.rsplit(None, 1)[0]
+        if len(cut) - len(whole_words) <= LONGEST_WORD:
+            cut = whole_words
+    lines = ["Summary:", f"{_escape(cut.rstrip())}…"]
+    if page:
+        lines.append(f"Full summary: <{_escape(page)}>")
+    return lines
+
+
+def summary(titles: list, collected: bool, kind=None) -> str:
+    """The post's one-line summary when the script wrote none. It counts
+    every title, not only the ones the post lists, and never says that
     nothing changed."""
     if not collected:
         return "Summary: not available for this release. See the run log."
+    if not titles and kind in INSTALLED_KINDS:
+        return "Summary: none came with this release."
     if not titles:
         return ("Summary: this release lists no changes for people using the "
                 "app. The run log says why.")
     changes = "1 change" if len(titles) == 1 else f"{len(titles)} changes"
     return (f"Summary: {changes} people will see, starting with: "
-            f"{_escape(titles[0])}")
+            f"{_cut(titles[0], MOST_TITLE)}")
 
 
 def message(handoff: dict, report) -> str:
@@ -175,30 +253,37 @@ def message(handoff: dict, report) -> str:
               if isinstance(item, dict) and isinstance(item.get("title"), str)
               and item["title"].strip()]
     collected = handoff.get("collected") is True
-    lines = [f"{_escape(handoff.get('product'))} {_escape(handoff.get('surface'))}"
-             f" — {name}",
-             summary(titles, collected)]
+    written = handoff.get("summary")
+    written = written if isinstance(written, str) and written.strip() else None
+    lines = [f"{_fact(handoff.get('product'))} {_fact(handoff.get('surface'))}"
+             f" — {name}"]
+    lines += (written_summary(written, handoff.get("page")) if written else
+              [summary(titles, collected, handoff.get("kind"))])
     if name == PHONE_BUILD:
         lines.append(ON_ITS_WAY)
-    lines += [f"Tag: {_escape(handoff.get('tag'))}",
+    lines += [f"Tag: {_fact(handoff.get('tag'))}",
               f"Published: {_when(handoff.get('shipped'))}"]
     if runtime:
         lines.append(runtime)
     if not collected:
         lines.append("What's new: not collected for this release — see the run log")
-    elif not titles:
-        lines.append("No What's new lines in this release")
-    else:
+    elif titles and not written:
         lines.append("What changed:")
-        lines.extend(f"• {_escape(title)}" for title in titles[:MOST_ITEMS])
+        lines.extend(f"• {_cut(title, MOST_TITLE)}" for title in titles[:MOST_ITEMS])
         if len(titles) > MOST_ITEMS:
             lines.append(f"and {len(titles) - MOST_ITEMS} more")
+    elif not written:
+        lines.append("No What's new lines in this release")
     return "\n".join(lines)
+
+
+class Refused(RuntimeError):
+    """Slack answered and said no. The one error whose words are printed."""
 
 
 def post(address: str, text: str) -> None:
     """One POST to the incoming webhook; raises whatever urllib raises, except
-    a refusal, which is raised as `HTTP <status>: <Slack's reason>` — the
+    a refusal, raised as `Refused`, `HTTP <status>: <Slack's reason>` — the
     webhook says why in its body (`channel_is_archived`, `invalid_token`),
     and the status alone does not (tests/test_linear_error_body.py)."""
     request = urllib.request.Request(
@@ -212,14 +297,19 @@ def post(address: str, text: str) -> None:
             body = err.read().decode("utf-8", "replace")
         except Exception:  # noqa: BLE001 — the status still says something
             body = ""
-        reason = " ".join(body.split())[:MOST_REASON] or "no reason given"
-        raise RuntimeError(f"HTTP {err.code}: {reason}") from None
+        # The address is hidden first, then the reason is cut to length.
+        said = _scrub(" ".join(body.split()), address)
+        reason = said[:MOST_REASON] or "no reason given"
+        raise Refused(f"HTTP {err.code}: {reason}") from None
 
 
 def _scrub(said: str, address: str) -> str:
-    """`said` with the address, and anything on Slack's hooks host, removed."""
-    said = said.replace(address, "<webhook>") if address else said
-    return said.replace("hooks.slack.com", "<slack>")
+    """`said` with each part of the address's path, and Slack's hooks host,
+    hidden, whatever their case. That hides the whole address too."""
+    path = address.removeprefix(SLACK_HOOKS).removeprefix("services/")
+    for part in sorted(re.findall(r"\w+", path), key=len, reverse=True):
+        said = re.sub(re.escape(part), "<hidden>", said, flags=re.I)
+    return re.sub(r"hooks\.slack\.com", "<slack>", said, flags=re.I)
 
 
 def run(surface: str, environ, out=print) -> None:
@@ -240,7 +330,7 @@ def run(surface: str, environ, out=print) -> None:
         return
     kind = handoff.get("kind") if isinstance(handoff, dict) else None
     if kind not in KINDS:
-        out(f"{TAG}: {surface}'s hand-off names no kind of `mobile` or `web` — "
+        out(f"{TAG}: {surface}'s hand-off names no kind of {KINDS_SAID} — "
             f"no post")
         return
     secret = WEBHOOK_SECRETS[kind]
@@ -260,9 +350,13 @@ def run(surface: str, environ, out=print) -> None:
                 f"phone release")
     try:
         post(address, message(handoff, report))
+    except Refused as err:
+        out(f"{TAG}: {surface} {handoff.get('tag')} not posted: {err}")
+        return
     except Exception as err:  # noqa: BLE001 — a post never fails a release
+        # The type and nothing else: only Slack's own refusal is quoted.
         out(f"{TAG}: {surface} {handoff.get('tag')} not posted: "
-            f"{type(err).__name__}: {_scrub(str(err), address)}")
+            f"{type(err).__name__}")
         return
     out(f"{TAG}: posted {surface} {handoff.get('tag')} to the {kind} releases "
         f"channel")
@@ -276,10 +370,7 @@ def main(argv=None, *, environ=None) -> int:
     try:
         run(args.surface, environ)
     except Exception as err:  # noqa: BLE001 — never a red release
-        said = str(err)
-        for name in WEBHOOK_SECRETS.values():
-            said = _scrub(said, (environ.get(name) or "").strip())
-        print(f"{TAG}: {args.surface} not posted: {type(err).__name__}: {said}")
+        print(f"{TAG}: {args.surface} not posted: {type(err).__name__}")
     return 0
 
 

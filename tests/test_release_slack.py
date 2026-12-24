@@ -19,7 +19,7 @@ What this file pins:
   3. nothing ever fails or delays the release: no hand-off, no secret, a
      refused address, a failed and a timed-out post each log one line and
      exit 0, and no line ever contains the address;
-  4. the workflow declares both secrets `required: false` and hands them to
+  4. the workflow declares the four secrets `required: false` and hands them to
      the env of `Post the release to Slack` alone, the release job's last step;
   5. the standard says so, beside the Expo paragraph;
   6. every post's second line is a plain summary of the release, built only
@@ -57,9 +57,13 @@ DOC = ROOT / "docs" / "release-train.md"
 
 MOBILE_HOOK = "https://hooks.slack.com/services/T0000/B0000/fake"
 WEB_HOOK = "https://hooks.slack.com/services/T0000/B1111/fakeweb"
+PACKAGE_HOOK = "https://hooks.slack.com/services/T0000/B2222/fakepackage"
+TEMPLATE_HOOK = "https://hooks.slack.com/services/T0000/B3333/faketemplate"
 MOBILE = "SLACK_RELEASES_MOBILE_WEBHOOK"
 WEB = "SLACK_RELEASES_WEB_WEBHOOK"
-SLACK = (MOBILE, WEB)
+PACKAGE = "SLACK_RELEASES_PACKAGE_WEBHOOK"
+TEMPLATE = "SLACK_RELEASES_TEMPLATE_WEBHOOK"
+SLACK = (MOBILE, WEB, PACKAGE, TEMPLATE)
 POST_STEP = "Post the release to Slack"
 
 
@@ -103,7 +107,7 @@ class _Answer:
 
 @pytest.fixture
 def slack(tmp_path, monkeypatch):
-    """The runner's temp folder, both webhooks passed, and `urlopen` replaced
+    """The runner's temp folder, every webhook passed, and `urlopen` replaced
     by a stub that records every request — nothing leaves the machine."""
     temp = tmp_path / "runner-temp"
     temp.mkdir()
@@ -120,7 +124,8 @@ def slack(tmp_path, monkeypatch):
         return _Answer()
 
     monkeypatch.setattr(release_slack.urllib.request, "urlopen", urlopen)
-    env = {"RUNNER_TEMP": str(temp), MOBILE: MOBILE_HOOK, WEB: WEB_HOOK}
+    env = {"RUNNER_TEMP": str(temp), MOBILE: MOBILE_HOOK, WEB: WEB_HOOK,
+           PACKAGE: PACKAGE_HOOK, TEMPLATE: TEMPLATE_HOOK}
 
     def run(surface="mobile", environ=None):
         return release_slack.main(["--surface", surface],
@@ -141,7 +146,8 @@ def _lines(text):
 
 def _no_address(out):
     for line in out.splitlines():
-        assert MOBILE_HOOK not in line and WEB_HOOK not in line, line
+        for hook in (MOBILE_HOOK, WEB_HOOK, PACKAGE_HOOK, TEMPLATE_HOOK):
+            assert hook not in line, line
         assert "hooks.slack.com" not in line, line
 
 
@@ -284,6 +290,39 @@ def test_a_web_surface_with_only_the_mobile_secret_makes_no_post(slack, capsys):
     _no_address(out)
 
 
+@pytest.mark.parametrize("kind, hook", [
+    ("package", PACKAGE_HOOK), ("template", TEMPLATE_HOOK)])
+def test_a_library_or_a_template_posts_to_its_own_webhook_only(slack, kind, hook):
+    _handoff(slack["temp"], surface="keel", kind=kind)
+    assert slack["run"]("keel") == 0
+    assert [post["url"] for post in slack["sent"]] == [hook]
+    assert _lines(_text(slack))[0] == f"deltasolv keel — {kind} release"
+
+
+@pytest.mark.parametrize("kind, secret", [
+    ("package", PACKAGE), ("template", TEMPLATE)])
+def test_a_caller_that_passes_neither_new_secret_gets_one_line(slack, capsys,
+                                                               kind, secret):
+    _handoff(slack["temp"], surface="keel", kind=kind)
+    env = {name: value for name, value in slack["env"].items()
+           if name not in (PACKAGE, TEMPLATE)}
+    assert slack["run"]("keel", environ=env) == 0
+    assert slack["sent"] == []
+    out = capsys.readouterr().out
+    assert len(out.strip().splitlines()) == 1 and secret in out, out
+    _no_address(out)
+
+
+@pytest.mark.parametrize("kind", ["package", "template"])
+def test_a_library_with_no_items_and_no_summary_names_no_app(slack, kind):
+    _handoff(slack["temp"], surface="keel", kind=kind, items=[])
+    assert slack["run"]("keel") == 0
+    text = _text(slack)
+    assert _lines(text)[1] == "Summary: none came with this release."
+    assert "the app" not in text
+    _never_says_nothing_changed(text)
+
+
 # ── 4. what changed: the hand-off's titles, ten at most ─────────────────────
 
 
@@ -341,6 +380,76 @@ def test_a_title_cannot_smuggle_a_slack_link(slack):
     text = _text(slack)
     assert "<https://evil.example|here>" not in text
     assert "• Tap &lt;https://evil.example|here&gt; &amp; see." in _lines(text)
+
+
+HUGE = 200_000
+
+
+def _huge(**changes):
+    """A hand-off whose every fact is far too long, in the characters that
+    grow the most when they are escaped."""
+    many = "&" * HUGE
+    items = [{"title": many}] * 12
+    return {"product": many, "surface": many, "kind": "package", "tag": many,
+            "shipped": many, "items": items, "collected": True,
+            "summary": many, "page": "https://github.com/a/b/releases/tag/v1",
+            **changes}
+
+
+@pytest.mark.parametrize("changes", [
+    {}, {"summary": None}, {"kind": "mobile", "summary": None},
+], ids=["its-own-summary", "no-summary", "phone"])
+def test_no_post_is_longer_than_slack_takes(changes):
+    report = {"publish": "update", "runtime_version": "&" * HUGE}
+    text = release_slack.message(_huge(**changes), report)
+    assert len(text) <= release_slack.MOST_POST <= 40_000
+    # Never cut inside an escaped character.
+    assert re.sub(r"&(amp|lt|gt);", "", text).count("&") == 0
+    assert ("and 2 more" in _lines(text)) is ("summary" in changes)
+
+
+def test_a_cut_post_keeps_its_link_to_the_page():
+    text = release_slack.message(_huge(), None)
+    assert ("Full summary: <https://github.com/a/b/releases/tag/v1>"
+            in _lines(text))
+
+
+def test_a_long_title_is_cut_and_an_ordinary_one_is_whole(slack):
+    most = release_slack.MOST_TITLE
+    _handoff(slack["temp"], items=[{"title": "a" * most}, {"title": "b" * (most + 1)}])
+    assert slack["run"]() == 0
+    lines = _lines(_text(slack))
+    assert f"• {'a' * most}" in lines
+    assert f"• {'b' * most}…" in lines
+
+
+def test_a_line_of_several_sentences_posts_whole(slack):
+    """A What's new line may run to a short paragraph, and a post shows it all,
+    in the summary and in the list. Only past 600 characters is it cut."""
+    whole, long = "a" * 580, "b" * 601
+    _handoff(slack["temp"], items=[{"title": whole}, {"title": long}])
+    assert slack["run"]() == 0
+    text = _text(slack)
+    lines = _lines(text)
+    assert lines[1].endswith(f"starting with: {whole}")
+    assert f"• {whole}" in lines
+    assert f"• {'b' * 600}…" in lines
+    assert len(text) <= 40_000
+
+
+def test_a_cut_summary_is_escaped_too():
+    text = release_slack.message(
+        _huge(summary="<!channel> & <https://evil.example|here> " + "x " * 2000), None)
+    assert _lines(text)[2].startswith(
+        "&lt;!channel&gt; &amp; &lt;https://evil.example|here&gt; x x")
+    assert "<!channel>" not in text
+
+
+def test_the_page_link_is_escaped():
+    text = release_slack.message(
+        _huge(page="https://example.com/?a=1&b=> <!channel>"), None)
+    assert ("Full summary: <https://example.com/?a=1&amp;b=&gt; &lt;!channel&gt;>"
+            in _lines(text))
 
 
 # ── 5. the summary line, second in every post (DRE-12132) ───────────────────
@@ -640,6 +749,77 @@ def test_a_refused_post_names_slacks_own_reason(slack, capsys):
     _no_address(out)
 
 
+@pytest.mark.parametrize("error", [
+    urllib.error.URLError("words the log must not repeat"),
+    ValueError("words the log must not repeat"),
+    RuntimeError("words the log must not repeat"),
+], ids=lambda error: type(error).__name__)
+def test_a_failed_post_prints_the_errors_type_and_nothing_else(slack, capsys,
+                                                               error):
+    _handoff(slack["temp"])
+    _report(slack["temp"], publish="build")
+    slack["behavior"]["raise"] = error
+    assert slack["run"]() == 0
+    assert capsys.readouterr().out == (
+        "release-slack: mobile deltasolv-mobile-v1.4.0 not posted: "
+        f"{type(error).__name__}\n")
+
+
+def test_an_error_outside_the_post_prints_its_type_and_nothing_else(
+        slack, capsys, monkeypatch):
+    def broken(path):
+        raise ValueError(f"words about {MOBILE_HOOK}")
+    _handoff(slack["temp"])
+    monkeypatch.setattr(release_slack, "read_report", broken)
+    assert slack["run"]() == 0
+    assert capsys.readouterr().out == (
+        "release-slack: mobile not posted: ValueError\n")
+
+
+def _refusal(slack, capsys, body, hook=MOBILE_HOOK):
+    """The one line a refusal with this body prints."""
+    _handoff(slack["temp"])
+    _report(slack["temp"], publish="build")
+    slack["behavior"]["raise"] = urllib.error.HTTPError(
+        hook, 403, "Forbidden", {}, io.BytesIO(body.encode("utf-8")))
+    environ = dict(slack["env"], **{MOBILE: hook})
+    assert slack["run"](environ=environ) == 0
+    (line,) = capsys.readouterr().out.splitlines()
+    return line
+
+
+@pytest.mark.parametrize("said", [
+    "https://hooks.slack.com/services/T0AAAA/B0BBBB/madeupvalue",
+    "/services/T0AAAA/B0BBBB/madeupvalue",
+    r"\/services\/T0AAAA\/B0BBBB\/madeupvalue",
+    "%2Fservices%2FT0AAAA%2FB0BBBB%2Fmadeupvalue",
+    "/SERVICES/t0aaaa/b0bbbb/MADEUPVALUE",
+    "madeupvalue",
+], ids=["whole", "path", "json", "encoded", "case", "last-part"])
+@pytest.mark.parametrize("cut", [False, True], ids=["short", "at-the-cut"])
+def test_a_refusal_never_repeats_any_part_of_the_address(slack, capsys, said, cut):
+    hook = "https://hooks.slack.com/services/T0AAAA/B0BBBB/madeupvalue"
+    # Six characters into the last part is where the quoted reason ends.
+    before = len(" no_team for ") + said.lower().rindex("madeupvalue") + 6
+    pad = release_slack.MOST_REASON - before if cut else 0
+    line = _refusal(slack, capsys, "x" * pad + f" no_team for {said} today", hook)
+    assert "HTTP 403: " in line and "no_team" in line, line
+    for part in ("T0AAAA", "B0BBBB", "madeup"):
+        assert part.lower() not in line.lower(), line
+
+
+@pytest.mark.parametrize("host", ["hooks.slack.com", "HOOKS.SLACK.COM"])
+def test_a_refusal_never_names_slacks_hooks_host(slack, capsys, host):
+    line = _refusal(slack, capsys, f"no_team at {host}")
+    assert "no_team at <slack>" in line
+
+
+def test_the_longest_part_of_the_address_is_hidden_first(slack, capsys):
+    hook = "https://hooks.slack.com/services/T0AAAA/B0BBBB/T0AAAAmadeup"
+    line = _refusal(slack, capsys, "no_team for T0AAAAmadeup today", hook)
+    assert "no_team for <hidden> today" in line
+
+
 def test_a_refused_post_keeps_its_line_to_one_short_reason(slack, capsys):
     _handoff(slack["temp"])
     body = ("x" * 5000 + "\nsecond line").encode("utf-8")
@@ -674,8 +854,9 @@ def test_the_script_runs_as_a_command_and_exits_0_with_nothing_to_post(tmp_path)
 
 
 def test_the_webhook_kinds_are_the_trains_kinds():
-    assert release_slack.KINDS == ("mobile", "web")
-    assert release_slack.WEBHOOK_SECRETS == {"mobile": MOBILE, "web": WEB}
+    assert release_slack.KINDS == ("mobile", "web", "package", "template")
+    assert release_slack.WEBHOOK_SECRETS == {
+        "mobile": MOBILE, "web": WEB, "package": PACKAGE, "template": TEMPLATE}
 
 
 # ── 7. the workflow ─────────────────────────────────────────────────────────
@@ -707,22 +888,24 @@ def _post_step():
     return found[0]
 
 
-def test_both_webhook_secrets_are_declared_optional():
+def test_every_webhook_secret_is_declared_optional():
     declared = _on(_doc())["workflow_call"]["secrets"]
     for name in SLACK:
         assert name in declared, f"{name} is not a workflow_call secret"
         assert declared[name]["required"] is False
 
 
-def test_the_post_step_env_holds_both_secrets_and_the_surface_only():
+def test_the_post_step_env_holds_the_four_secrets_and_the_surface_only():
     assert _post_step()["env"] == {
         MOBILE: "${{ secrets.%s }}" % MOBILE,
         WEB: "${{ secrets.%s }}" % WEB,
+        PACKAGE: "${{ secrets.%s }}" % PACKAGE,
+        TEMPLATE: "${{ secrets.%s }}" % TEMPLATE,
         "SURFACE": "${{ matrix.surface }}",
     }
 
 
-def test_no_other_step_sees_either_webhook_secret():
+def test_no_other_step_sees_any_webhook_secret():
     for job_name, step in _all_steps():
         if step.get("name") == POST_STEP:
             continue
@@ -733,7 +916,7 @@ def test_no_other_step_sees_either_webhook_secret():
                     f"names {name} in its {key}:")
 
 
-def test_no_job_or_workflow_level_env_carries_either_webhook_secret():
+def test_no_job_or_workflow_level_env_carries_any_webhook_secret():
     doc = _doc()
     for name in SLACK:
         assert not _mentions(doc.get("env", {}), name)
@@ -789,12 +972,12 @@ def _standard():
 
 def _slack_paragraph():
     paragraphs = re.split(r"\n\s*\n", _standard())
-    found = [p for p in paragraphs if f"`{MOBILE}`" in p and f"`{WEB}`" in p]
-    assert found, "standards/release-train.md never names the two webhook secrets"
+    found = [p for p in paragraphs if all(f"`{name}`" in p for name in SLACK)]
+    assert found, "standards/release-train.md never names the four webhook secrets"
     return " ".join(found[0].split())
 
 
-def test_the_standard_names_both_webhooks_as_optional_and_slack_step_only():
+def test_the_standard_names_every_webhook_as_optional_and_slack_step_only():
     text = _slack_paragraph()
     assert "optional" in text.lower()
     assert f"`{POST_STEP}`" in text
@@ -810,7 +993,14 @@ def test_the_standard_says_a_stub_maps_them_one_per_line_never_inherit():
 def test_the_standard_describes_kind_and_the_published_report():
     text = _slack_paragraph()
     assert "`kind`" in text and "`mobile`" in text and "`web`" in text
+    assert "`package`" in text and "`template`" in text
     assert "`published.json`" in text
+
+
+def test_the_standard_describes_the_summary_file_and_its_length():
+    text = " ".join(_standard().split())
+    assert "`<runner temp>/release-artifacts/<surface>/summary.md`" in text
+    assert f"{release_slack.MOST_SUMMARY:,} characters" in text
 
 
 def test_the_paragraph_sits_beside_the_expo_one():
@@ -820,7 +1010,7 @@ def test_the_paragraph_sits_beside_the_expo_one():
     assert slack == expo + 1
 
 
-def test_the_standards_copy_as_it_stands_stub_passes_neither_webhook():
+def test_the_standards_copy_as_it_stands_stub_passes_no_webhook():
     stub = re.search(
         r"```yaml\n(?:(?!```).)*release-train\.yml@stable(?:(?!```).)*```",
         _standard(), re.S)
