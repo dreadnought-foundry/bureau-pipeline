@@ -30,6 +30,7 @@ import ast
 import copy
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from unittest import mock
@@ -991,9 +992,10 @@ def test_replay_a3fa0c44_reads_the_shards_log_and_stays_unknown():
 # its jobs read), its attempt-1 jobs (which service each ran on), their
 # annotations and the failed jobs' logs (the bad end), and holds the re-run
 # while that column's value still names the service. A held run is said once
-# with a `canceled-check-again … held:` receipt and re-run on a later pass
+# with a `canceled-check-again … held:` receipt and re-run on a later pass:
 # inside `HELD_HOURS` once the column has moved; after that it is an
-# operator's.
+# operator's. A job our own machines lost gets one more try on them
+# `HELD_MINUTES` after it was held (DRE-12430); no other service is covered.
 
 import runner_service  # noqa: E402
 
@@ -1037,9 +1039,13 @@ class FakeGhGate(FakeGh):
         if any(part in joined for part in self.unreadable):
             self.calls.append(args)
             return ""
-        if "/attempts/1/jobs" in joined:
+        found = re.search(r"/attempts/(\d+)/jobs", joined)
+        if found:
             self.calls.append(args)
-            return json.dumps({"total_count": len(self.jobs), "jobs": self.jobs})
+            jobs = (self.jobs.get(int(found.group(1)))
+                    if isinstance(self.jobs, dict) else self.jobs)
+            return "" if jobs is None else json.dumps(
+                {"total_count": len(jobs), "jobs": jobs})
         if "/logs" in joined:
             self.calls.append(args)
             for job, text in self.logs.items():
@@ -1087,18 +1093,19 @@ class GateSweep(Sweep):
 
 def _gate(allow, service="mac-studio", why="`Console backend shard 1` hung on "
           "runner `bureau-studio-light-1` (mac-studio); the `ci` column reads "
-          '`["self-hosted", "mac-studio"]`'):
-    return lambda: runner_service.Gate(allow, service, why)
+          '`["self-hosted", "mac-studio"]`', ours=False):
+    return lambda: runner_service.Gate(allow, service, why, ours)
 
 
 def _never():
     raise AssertionError("the gate was asked")
 
 
-def _held(fx, hours_ago: float) -> tuple:
+def _held(fx, hours_ago: float, ours: bool = True) -> tuple:
     from datetime import UTC, datetime, timedelta
     posted = datetime.now(UTC) - timedelta(hours=hours_ago)
-    body = canceled_check.held_receipt(fx["pr"], fx["head_sha"], RUN_ID, "why", posted)
+    body = canceled_check.held_receipt(fx["pr"], fx["head_sha"], RUN_ID, "why", posted,
+                                       ours=ours)
     return body, posted.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -1109,7 +1116,8 @@ def _now():
 
 # --- the pure decision -------------------------------------------------------
 
-def test_held_held_receipt_hours_is_six_as_hung_job_watches():
+def test_a_hold_lasts_fifteen_minutes_and_is_an_operators_after_six_hours():
+    assert canceled_check.HELD_MINUTES == 15
     assert canceled_check.HELD_HOURS == 6
 
 
@@ -1123,16 +1131,56 @@ def test_a_held_run_with_no_held_receipt_is_held():
 
 def test_a_held_run_whose_held_receipt_is_fresh_waits():
     fx = fixture()
+    body, at = _held(fx, 14 / 60)
+    step = canceled_check.decide(RUN_ID, _attempt(fx, 1), fx["head_sha"],
+                                 [{"body": body, "createdAt": at}],
+                                 gate=_gate(False, ours=True), now=_now())
+    assert step.action == "wait"
+
+
+def test_a_run_our_macs_lost_goes_ahead_fifteen_minutes_after_it_was_held():
+    """The CEO's yes of 2026-12-22, 4:27 PM PT: "Yes, one more try"."""
+    fx = fixture()
+    for hours in (15 / 60, 1, 5.9):
+        body, at = _held(fx, hours)
+        step = canceled_check.decide(RUN_ID, _attempt(fx, 1), fx["head_sha"],
+                                     [{"body": body, "createdAt": at}],
+                                     gate=_gate(False, ours=True), now=_now())
+        assert step.action == "rerun", hours
+        assert "15 minutes" in step.why
+
+
+def test_a_run_any_other_service_lost_stays_held():
+    fx = fixture()
+    for hours in (15 / 60, 1, 5.9):
+        body, at = _held(fx, hours, ours=False)
+        step = canceled_check.decide(RUN_ID, _attempt(fx, 1), fx["head_sha"],
+                                     [{"body": body, "createdAt": at}],
+                                     gate=_gate(False, "runs-on"), now=_now())
+        assert step.action == "wait", hours
+
+
+def test_an_unread_gate_past_fifteen_minutes_re_runs_nothing():
+    fx = fixture()
     body, at = _held(fx, 1)
     step = canceled_check.decide(RUN_ID, _attempt(fx, 1), fx["head_sha"],
                                  [{"body": body, "createdAt": at}],
-                                 gate=_gate(False), now=_now())
+                                 gate=lambda: runner_service.unread("no jobs"), now=_now())
+    assert step.action == "unread"
+
+
+def test_a_held_receipt_whose_time_does_not_read_never_goes_ahead_by_age():
+    fx = fixture()
+    body, _at = _held(fx, 3)
+    step = canceled_check.decide(RUN_ID, _attempt(fx, 1), fx["head_sha"],
+                                 [{"body": body, "createdAt": "soon"}],
+                                 gate=_gate(False, ours=True), now=_now())
     assert step.action == "wait"
 
 
 def test_a_column_that_moved_inside_six_hours_is_re_run():
     fx = fixture()
-    body, at = _held(fx, 5.5)
+    body, at = _held(fx, 5.5, ours=False)
     step = canceled_check.decide(RUN_ID, _attempt(fx, 1), fx["head_sha"],
                                  [{"body": body, "createdAt": at}],
                                  gate=_gate(True, why="moved"), now=_now())
@@ -1192,25 +1240,36 @@ def test_the_held_receipt_names_everything_and_the_bound():
            "(service mac-studio); the `ci` column reads `[\"self-hosted\", "
            "\"mac-studio\"]`, which names mac-studio")
     body = canceled_check.held_receipt(
-        fx["pr"], fx["head_sha"], RUN_ID, why, datetime(2026, 11, 2, 4, 50, tzinfo=UTC))
+        fx["pr"], fx["head_sha"], RUN_ID, why, datetime(2026, 11, 2, 4, 50, tzinfo=UTC),
+        ours=True)
     assert body.startswith(
         f"🛑 {canceled_check.AGAIN_TAG} @{fx['head_sha']} run {RUN_ID} held:")
     for part in (SHARD, "bureau-studio-light-1", "mac-studio", "`ci`",
-                 '["self-hosted", "mac-studio"]', "6 hours", "operator",
-                 "2:50 AM PT"):
+                 '["self-hosted", "mac-studio"]', "15 minutes", "operator",
+                 "9:05 PM PT"):
         assert part in body, part
+    assert "hours" not in body
     assert canceled_check.said([body], canceled_check.AGAIN_TAG, fx["head_sha"], RUN_ID) is False
 
 
-def test_the_held_receipt_names_the_bound_off_held_hours():
+def test_the_held_receipt_for_any_other_service_names_the_six_hours():
     from datetime import UTC, datetime
     fx = fixture()
-    with mock.patch.object(canceled_check, "HELD_HOURS", 3):
+    body = canceled_check.held_receipt(
+        fx["pr"], fx["head_sha"], RUN_ID, "why", datetime(2026, 11, 2, 4, 50, tzinfo=UTC))
+    assert "within 6 hours" in body and "2:50 AM PT" in body and "operator" in body
+    assert "minutes" not in body
+
+
+def test_the_held_receipt_names_the_bound_off_held_minutes():
+    from datetime import UTC, datetime
+    fx = fixture()
+    with mock.patch.object(canceled_check, "HELD_MINUTES", 20):
         body = canceled_check.held_receipt(
             fx["pr"], fx["head_sha"], RUN_ID, "why",
-            datetime(2026, 11, 2, 4, 50, tzinfo=UTC))
-    assert "within 3 hours" in body and "11:50 PM PT" in body
-    assert "6 hours" not in body
+            datetime(2026, 11, 2, 4, 50, tzinfo=UTC), ours=True)
+    assert "20 minutes" in body and "9:10 PM PT" in body
+    assert "15 minutes" not in body
 
 
 # --- the sweep, replayed -----------------------------------------------------
@@ -1230,10 +1289,53 @@ def test_a_hang_on_the_service_its_column_still_names_is_held_and_said_once():
         assert part in body, part
 
 
-def test_a_second_pass_inside_six_hours_still_held_posts_nothing():
+def test_a_second_pass_inside_fifteen_minutes_still_held_posts_nothing():
     fx = fixture()
-    sweep = GateSweep(notes=[_held(fx, 1)]).run()
+    sweep = GateSweep(notes=[_held(fx, 10 / 60)]).run()
     assert sweep.reruns == [] and sweep.posted == [] and sweep.fixes == []
+
+
+def test_a_pass_fifteen_minutes_after_the_hold_re_runs_once_on_the_same_service():
+    """The switch still says our Macs, where the job was lost."""
+    fx = fixture()
+    held = _held(fx, 20 / 60)
+    sweep = GateSweep(ci=ON_STUDIO, notes=[held]).run()
+    assert sweep.reruns == [("run", "rerun", str(RUN_ID), "--failed", "--repo", reconcile.REPO)]
+    assert len(sweep.posted) == 1 and sweep.fixes == []
+    receipt = sweep.posted[0][1]
+    assert _act(receipt) == canceled_check.RERUN_ACT
+    # Lost again on the re-run: a person is told, and it is never re-run.
+    now = _now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    again = GateSweep(ci=ON_STUDIO, attempt=2, notes=[held, (receipt, now)]).run()
+    assert again.reruns == [] and again.fixes == [] and len(again.posted) == 1
+    assert _act(again.posted[0][1]) == canceled_check.AGAIN_ACT
+
+
+ON_HOSTED = '["ubuntu-latest"]'
+
+
+@pytest.mark.parametrize("ci, runners, service", [
+    (ON_HOSTED, ("GitHub Actions 12", "GitHub Actions 13"), "github-hosted"),
+    (ON_RUNS_ON, ("runs-on--i-0a1", "runs-on--i-0b2"), "runs-on"),
+])
+def test_a_job_lost_on_any_other_service_is_never_sent_back_to_it(ci, runners, service):
+    """The CEO was asked about our Macs. On GitHub's machines or RunsOn the
+    hold stands past the 15 minutes, and says six hours."""
+    fx = fixture()
+    jobs = _jobs(*runners)
+    first = GateSweep(ci=ci, jobs=jobs).run()
+    assert first.reruns == [] and len(first.posted) == 1
+    receipt = first.posted[0][1]
+    assert service in receipt and "6 hours" in receipt and "15 minutes" not in receipt
+    for hours in (20 / 60, 2, 5.9):
+        at = _held(fx, hours)[1]
+        later = GateSweep(ci=ci, jobs=jobs, notes=[(receipt, at)]).run()
+        assert later.reruns == [] and later.posted == [] and later.fixes == [], hours
+
+
+def test_our_macs_receipt_says_fifteen_minutes():
+    receipt = GateSweep().run().posted[0][1]
+    assert "15 minutes" in receipt and "hours" not in receipt
 
 
 def test_a_pass_inside_six_hours_after_the_column_moved_re_runs():
@@ -1320,3 +1422,168 @@ def test_the_sweep_step_hands_the_three_columns():
     assert env["CI_RUNS_ON"] == value(runner_service.HEAVY)
     assert env["SHORT_RUNS_ON"] == value(runner_service.LIGHT)
     assert env["LONG_RUNS_ON"] == value(runner_service.LIGHT)
+
+
+# --------------------------------------------------------------------------
+# 6. A run moved before its jobs started keeps its one retry (DRE-12430)
+# --------------------------------------------------------------------------
+#
+# When a run's jobs are canceled while still waiting for a runner and the run
+# is started again on another service, it is on attempt 2 and has failed at
+# nothing. An earlier attempt whose canceled jobs never got a runner does not
+# count as the retry. What stops a loop is the sweep's own receipt for that
+# commit and run, which names the attempt it re-ran.
+
+
+def _waiting(conclusion="cancelled") -> list:
+    """An attempt whose jobs were canceled in line: GitHub names no runner."""
+    return [{"id": 9001, "name": SHARD, "conclusion": conclusion,
+             "runner_name": "", "runner_id": 0, "labels": ["self-hosted"]},
+            {"id": 9002, "name": "lint", "conclusion": "success",
+             "runner_name": "bureau-studio-light-3", "runner_id": 7}]
+
+
+def _decide(attempt, notes=(), never_ran=None, gate=None, **extra):
+    fx = fixture()
+    return canceled_check.decide(RUN_ID, _attempt(fx, attempt, **extra), fx["head_sha"],
+                                 list(notes), gate=gate, now=_now(), never_ran=never_ran)
+
+
+def _rerun_note(attempt: int, at=None) -> dict:
+    body = canceled_check.rerun_receipt(3502, fixture()["head_sha"], RUN_ID, [SHARD],
+                                        None, attempt=attempt)
+    return {"body": body, "createdAt": at or _now().strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def test_an_earlier_attempt_that_never_got_a_runner_is_not_the_retry():
+    assert _decide(2, never_ran=lambda n: True).action == "rerun"
+    assert _decide(3, never_ran=lambda n: True).action == "rerun"
+
+
+def test_one_earlier_attempt_that_ran_is_the_retry():
+    for ran in (1, 2):
+        assert _decide(3, never_ran=lambda n, r=ran: n != r).action == "tell", ran
+
+
+def test_the_receipt_stops_the_loop_however_many_attempts_never_ran():
+    """Every attempt lost its jobs in line, and the sweep re-ran one of them."""
+    for asked in (1, 2):
+        for attempt in (asked + 1, asked + 2, asked + 5):
+            step = _decide(attempt, [_rerun_note(asked)], never_ran=lambda n: True)
+            assert step.action == "tell", (asked, attempt)
+
+
+def test_a_re_run_just_asked_for_on_a_moved_run_is_waited_on():
+    """GitHub still shows attempt 2 finished until attempt 3 begins."""
+    assert _decide(2, [_rerun_note(2)], never_ran=lambda n: True).action == "wait"
+
+
+def test_a_receipt_that_names_no_attempt_reads_as_attempt_one():
+    note = _rerun_note(1)
+    assert " attempt " not in note["body"].split("\n")[0]
+    assert _decide(1, [note]).action == "wait"
+    assert _decide(2, [note], never_ran=lambda n: True).action == "tell"
+
+
+def test_a_run_told_once_is_not_read_again():
+    fx = fixture()
+    told = canceled_check.again_receipt(3502, fx["head_sha"], _attempt(fx, 2), [SHARD])
+    assert _decide(2, [{"body": told, "createdAt": None}],
+                   never_ran=_never_asked).action == "done"
+
+
+def _never_asked(attempt):
+    raise AssertionError(f"attempt {attempt} was read")
+
+
+def test_a_hold_on_an_earlier_attempt_is_not_this_attempts_hold():
+    """Held on attempt 1, moved, then lost on attempt 2: the 15 minutes are
+    counted from attempt 2's own hold."""
+    fx = fixture()
+    body, at = _held(fx, 2)
+    started = _now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    step = _decide(2, [{"body": body, "createdAt": at}], never_ran=lambda n: True,
+                   gate=_gate(False), run_started_at=started)
+    assert step.action == "held"
+
+
+@pytest.mark.parametrize("runners, column, ours", [
+    (("bureau-studio-1",), ON_STUDIO, True),
+    (("bureau-mini-1",), '["self-hosted","bureau-heavy"]', True),
+    (("bureau-studio-1", "bureau-mini-1"), '["self-hosted","bureau-heavy"]', True),
+    (("bureau-studio-1", ""), ON_STUDIO, False),        # one on a machine unnamed
+    (("bureau-studio-1",), "", False),                  # the column does not read
+    (("GitHub Actions 1",), ON_HOSTED, False),
+    (("runs-on--i-1",), ON_RUNS_ON, False),
+])
+def test_the_gate_says_a_hold_is_ours_only_when_every_held_job_is(runners, column, ours):
+    failed = [({"name": f"job {n}", "runner_name": runner}, runner_service.LOST_RUNNER)
+              for n, runner in enumerate(runners)]
+    answer = runner_service.gate(failed, "ci", {"ci": column})
+    assert answer.allow is False and answer.ours is ours
+
+
+@pytest.mark.parametrize("jobs, answer", [
+    (_waiting(), True),
+    ([{"conclusion": "cancelled", "runner_name": None}], True),
+    ([{"conclusion": "cancelled", "runner_name": "bureau-studio-light-1"}], False),
+    (_waiting() + [{"conclusion": "cancelled", "runner_name": "bureau-mini-light-1"}], False),
+    ([{"conclusion": "cancelled"}], False),       # the record does not say
+    (_waiting("failure"), False),                 # nothing was canceled
+    ([], False), (None, False), (["x"], False),
+])
+def test_never_ran_reads_the_canceled_jobs_runners(jobs, answer):
+    assert runner_service.never_ran(jobs) is answer
+
+
+# --- the sweep, replayed on a moved run --------------------------------------
+
+def test_a_moved_run_is_re_run_once_and_the_receipt_names_its_attempt():
+    sweep = GateSweep(ci=ON_RUNS_ON, attempt=2, jobs={1: _waiting(), 2: _jobs()}).run()
+    assert sweep.reruns == [("run", "rerun", str(RUN_ID), "--failed", "--repo", reconcile.REPO)]
+    assert len(sweep.posted) == 1 and sweep.fixes == []
+    receipt = sweep.posted[0][1]
+    assert _act(receipt) == canceled_check.RERUN_ACT
+    assert f"run {RUN_ID} attempt 2:" in receipt.split("\n")[0]
+    now = _now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    # The next pass, before attempt 3 begins: nothing.
+    waiting = GateSweep(ci=ON_RUNS_ON, attempt=2, jobs={1: _waiting(), 2: _jobs()},
+                        notes=[(receipt, now)]).run()
+    assert waiting.reruns == [] and waiting.posted == []
+    # Attempt 3 canceled in line as well: told once, never re-run.
+    after = GateSweep(ci=ON_RUNS_ON, attempt=3, notes=[(receipt, now)],
+                      jobs={1: _waiting(), 2: _waiting(), 3: _waiting()}).run()
+    assert after.reruns == [] and len(after.posted) == 1
+    assert _act(after.posted[0][1]) == canceled_check.AGAIN_ACT
+
+
+def test_a_moved_run_is_held_on_the_jobs_of_the_attempt_that_failed():
+    sweep = GateSweep(ci=ON_STUDIO, attempt=2, jobs={1: _waiting(), 2: _jobs()}).run()
+    assert sweep.reruns == [] and len(sweep.posted) == 1
+    assert " held:" in sweep.posted[0][1].split("\n")[0]
+    assert STUDIO_RUNNER in sweep.posted[0][1]
+
+
+@pytest.mark.parametrize("jobs", [
+    {2: _jobs()},                 # attempt 1's jobs could not be read
+    {1: _jobs(), 2: _jobs()},     # attempt 1 ran
+])
+def test_an_earlier_attempt_that_ran_or_cannot_be_read_counts(jobs):
+    sweep = GateSweep(ci=ON_RUNS_ON, attempt=2, jobs=jobs).run()
+    assert sweep.reruns == [] and len(sweep.posted) == 1
+    assert _act(sweep.posted[0][1]) == canceled_check.AGAIN_ACT
+
+
+def test_an_attempt_read_only_in_part_counts(monkeypatch):
+    sweep = GateSweep(ci=ON_RUNS_ON, attempt=2, jobs={1: _waiting(), 2: _jobs()})
+    real = sweep.fake.__call__
+
+    def short(*args):
+        out = real(*args)
+        if "/attempts/1/jobs" in " ".join(args):
+            out = json.dumps({**json.loads(out), "total_count": 130})
+        return out
+
+    sweep.fake = short
+    sweep.run()
+    assert sweep.reruns == [] and _act(sweep.posted[0][1]) == canceled_check.AGAIN_ACT

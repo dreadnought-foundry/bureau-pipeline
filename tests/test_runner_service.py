@@ -484,8 +484,9 @@ def test_no_column_is_allowed_and_says_so():
 
 
 def test_a_hang_on_the_service_the_column_still_names_is_held():
-    allow, service, why = runner_service.gate([(STUDIO, runner_service.HANG)], "ci", COLUMNS)
-    assert allow is False and service == "mac-studio"
+    allow, service, why, ours = runner_service.gate(
+        [(STUDIO, runner_service.HANG)], "ci", COLUMNS)
+    assert allow is False and service == "mac-studio" and ours is True
     for part in ("Console backend shard 3", "bureau-studio-sDcV8SdrTXe9n", "mac-studio",
                  "`ci`", COLUMNS["ci"]):
         assert part in why, part
@@ -616,7 +617,7 @@ def test_the_docstring_says_who_moves_the_column_now():
     flat = " ".join(doc.split())
     assert "Moving the column is the console's" not in flat
     for part in ("BUREAU_RUNNER_SWITCH", "DRE-11014", "room", "health", "bad end",
-                 "HELD_HOURS", "operator's", "LIGHT", "HEAVY"):
+                 "HELD_MINUTES", "HELD_HOURS", "operator's", "LIGHT", "HEAVY"):
         assert part in flat, part
 
 
@@ -829,6 +830,14 @@ def test_replay_the_same_hang_on_studio_1_while_ci_names_mac_studio_is_held():
     assert reruns == []
     assert any(x.startswith("hung-job: held ") and "bureau-studio-sDcV8SdrTXe9n" in x
                for x in lines)
+
+
+def test_replay_the_same_hang_goes_ahead_on_our_macs_after_fifteen_minutes():
+    """DRE-12430: the `ci` column still names mac-studio."""
+    fx = replay()
+    held = ReplaySweep("2", fx["columns"]["mac_studio"]).run().posted[0]
+    sweep = ReplaySweep("2", fx["columns"]["mac_studio"], notes=[_held_note(held, 0.5)]).run()
+    assert len(sweep.reruns) == 1 and len(sweep.posted) == 1 and sweep.fixes == []
 
 
 def test_replay_the_same_hang_on_studio_1_after_ci_moved_to_runs_on_is_re_run():
