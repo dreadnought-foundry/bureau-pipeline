@@ -397,7 +397,7 @@ def _huge(**changes):
 
 
 @pytest.mark.parametrize("changes", [
-    {}, {"summary": None}, {"kind": "mobile"},
+    {}, {"summary": None}, {"kind": "mobile", "summary": None},
 ], ids=["its-own-summary", "no-summary", "phone"])
 def test_no_post_is_longer_than_slack_takes(changes):
     report = {"publish": "update", "runtime_version": "&" * HUGE}
@@ -405,7 +405,7 @@ def test_no_post_is_longer_than_slack_takes(changes):
     assert len(text) <= release_slack.MOST_POST <= 40_000
     # Never cut inside an escaped character.
     assert re.sub(r"&(amp|lt|gt);", "", text).count("&") == 0
-    assert "and 2 more" in _lines(text)
+    assert ("and 2 more" in _lines(text)) is ("summary" in changes)
 
 
 def test_a_cut_post_keeps_its_link_to_the_page():
@@ -794,9 +794,16 @@ def test_a_refusal_never_repeats_any_part_of_the_address(slack, capsys, said, cu
         assert part.lower() not in line.lower(), line
 
 
-def test_a_refusal_never_names_slacks_hooks_host(slack, capsys):
-    line = _refusal(slack, capsys, "no_team at hooks.slack.com")
+@pytest.mark.parametrize("host", ["hooks.slack.com", "HOOKS.SLACK.COM"])
+def test_a_refusal_never_names_slacks_hooks_host(slack, capsys, host):
+    line = _refusal(slack, capsys, f"no_team at {host}")
     assert "no_team at <slack>" in line
+
+
+def test_the_longest_part_of_the_address_is_hidden_first(slack, capsys):
+    hook = "https://hooks.slack.com/services/T0AAAA/B0BBBB/T0AAAAmadeup"
+    line = _refusal(slack, capsys, "no_team for T0AAAAmadeup today", hook)
+    assert "no_team for <hidden> today" in line
 
 
 def test_a_refused_post_keeps_its_line_to_one_short_reason(slack, capsys):

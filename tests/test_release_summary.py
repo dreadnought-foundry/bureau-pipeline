@@ -182,7 +182,8 @@ def test_the_post_and_the_page_carry_the_files_text(lap, kind, pull):
     assert lap["gh"].page == SUMMARY
     (text,) = lap["sent"]
     assert f"\nSummary:\n{SUMMARY}\n" in text
-    assert (f"• {TITLE}" in text) is (pull == ITEM_BODY)
+    # The written summary says what changed, so the built list never says it again.
+    assert "What changed:" not in text and TITLE not in text
     # An empty list beside a written summary would read as a contradiction.
     assert "No What's new lines" not in text
     assert "lists no changes" not in text
