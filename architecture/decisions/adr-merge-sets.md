@@ -26,8 +26,14 @@ The CEO approved it on December 23, 2026: "yes, merge without going live, sets o
 
 `"merge_sets": 4` beside `"require_current_main": true` in
 `.github/bureau/merge-recheck.json`. Any value but a whole number from 2 to 4, or the key
-without the latest-main rule, means one at a time. Removing the line switches it off, and a
-set being tested at that moment is dropped. `tests/test_merge_set_off_is_unchanged.py` and
+without the latest-main rule, means one at a time. Removing the line switches it off.
+
+The change that removes it needs the merge slot like any other, and the leader of a set
+being tested holds the slot. So through the gate the change waits: it merges once that set
+has landed or been dropped, and no set forms after it. If a person takes the line out of
+`main` by hand while a set is being tested, the gate drops the set the next time it looks.
+
+`tests/test_merge_set_off_is_unchanged.py` and
 `tests/test_merge_set_off_sweep_is_unchanged.py` hold a repo without the setting to the
 exact calls the gate and the sweep made before sets existed.
 
@@ -144,9 +150,16 @@ Then, on purpose:
 6. Turn a member red while the set is tested. The others land.
 7. Reject a member while the set lands. Nothing lands with it.
 8. Merge something else while the set lands. The set is dropped and made again.
+   Not tried in the trial: see below.
 9. Take the setting out while a set is tested. The set is dropped.
+   Not tried in the trial: see below.
 10. Move the set's branch to a commit the gate did not record. The set is dropped.
 11. Edit one of the gate's own notes on a set's draft. The merge bot's token reads the time of
     the edit, and nothing lands.
+
+Steps 8 and 9 can't happen through the gate. Every merge it makes needs the merge slot, and
+the set's leader holds it. Only a person changing `main` by hand could cause either, and
+nobody does that for a trial. The code for both stays, and tests alone cover it
+(`tests/test_merge_set_run.py`).
 
 A wrong guess about the name, the parents or the time of an edit is safe: no set forms.
