@@ -453,7 +453,7 @@ What changed:
 `<runner temp>/release-artifacts/<surface>/summary.md`: plain text, a few
 lines, whatever the surface's `kind`. The train reads it once, after the tag is
 verified, and shows the same text in two places: the Slack post, in place of
-the built `Summary:` line, and the tag's GitHub release page, which it creates
+the built `Summary:` line and the `What changed:` list, and the tag's GitHub release page, which it creates
 when the tag has none. Notes already on that page are kept below it. In the
 post Slack's control characters are escaped, and a summary longer than
 1,500 characters is cut there with a link to the page. The page is public to

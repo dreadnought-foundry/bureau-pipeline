@@ -41,8 +41,8 @@ script wrote its own (DRE-12618): `<runner temp>/release-artifacts/<surface>/
 summary.md`, plain text, a few lines. The after-release hook reads that file
 once, puts it on the tag's GitHub release page and carries it here in the
 hand-off with the page's address, so the two always show the same text. The
-post shows it in place of the built line, cut at `MOST_SUMMARY` characters
-with a link to the page. An empty list never reads as "nothing
+post shows it in place of the built line and the list of changes, cut at
+`MOST_SUMMARY` characters with a link to the page. An empty list never reads as "nothing
 changed": the hand-off is the same for a product's first release, for changes
 skipped over their What's new line, and for work behind the scenes. The run
 log says which.
@@ -267,7 +267,7 @@ def message(handoff: dict, report) -> str:
         lines.append(runtime)
     if not collected:
         lines.append("What's new: not collected for this release — see the run log")
-    elif titles:
+    elif titles and not written:
         lines.append("What changed:")
         lines.extend(f"• {_cut(title, MOST_TITLE)}" for title in titles[:MOST_ITEMS])
         if len(titles) > MOST_ITEMS:
