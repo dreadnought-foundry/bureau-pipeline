@@ -173,7 +173,11 @@ class Hub:
                     p.update(state="closed", merged=True)
             return {}
         if method == "DELETE" and path.startswith("git/refs/heads/"):
-            del self.refs[path.removeprefix("git/refs/heads/")]
+            gone = path.removeprefix("git/refs/heads/")
+            del self.refs[gone]
+            for p in self.pulls.values():  # GitHub closes the pull request of a deleted branch
+                if p["head"]["ref"] == gone:
+                    p["state"] = "closed"
             return {}
         if method == "POST" and path.startswith("issues/"):
             self.say(int(path.split("/")[1]), body["body"])
@@ -967,6 +971,45 @@ def test_a_move_github_will_not_allow_is_not_tried_with_a_set_again(hub, gate):
     answer = land(hub, gate, pull)
     assert answer["set"] == "dropped" and answer["nudge"] == 9
     assert form(hub, gate)["set"] == "none", "the same set would only be refused again"
+
+
+# ---------------------------------------------------------------------------
+# A set that is not all cleared away
+# ---------------------------------------------------------------------------
+
+def uncleared(hub, pull):
+    return {"the pull request": f"PATCH pulls/{pull}",
+            "the branch": "DELETE git/refs/heads/bot/merge-set"}
+
+
+@pytest.mark.parametrize("what", ["the pull request", "the branch"])
+@pytest.mark.parametrize("checks, answered", [(GREEN, "dropped"), (RED, "split")])
+def test_one_step_that_fails_is_logged_and_the_leader_still_goes_back(
+        hub, gate, capsys, what, checks, answered):
+    """Without its branch GitHub closes it, and a branch left alone goes before the next set."""
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip], gate.holding = checks, False
+    call = uncleared(hub, pull)[what]
+    hub.broken.add(call)
+    answer = land(hub, gate, pull)
+    assert (answer["set"], answer["nudge"]) == (answered, 9)
+    assert hub.pulls[pull]["state"] == "closed"
+    assert call.split(" ", 1)[1] in capsys.readouterr().err
+    hub.broken.clear()
+    hub.pull(20)
+    hub.pull(21)
+    assert form(hub, gate, leader=20)["set"] == "formed"
+
+
+def test_when_neither_step_works_it_waits_and_says_so(hub, gate, capsys):
+    """Nobody is told it was dropped: it is still there, and the sweep asks again."""
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip], gate.holding = GREEN, False
+    hub.broken |= set(uncleared(hub, pull).values())
+    assert land(hub, gate, pull)["set"] == "waiting"
+    said = capsys.readouterr().err
+    assert f"pulls/{pull}" in said and "git/refs/heads/bot/merge-set" in said
+    assert hub.said(9, run.DROPPED) == []
 
 
 # ---------------------------------------------------------------------------
