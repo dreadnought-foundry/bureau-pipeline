@@ -107,11 +107,13 @@ class TestEachLaneSaysWhatTheRunWrites:
 
 
 class TestTheExitAndEntranceTexts:
-    def test_intake_has_four_ways_out_the_fourth_under_a_live_mandate(self):
+    def test_intake_has_five_ways_out_the_fourth_under_a_live_mandate(self):
         text = _text("Intake", "exit")
-        assert "exactly THREE ways out" not in text
-        assert "exactly FOUR ways out" in text
-        fourth = text[text.index("The fourth"):]
+        assert "exactly FOUR ways out" not in text
+        assert "exactly FIVE ways out" in text
+        # Cut at the fifth (DRE-11753), so its words cannot stand in for these.
+        fourth = text[text.index("The fourth"):text.index("The fifth")]
+        assert "mandate Intake exit" in fourth
         assert KEY in fourth and "live mandate" in fourth and "Planning" in fourth
 
     def test_canceled_is_terminal_with_one_exception_the_restore(self):
