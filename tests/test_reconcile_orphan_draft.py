@@ -706,7 +706,9 @@ class TestALabeledCardsDraftIsNeverMarkedReady:
     def test_a_board_answer_with_no_labels_in_it(self, labels):
         world = _case_1()
         world.board_labels = labels
-        self._still_a_draft(world, world.sweep())
+        with patch.object(reconcile, "build_run_refusal", side_effect=AssertionError):
+            refusal = reconcile.orphan_draft_refusal(world.card(), world.pr)
+        assert "labels could not be read" in refusal
 
     def test_the_waiting_draft_is_not_a_dead_build(self):
         """Nothing is dispatched and the card keeps its lane, however long the
