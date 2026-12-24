@@ -789,6 +789,25 @@ jobs:
             body RAW_DESCRIPTION description \
             tags card tag
 
+      # DRE-11687: does the card wear the label that keeps its pull request a
+      # draft until a person has checked it? `prompt` is the sentence step 5 of
+      # the build prompt ends with, empty for every other card and for a label
+      # that could not be read. It asks the builder; it holds nothing. What
+      # holds is the step after `Push rescue`, and the merge gate behind it.
+      - name: Read whether a person must check this first
+        id: hands_on
+        if: steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true'
+        continue-on-error: true
+        env:
+          CARD: ${{ github.event.client_payload.identifier }}
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+          # Stage 2 #10: the card snapshot this step reads instead of Linear.
+          BUREAU_CARD_SNAPSHOT: ${{ runner.temp }}/card-snapshot.json
+        run: |
+          python3 .bureau-pipeline/scripts/check_before_merge.py prompt "$CARD" \
+            | sed -n 's/^prompt=\(..*\)$/prompt= \1/p' >> "$GITHUB_OUTPUT"
+
       # DRE-2931: this is the step DRE-2911's attempts 2 and 3 died in — the
       # Linear key was at its 2,500/hour ceiling and every call answered HTTP
       # 400. Two things changed here. It carries an `id` so the Report step can
@@ -1156,7 +1175,7 @@ jobs:
                say so in the PR body rather than ignoring it.
             5. Push the branch and open a PR with `gh pr create` titled
                "feat(${{ github.event.client_payload.identifier }}): <summary>",
-               body must include the card URL. GH_TOKEN is already in your env.
+               body must include the card URL. GH_TOKEN is already in your env.${{ steps.hands_on.outputs.prompt }}
             6. ESCALATE (only on genuine uncertainty — ambiguous intent, a
                risky/destructive change, or a business A-vs-B decision): do NOT
                guess and do NOT open a PR. Write a PLAIN-ENGLISH question (business
@@ -2257,6 +2276,27 @@ jobs:
             --patch "${RUNNER_TEMP:-/tmp}/rescue-$CARD.patch" \
             --uncommitted "${RUNNER_TEMP:-/tmp}/rescue-$CARD.uncommitted.diff" \
             >> "$GITHUB_OUTPUT"
+
+      # A CARD A PERSON MUST CHECK FIRST ENDS THE RUN WITH A DRAFT (DRE-11687).
+      # Right after the rescue, so it sees a pull request the builder opened and
+      # one the rescue did, and `always()`, so a build that failed or was stopped
+      # is covered too. It reads the card's label live and the pull request's own
+      # state: labeled, not a draft and not marked ready by a person, it is made
+      # a draft, and only `isDraft` reading back true counts. The credential is
+      # the rescue's fresh mint, because the builder's may have expired. When the
+      # label cannot be read or the draft cannot be made, this step is red and
+      # the card is told that the merge gate is holding the pull request.
+      - name: Keep a card marked for a check a draft
+        if: always() && steps.gate.outputs.bounced != 'true' && steps.dedupe.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ steps.pushtoken.outputs.token || steps.pushtoken2.outputs.token }}
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+          CARD: ${{ github.event.client_payload.identifier }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 .bureau-pipeline/scripts/check_before_merge.py after-build \
+            --card "$CARD" --repo "$REPO"
 
       # THE RUNNER IS NEVER THE LAST COPY (DRE-3098). `patch` is set only when
       # the rescue could not deliver the branch — every other run skips this

@@ -6089,7 +6089,7 @@ def _team_label_id(team_id: str, name: str) -> str | None:
 def agent_label_refusal(label_name: str) -> str | None:
     """Why the pipeline must never write this label itself, or None.
 
-    Two labels qualify. `hand-built` (DRE-6361) is the CEO's own mark, and his
+    Three labels qualify. `hand-built` (DRE-6361) is the CEO's own mark, and his
     rule of 2026-10-07 is that it comes from him and nobody else — so it is
     refused here, where a writer added tomorrow meets it before any request,
     rather than discovered on the board. Taking it OFF is not refused:
@@ -6107,8 +6107,14 @@ def agent_label_refusal(label_name: str) -> str | None:
     the label-writing paths below refuse it. The pipeline's own
     `break-glass:used` receipt is a different label and stays writable — the
     gate has to be able to record a bypass.
+
+    `check_before_merge.LABEL` (DRE-11687) holds a card's pull request as a
+    draft until a person has checked it, so a person puts it on, and a person
+    takes it off: `remove_label` refuses this one too, because a hold an
+    agent could lift is not one.
     """
     import break_glass  # local: keeps the label constants in one module
+    import check_before_merge  # local, the same way
     import routing_verdict  # local, the same way
 
     name = (label_name or "").strip().lower()
@@ -6124,6 +6130,13 @@ def agent_label_refusal(label_name: str) -> str | None:
             "nothing in the pipeline may apply it — his rule of 2026-10-07: "
             "\"It shouldn't come from anybody else.\" Mark a person's card "
             f"'{routing_verdict.OPERATOR_STEP_LABEL}' instead (DRE-6361)"
+        )
+    if name == check_before_merge.LABEL.lower():
+        return (
+            f"'{check_before_merge.LABEL}' keeps the card's pull request a draft "
+            "until a person has checked it, and only a person puts it on or takes "
+            "it off, by hand, in Linear — say in the plan that the card needs it "
+            "(DRE-11687)"
         )
     return None
 
@@ -6236,7 +6249,15 @@ def remove_label(identifier: str, label_name: str) -> None:
     needs to clear. (It once cleared the `proposed` propose-gate marker; that
     hard-stop machinery was retired with the escalate-by-exception model,
     DRE-1655/1662, but the helper remains useful and stays.)
+
+    Refuses `check_before_merge.LABEL` before any API call (DRE-11687): taking
+    it off releases a pull request to merge, which is a person's to do.
     """
+    import check_before_merge  # local: keeps the label constant in one module
+
+    if (label_name or "").strip().lower() == check_before_merge.LABEL.lower():
+        raise LinearError(
+            f"refusing to unlabel {identifier}: {agent_label_refusal(label_name)}")
     data = gql(
         """query($id: String!) { issue(id: $id) {
              id labels { nodes { id name } } } }""",

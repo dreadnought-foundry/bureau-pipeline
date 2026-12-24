@@ -1073,14 +1073,25 @@ the fix loop and the gate all leave a draft alone. So before the note, the sweep
 asks whether the draft is an orphan: open, a draft, on the card's own `agent/`
 branch, written by one of the worker bots, with no build run for the card
 queued or in progress (and that read actually made), no `needs-human` label
-and no open `🔬 proof-waiting` hold on the card, never converted to draft by a
-person, and not the held-branch draft the sweep opens for a legacy blocker
+and no open `🔬 proof-waiting` hold on the card, no `check-before-merge` label
+on it (DRE-11687: only a person marks that card's pull request ready, whether its
+build finished or died, and labels that could not be read count as the label),
+never converted to draft by a person, and not the held-branch draft the sweep opens for a legacy blocker
 note. An orphan is marked ready for review on the sweep's own token, and only a
 read-back of `isDraft: false` counts; then the critic is started and the card
 gets one `orphan-draft-ready #<pr>` line linking the build run that opened the
 draft. A pull request whose line the card already carries is never picked up
 again: if anything puts it back into draft, it gets the one note. A refused or unconfirmed ready mark posts nothing, turns the sweep red,
 and the next sweep tries again. Any other draft gets the one note, as above.
+
+A card labeled `check-before-merge` is held the other way round too (DRE-11687).
+When its open pull request is ready and no person marked it so, the sweep makes it
+a draft on the review-lane pass, spends no review or gate nudge on it, and the card
+gets one `check-before-merge-draft #<pr>` comment saying what the draft waits for.
+One a person marked ready is left alone and reviewed. The build run, the rescue job
+and the sweep's own `branch-without-pr` route open that card's pull request as a
+draft or make it one, and the merge gate holds it whenever none of them could. The
+rule is `scripts/check_before_merge.py`.
 
 A stacked pull request held on its base spends neither budget either
 (DRE-8503). When the gate's newest hold note at the head is condition B's —
