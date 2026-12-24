@@ -286,6 +286,10 @@ def test_the_wait_bound_is_the_largest_spacing_plus_two_minutes():
             == release_train.WAIT_CEILING_MINUTES)
 
 
+#: A minute at which nothing below is stuck: before every time they wait for.
+NOW = datetime(2026, 9, 12, 22, 30, tzinfo=UTC)
+
+
 def _waiting(url, minute, *, status="in_progress", **over):
     return {"status": status, "html_url": url,
             "jobs": [f"call / {release_train.WAIT_JOB_PREFIX} {minute}"],
@@ -299,8 +303,8 @@ def test_a_run_waiting_for_the_same_minute_or_earlier_is_the_one_wait():
     iso = "2026-09-12T22:36:00Z"
     same = _waiting("same", iso, status="queued")
     earlier = _waiting("earlier", "2026-09-12T22:33:12Z")
-    assert release_train.armed_run([same], iso, or_earlier=True).url == "same"
-    found = release_train.armed_run([same, earlier], iso, or_earlier=True)
+    assert release_train.armed_run([same], iso, or_earlier=True, now=NOW).url == "same"
+    found = release_train.armed_run([same, earlier], iso, or_earlier=True, now=NOW)
     assert found.url == "earlier"
     assert release_train.iso_utc(found.at) == "2026-09-12T22:33:12Z"
 
@@ -321,7 +325,23 @@ def test_a_run_that_wakes_later_or_has_ended_is_not_the_one_wait():
     ended = _waiting("ended", iso, status="completed")
     unnamed = _waiting("plain", "")
     assert release_train.armed_run([later, ended, unnamed], iso,
-                                   or_earlier=True) is None
+                                   or_earlier=True, now=NOW) is None
+
+
+def test_a_run_long_past_its_minute_is_stuck_and_never_relied_on():
+    """GitHub can leave a run queued for ever, as it did after its December 7
+    outage. One like that must not stand in for every wait that follows. A
+    minute or two past its time, a run is only waiting for a machine."""
+    iso = "2026-12-30T22:36:00Z"
+    now = release_train.parse_not_before("2026-12-30T22:06:00Z")
+    grace = timedelta(minutes=release_train.STUCK_AFTER_MINUTES)
+    stuck = [_waiting("week-old", "2026-12-23T22:36:00Z", status="queued"),
+             _waiting("just stuck", release_train.iso_utc(
+                 now - grace - timedelta(seconds=1)), status="queued")]
+    assert release_train.armed_run(stuck, iso, or_earlier=True, now=now) is None
+    late = _waiting("late", release_train.iso_utc(now - grace), status="queued")
+    assert release_train.armed_run([*stuck, late], iso, or_earlier=True,
+                                   now=now).url == "late"
 
 
 def test_a_run_whose_wait_is_over_is_no_longer_waiting(monkeypatch):
@@ -342,11 +362,11 @@ def test_a_run_whose_wait_is_over_is_no_longer_waiting(monkeypatch):
     listed = [1]
     assert release_train.armed_run(
         release_train.fetch_armed_runs(REPO, STUB_PATH), iso,
-        or_earlier=True) is None
+        or_earlier=True, now=NOW) is None
     listed = [1, 2]
     assert release_train.armed_run(
         release_train.fetch_armed_runs(REPO, STUB_PATH), iso,
-        or_earlier=True).url == "u2"
+        or_earlier=True, now=NOW).url == "u2"
 
 
 def test_the_asking_run_is_never_the_run_already_waiting():
