@@ -501,6 +501,21 @@ class TheScriptTest(unittest.TestCase):
         self.assertEqual(len(between), 1, self.guard_calls())
         self.assertLess(advance, merge)
 
+    def test_the_only_other_card_move_finishes_a_set_that_has_landed(self):
+        """Ahead of the guard, a card moves only where the script finishes a member of a set
+        whose commit `main` is already on (DRE-12939), and that block ends the run."""
+        proceed = self.code_index(lambda ln: '[ "$REFRESH" = "proceed" ]' in ln)[0]
+        early = [i for i in self.code_index(lambda ln: "linear_ops.py advance" in ln) if i < proceed]
+        start = self.code_index(lambda ln: ln == 'if [ "$MERGE_SET_MODE" = finish ]; then')
+        self.assertEqual(len(start), 1, start)
+        end = self.code_index(lambda ln: ln == "fi", start[0])[0]
+        self.assertEqual(len(early), 1, early)
+        self.assertTrue(start[0] < early[0] < end, (start, early, end))
+        self.assertEqual(self.code[end - 1].strip(), "merged")
+        opens = self.code_index(lambda ln: ln.startswith("merged() {"))[0]
+        closes = self.code_index(lambda ln: ln == "}", opens)[0]
+        self.assertEqual(self.code[closes - 1].strip(), "exit 0")
+
     def test_the_guard_dispatches_exactly_as_the_conflict_arm_does(self):
         """The same stub per repo (self-agent-fix.yml here, DRE-2056), the
         workflow's own token, the pull request number and `|| true`."""
