@@ -57,7 +57,8 @@ merge. Anything else, and no set is made.
 
 `bot/merge-set` is one exact name, as the rule on bot branches asks. The gate never
 evaluates that pull request as it does others: it lands it or takes it apart. The critic
-does not review it, because each member has its own review.
+does not review it, because each member has its own review. The gate and the sweep take a pull
+request for a set only when the merge bot opened it, from a branch in this repo.
 
 ### Nothing merges that the gate would not merge alone
 

@@ -17150,6 +17150,20 @@ def _checks_finished(number: int, head: str) -> str | None:
 SET_FINISH_SENDS, SET_FINISH_MINUTES = 3, 10
 
 
+def _merge_sets(state: str, most: int, fields: str) -> list[dict]:
+    """The merge bot's own pull requests from this repository's `bot/merge-set`,
+    newest first. A fork may have a branch of that name, and `--head` lists its
+    pull request too, so `most` leaves room for others among them. `gh pr list`
+    spells an App author `app/<slug>`, which no person's login can be."""
+    listed = json.loads(gh_read(
+        "pr", "list", "--repo", REPO, "--state", state, "--head", merge_set.BRANCH,
+        "--limit", str(most), "--json", f"{fields},author,isCrossRepository") or "[]")
+    if not isinstance(listed, list):
+        raise ValueError(f"the listing is {type(listed).__name__}, not a list")
+    return [pr for pr in listed if pr["isCrossRepository"] is False
+            and (pr["author"] or {}).get("login") == f"app/{QA_BOT_LOGIN}"]
+
+
 def _send_set_back() -> str | None:
     """Where the repo switches sets on (DRE-12939) and the holder is being tested
     in one: send the set's own pull request to the gate once its checks finish,
@@ -17158,11 +17172,7 @@ def _send_set_back() -> str | None:
     if merge_set.set_size(_merge_declaration()) < 2:
         return None
     try:
-        sets = json.loads(gh_read(
-            "pr", "list", "--repo", REPO, "--state", "open", "--head", merge_set.BRANCH,
-            "--json", "number,headRefOid,createdAt,comments") or "[]")
-        if not isinstance(sets, list):
-            raise ValueError(f"the listing is {type(sets).__name__}, not a list")
+        sets = _merge_sets("open", 100, "number,headRefOid,createdAt,comments")
         if not sets:
             return None
         pr = sets[0]
@@ -17208,12 +17218,7 @@ def _finish_landed_sets() -> None:
     if merge_set.set_size(_merge_declaration()) < 2:
         return
     try:
-        sets = json.loads(gh_read(
-            "pr", "list", "--repo", REPO, "--state", "all", "--head", merge_set.BRANCH,
-            "--limit", "10", "--json", "number,headRefOid,comments") or "[]")
-        if not isinstance(sets, list):
-            raise ValueError(f"the listing is {type(sets).__name__}, not a list")
-        for pr in sets:
+        for pr in _merge_sets("all", 50, "number,headRefOid,comments"):
             number, head = pr["number"], pr["headRefOid"]
             landing = _said_at(pr, is_qa_bot_comment, merge_set_run.LANDING)
             if not landing or _said_at(pr, is_qa_bot_comment, merge_set_run.OVER):
