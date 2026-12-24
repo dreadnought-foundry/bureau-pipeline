@@ -86,8 +86,14 @@ class Gate:
     def check(self, number):
         return "hold" if number in self.replay.held else "merge"
 
-    def finish(self, number):
+    def finish(self, number, facts=None):
         self.finished.append(number)
+
+    def skipped(self, number):
+        return False
+
+    def holds(self, number, head):
+        return True
 
     def release(self, number):
         self.released.append(number)

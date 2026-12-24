@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess  # nosec B404 — fixed argv, a test stub
 import sys
 from datetime import UTC, datetime, timedelta
@@ -86,7 +87,7 @@ class GitHub:
     def say(self, number, body, by=None):
         said = self.pull(number)["comments"]
         said.append({"id": len(said) + 1, "user": {"login": by or self.now["gate"]}, "body": body,
-                     "created_at": self.clock})
+                     "created_at": self.clock, "updated_at": self.clock})
         return said[-1]
 
     @property
@@ -97,7 +98,9 @@ class GitHub:
         return self.now["pulls"][str(number)]
 
     def head(self, number):
-        return self.now["branches"][self.pull(number)["branch"]]
+        """Its last commit, which GitHub remembers when the branch is gone."""
+        pull = self.pull(number)
+        return pull.get("last") or self.now["branches"][pull["branch"]]
 
     def main_at(self, minute):
         """Where `main` was then."""
@@ -224,10 +227,11 @@ class GitHub:
         if pull is None:
             raise Refused(404, "Not Found")
         return {"number": int(number), "state": pull["state"], "draft": pull["draft"],
+                "html_url": f"https://github.com/{self.now['repo']}/pull/{number}",
                 "merged": pull["merged"], "title": pull["title"], "body": pull["body"],
                 "merged_at": self.clock if pull["merged"] else None, "created_at": pull["made"],
                 "user": {"login": pull["author"]}, "changed_files": len(pull["files"]),
-                "head": {"ref": pull["branch"], "sha": branches.get(pull["branch"]),
+                "head": {"ref": pull["branch"], "sha": self.head(number),
                          "repo": {"full_name": self.now["repo"]}},
                 "base": {"ref": pull["base"], "sha": branches[pull["base"]]}}
 
@@ -277,8 +281,8 @@ class GitHub:
             raise Refused(422, "Reference does not exist")
         if name.startswith("heads/"):  # GitHub closes the pull request of a deleted branch
             for pull in self.now["pulls"].values():
-                if pull["branch"] == key and pull["state"] == "open":
-                    pull["state"] = "closed"
+                if pull["branch"] == key and "last" not in pull:
+                    pull.update(last=where[key], state="closed")
         del where[key]
 
     def move_ref(self, given, branch):
@@ -291,6 +295,9 @@ class GitHub:
         if not self.contains(new, self.now["branches"][branch]):
             raise Refused(422, "Update is not a fast forward")
         self.move(branch, new, tested=new)
+        if self.now.pop("stops_the_run", False):  # the runner is lost just after the move
+            self.save()
+            os.kill(os.getppid(), signal.SIGKILL)
         return self.one_ref(None, branch)
 
     def merge_branch(self, given):

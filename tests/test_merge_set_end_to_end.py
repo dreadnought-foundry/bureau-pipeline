@@ -82,8 +82,9 @@ class Repo(World):
         self.do("say", number, approve(self.github.head(number)))
         self.test_and_wake(number)
 
-    def wake(self, number):
-        """The gate, for this pull request, and for each one it asks to have sent back."""
+    def wake(self, number, stops=False):
+        """The gate, for this pull request, and for each one it asks to have sent back. With
+        `stops` the run is lost partway."""
         world = self.github
         (self.td / "fixture.json").write_text(json.dumps({
             "view": world.pr_view([str(number), "--json", "headRefName,headRefOid"]),
@@ -95,7 +96,7 @@ class Repo(World):
                  "OTHER_GH": str(self.td / "bin" / "gh-gate"), "BRANCH_CLEANUP_WAIT_SECONDS": "0",
                  "RED_MAIN_ANSWER": json.dumps(answer("green"))})
         self.output += f"\n===== the gate, for #{number}\n{done.stdout}\n{done.stderr}"
-        self.test.assertEqual(done.returncode, 0, self.output)
+        self.test.assertEqual(done.returncode != 0, stops, self.output)
         world = self.github
         sent, world.now["sent"] = world.now["sent"], []
         world.save()
@@ -234,6 +235,31 @@ class RealGateTest(unittest.TestCase):
         repo = self.four_waiting()
         repo.do("say", 4, reject(repo.github.head(4)))
         self.nothing_lands_and_the_next_set_leaves_it_out(repo, 4)
+
+    def test_a_members_own_checks_go_red_while_the_set_is_tested(self):
+        repo = self.four_waiting()
+        world = repo.github
+        world.now["runs"][world.head(4)].append("failure")
+        world.save()
+        self.nothing_lands_and_the_next_set_leaves_it_out(repo, 4)
+        self.assertEqual(len(repo.notes(4, merge_set_run.ALONE)), 1, repo.output)
+
+    def test_a_run_lost_just_after_the_move_is_finished_by_the_next(self):
+        repo = self.four_waiting()
+        number, tested = repo.the_set(), repo.github.head(repo.the_set())
+        repo.do("test", tested)
+        world = repo.github
+        world.now["stops_the_run"] = True
+        world.save()
+        repo.wake(number, stops=True)
+        self.assertEqual(repo.github.main, tested, repo.output)
+        self.assertEqual(repo.told_merged(), [])
+        for _ in range(2):  # and once more, which finds nothing to do
+            repo.wake(number)
+            self.assertEqual(sorted(repo.told_merged()), ["DRE-2", "DRE-3", "DRE-4", "DRE-5"],
+                             repo.output)
+        self.assertIsNone(repo.holder(), repo.output)
+        self.assertEqual(set(repo.github.now["branches"]), {"main", "agent/DRE-6-x"})
 
     def test_main_moves_while_the_set_is_tested(self):
         repo = self.four_waiting()

@@ -17,6 +17,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -146,6 +148,12 @@ class TheSetsOwnPullRequestTest(unittest.TestCase):
             self.assertEqual(writes(ev)[0][:3], ["workflow", "run", "merge-gate.yml"])
             self.assertIn("pr_number=246", writes(ev)[0])
 
+    def test_one_that_is_closed_still_reaches_its_command(self):
+        """It may have landed in a run that stopped."""
+        for state in ("MERGED", "CLOSED"):
+            w, ev = self.land("set=landed\nmembers=246\n", view_over={"state": state})
+            self.assertEqual(len(w.asked), 1, ev.explain())
+
     def test_only_a_number_is_ever_sent_back(self):
         _, ev = self.land("set=dropped\nnudge=246 --ref evil\n")
         self.assertEqual(writes(ev), [], ev.explain())
@@ -162,6 +170,15 @@ class TheSetsOwnPullRequestTest(unittest.TestCase):
             with self.subTest(branch=near):
                 self.assertFalse(gate_job_runs(near))
                 self.assertFalse(shell_admits(near))
+
+
+class TheTimeLimitTest(unittest.TestCase):
+    def test_a_repo_that_says_nothing_keeps_ten_minutes(self):
+        gate = yaml.safe_load((ROOT / ".github/workflows/merge-gate.yml").read_text())
+        limit = gate[True]["workflow_call"]["inputs"]["gate_minutes"]
+        self.assertEqual((limit["type"], limit["default"], limit["required"]), ("number", 10, False))
+        self.assertIn("${{ inputs.gate_minutes }}",
+                      [job.get("timeout-minutes") for job in gate["jobs"].values()])
 
 
 class AskedAboutOneMemberTest(unittest.TestCase):
@@ -204,14 +221,15 @@ class AskedAboutOneMemberTest(unittest.TestCase):
 class FinishedAfterTheMoveTest(unittest.TestCase):
     """`finish` does what follows any merge, for a member `check` said yes to."""
 
-    def finish(self, stage):
+    def finish(self, stage, again=None):
         w = SetWorld(self, stage=stage)
         w.check_lines = False
         w.open_pr(246, H, branch="agent/DRE-7-x")
         w.comment(246, approve(H))
         _, said = w.ask("check")
         self.assertEqual(said, "merge")
-        ev, _ = w.ask("finish", view_over={"state": "MERGED"})
+        with mock.patch.dict(os.environ, again or {}):
+            ev, _ = w.ask("finish", view_over={"state": "MERGED"})
         self.assertEqual(ev.proc.returncode, 0, ev.explain())
         return w, ev
 
@@ -221,6 +239,12 @@ class FinishedAfterTheMoveTest(unittest.TestCase):
         gone = [c for c in ev.calls if "DELETE" in c]
         self.assertEqual(len(gone), 1, ev.explain())
         self.assertTrue(any(a.endswith("/git/refs/heads/agent/DRE-7-x") for a in gone[0]))
+
+    def test_finished_again_its_card_is_told_when_it_was_not(self):
+        w, _ = self.finish("live", again={"MERGE_SET_AGAIN": "yes"})
+        log = (w.td / "linear.log").read_text()
+        self.assertIn("count-comments", log)
+        self.assertIn('"comment"', log)
 
     def test_the_slot_and_the_sweep_are_not_touched_again(self):
         _, ev = self.finish("live")

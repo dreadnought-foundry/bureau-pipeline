@@ -64,15 +64,19 @@ class Hub:
             "head": {"sha": head, "ref": branch, "repo": {"full_name": REPO}},
             "base": {"ref": "main"}}
         self.files[number] = [{"filename": p} for p in (paths or (f"src/{number}.py",))]
-        self.notes[number] = []
+        self.notes[number], self.checks[head] = [], GREEN
         if waiting:
             self.say(number, merge_slot.waiting_note(head, 1))
         return head
 
     def say(self, number, body, login=QA):
         self.count += 1
+        at = f"2026-12-24T02:{self.count % 60:02d}:00Z"
         self.notes[number].append({"id": self.count, "body": body, "user": {"login": login},
-                                   "created_at": f"2026-12-24T02:{self.count % 60:02d}:00Z"})
+                                   "created_at": at, "updated_at": at})
+
+    def said(self, number, opener):
+        return [c["body"] for c in self.notes[number] if c["body"].startswith(opener)]
 
     def holds(self, tip, wanted):
         seen, line = set(), [tip]
@@ -109,6 +113,10 @@ class Hub:
                     for b, s in self.refs.items() if b.startswith(start)]
         if name.startswith("git/commits/"):
             return self.commits[parts[-1]]
+        if parts[0] == "compare":
+            old, new = parts[1].split("...")
+            return {"status": "identical" if old == new
+                    else "ahead" if self.holds(new, old) else "diverged"}
         if parts[0] == "commits":
             return {"check_runs": self.checks.get(parts[1], RUNNING) if first else []}
         if name == "actions/runs":
@@ -174,6 +182,7 @@ class Gate:
 
     def __init__(self):
         self.answers, self.checked, self.finished, self.released = {}, [], [], []
+        self.holding, self.early, self.facts = True, set(), {}
 
     def check(self, number):
         self.checked.append(number)
@@ -183,8 +192,15 @@ class Gate:
         assert not self.finished, "the slot goes back before anything slow"
         self.released.append(number)
 
-    def finish(self, number):
+    def finish(self, number, facts=None):
         self.finished.append(number)
+        self.facts[number] = facts
+
+    def skipped(self, number):
+        return number in self.early
+
+    def holds(self, number, head):
+        return self.holding
 
 
 @pytest.fixture
@@ -368,6 +384,7 @@ def test_green_moves_main_to_exactly_what_was_tested(hub, gate):
     assert hub.wrote("PATCH", "git/refs/heads/main") == [{"sha": tip, "force": False}]
     assert all(hub.pulls[n]["merged"] for n in (9, 3, 7, pull))
     assert gate.checked == [9, 3, 7] and gate.finished == [9, 3, 7]
+    assert gate.facts == {9: None, 3: None, 7: None}, "what each check left is still there"
     assert "bot/merge-set" not in hub.refs
 
 
@@ -539,6 +556,276 @@ def test_a_member_github_did_not_mark_keeps_its_branch(hub, gate):
 
 
 # ---------------------------------------------------------------------------
+# One member never holds up the others
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("checks", [RED, RUNNING, []])
+def test_one_whose_own_checks_are_not_green_now_is_not_invited(hub, gate, checks):
+    for n in (9, 3, 7):
+        hub.pull(n)
+    hub.checks[hub.pulls[3]["head"]["sha"]] = checks
+    assert form(hub, gate)["members"] == [9, 7]
+    assert hub.said(3, run.ALONE) == [], "it may share again once they are green"
+
+
+def test_one_the_gate_gives_no_answer_on_goes_alone(hub, gate):
+    pull, tip = formed(hub, gate, 3, 7)
+    start = hub.refs["main"]
+    hub.checks[tip], gate.answers[3] = GREEN, ""
+    nothing_landed(hub, pull, land(hub, gate, pull), start)
+    assert len(hub.said(3, run.ALONE)) == 1
+    assert form(hub, gate)["members"] == [9, 7]
+
+
+def test_a_leader_the_gate_gives_no_answer_on_goes_alone(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip], gate.answers[9] = GREEN, ""
+    assert land(hub, gate, pull)["nudge"] == 9
+    assert form(hub, gate)["set"] == "none"
+
+
+def test_each_member_hears_that_its_set_was_dropped(hub, gate):
+    pull, tip = formed(hub, gate, 3, 7)
+    hub.checks[tip], gate.answers[3] = GREEN, "hold"
+    land(hub, gate, pull)
+    assert [len(hub.said(n, run.DROPPED)) for n in (9, 3, 7)] == [1, 0, 1]
+    assert len(hub.said(3, run.ALONE)) == 1, "it hears once, and why"
+
+
+def test_the_same_one_leads_dropped_sets_only_so_often(hub, gate):
+    hub.pull(9)
+    hub.pull(3)
+    for _ in range(run.MOST_DROPS):
+        pull = form(hub, gate)["pull"]
+        hub.refs["main"] = hub.commit([hub.refs["main"]], "a direct push")
+        assert land(hub, gate, pull)["set"] == "dropped"
+    hub.writes.clear()
+    assert form(hub, gate)["set"] == "none"
+    assert hub.writes == []
+    head = hub.commit([], "a new commit")
+    hub.pulls[9]["head"]["sha"], hub.checks[head] = head, GREEN
+    hub.pull(7)
+    assert form(hub, gate)["set"] == "formed", "a new commit starts the count again"
+
+
+def test_a_set_cleared_away_counts_too(hub, gate):
+    formed(hub, gate, 3)
+    hub.refs["main"] = hub.commit([hub.refs["main"]], "a direct push")
+    form(hub, gate)
+    assert [len(hub.said(n, run.DROPPED)) for n in (9, 3)] == [1, 1]
+
+
+# ---------------------------------------------------------------------------
+# What is read again just before the move
+# ---------------------------------------------------------------------------
+
+def test_a_review_that_arrives_while_the_set_lands_is_heard(hub, gate):
+    """It comes after the gate's answer on that member, while another is asked about."""
+    pull, tip = formed(hub, gate, 3, 7)
+    start, ask = hub.refs["main"], gate.check
+    hub.checks[tip] = GREEN
+
+    def check(number):
+        if number == 7:
+            hub.say(3, f"🔎 QA Critic — VERDICT: REQUEST_CHANGES @{hub.pulls[3]['head']['sha']}")
+            gate.answers[3] = "hold"
+        return ask(number)
+    gate.check = check
+    nothing_landed(hub, pull, land(hub, gate, pull), start)
+    assert gate.checked == [9, 3, 7, 3]
+    assert len(hub.said(3, run.ALONE)) == 1
+
+
+def test_an_approval_that_arrives_then_changes_nothing(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip], ask = GREEN, gate.check
+
+    def check(number):
+        if gate.checked == []:
+            hub.say(9, f"🔎 QA Critic — VERDICT: APPROVE @{hub.pulls[9]['head']['sha']}")
+        return ask(number)
+    gate.check = check
+    assert land(hub, gate, pull)["set"] == "landed"
+
+
+def test_it_lands_only_while_its_leader_holds_the_slot(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    start = hub.refs["main"]
+    hub.checks[tip], gate.holding = GREEN, False
+    answer = land(hub, gate, pull)
+    nothing_landed(hub, pull, answer, start)
+    assert "slot" in answer["reason"]
+
+
+# ---------------------------------------------------------------------------
+# Every check a member had runs on the set
+# ---------------------------------------------------------------------------
+
+LINT = {"name": "Lint", "status": "completed", "conclusion": "success"}
+
+
+@pytest.mark.parametrize("on_the_set", [GREEN, [*GREEN, {**LINT, "conclusion": "skipped"}]])
+def test_a_check_the_set_left_out_sends_its_members_alone(hub, gate, on_the_set):
+    pull, tip = formed(hub, gate, 3)
+    start = hub.refs["main"]
+    hub.checks[hub.pulls[3]["head"]["sha"]] = [*GREEN, LINT]
+    hub.checks[tip] = on_the_set
+    answer = land(hub, gate, pull)
+    nothing_landed(hub, pull, answer, start)
+    assert "Lint" in answer["reason"]
+    assert form(hub, gate)["set"] == "none"
+
+
+def test_a_check_skipped_on_both_is_no_matter(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    both = [*GREEN, {**LINT, "conclusion": "skipped"}]
+    hub.checks[hub.pulls[3]["head"]["sha"]] = hub.checks[tip] = both
+    assert land(hub, gate, pull)["set"] == "landed"
+
+
+# ---------------------------------------------------------------------------
+# Only the commit the gate recorded lands
+# ---------------------------------------------------------------------------
+
+def test_the_commit_recorded_is_the_one_the_merge_answered_with(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    assert len(hub.said(pull, run.MADE)) == 1
+    assert hub.said(pull, run.MADE)[0].startswith(run.MADE + tip)
+
+
+@pytest.mark.parametrize("change", ["another commit", "no record", "edited", "someone's"])
+def test_nothing_but_the_recorded_commit_lands(hub, gate, change):
+    pull, tip = formed(hub, gate, 3)
+    start, note = hub.refs["main"], hub.notes[pull][0]
+    if change == "another commit":
+        first = hub.commits[tip]["parents"][0]["sha"]
+        tip = hub.commit([first, hub.pulls[3]["head"]["sha"]], hub.commits[tip]["message"])
+        hub.refs["bot/merge-set"] = hub.pulls[pull]["head"]["sha"] = tip
+    elif change == "no record":
+        hub.notes[pull].clear()
+    elif change == "edited":
+        note["updated_at"] = "2026-12-24T02:59:59Z"
+    else:
+        note["user"]["login"] = "someone"
+    hub.checks[tip] = GREEN
+    nothing_landed(hub, pull, land(hub, gate, pull), start)
+
+
+def test_a_record_that_does_not_post_leaves_no_set(hub, gate):
+    hub.pull(9)
+    hub.pull(3)
+    hub.broken.add("POST issues/9002/comments")
+    assert form(hub, gate)["set"] == "none"
+    assert "bot/merge-set" not in hub.refs and hub.pulls[9002]["state"] == "closed"
+
+
+# ---------------------------------------------------------------------------
+# A landing that stopped partway is finished
+# ---------------------------------------------------------------------------
+
+class Stopped(BaseException):
+    """The run ended here."""
+
+
+def stopped(hub, gate, pull, where):
+    """The run ends right after `main` moves, or while it finishes #`where`."""
+    def end(*_):
+        raise Stopped
+    kept = gate.release, gate.finish
+    if where == "the move":
+        gate.release = end
+    else:
+        gate.finish = lambda n, facts=None: end() if n == where else kept[1](n, facts)
+    with pytest.raises(Stopped):
+        land(hub, gate, pull)
+    gate.release, gate.finish = kept
+
+
+def test_a_run_that_stops_after_the_move_is_finished_by_the_next(hub, gate):
+    pull, tip = formed(hub, gate, 3, 7)
+    hub.checks[tip], gate.early = GREEN, {7}
+    stopped(hub, gate, pull, "the move")
+    assert hub.refs["main"] == tip and gate.finished == []
+    assert land(hub, gate, pull)["set"] == "landed"
+    assert gate.released == [9] and gate.finished == [9, 3, 7]
+    assert gate.facts[3] == {
+        "SHA": hub.pulls[3]["head"]["sha"], "BRANCH": "agent/DRE-3-x", "BASE": "main",
+        "CARD": "DRE-3", "PR_URL": "", "SKIPPED_REVIEW": "no", "STAGE_CHANGE": "no"}
+    assert gate.facts[7]["SKIPPED_REVIEW"] == "yes"
+    assert "bot/merge-set" not in hub.refs
+    assert land(hub, gate, pull)["set"] == "none" and gate.finished == [9, 3, 7]
+
+
+def test_each_member_is_finished_once_across_two_runs(hub, gate):
+    pull, tip = formed(hub, gate, 3, 7)
+    hub.checks[tip] = GREEN
+    stopped(hub, gate, pull, 3)
+    land(hub, gate, pull)
+    assert gate.finished == [9, 3, 7] and gate.released == [9]
+
+
+def test_a_member_marked_later_is_finished_later(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip] = GREEN
+    hub.unmarked.add(3)
+    land(hub, gate, pull)
+    assert hub.said(pull, run.OVER) == []
+    hub.pulls[3].update(state="closed", merged=True)
+    assert "unmarked" not in land(hub, gate, pull)
+    assert gate.finished == [9, 3] and len(hub.said(pull, run.OVER)) == 1
+
+
+def test_finishing_never_touches_the_next_set(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip] = GREEN
+    stopped(hub, gate, pull, 9)
+    hub.pull(20)
+    hub.pull(21)
+    del hub.refs["bot/merge-set"]
+    assert form(hub, gate, leader=20)["set"] == "formed"
+    after = hub.refs["bot/merge-set"]
+    land(hub, gate, pull)
+    assert hub.refs["bot/merge-set"] == after and gate.finished == [9, 3]
+
+
+def test_a_landed_set_cleared_away_is_not_called_dropped(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip] = GREEN
+    hub.unmarked |= {9, 3, pull}
+    stopped(hub, gate, pull, "the move")
+    hub.pull(20)
+    form(hub, gate, leader=20)
+    assert hub.said(9, run.DROPPED) == hub.said(3, run.DROPPED) == []
+    for n in (9, 3):
+        hub.pulls[n].update(state="closed", merged=True)
+    land(hub, gate, pull)
+    assert gate.finished == [9, 3]
+
+
+def test_one_that_stopped_before_the_move_has_nothing_to_finish(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    hub.say(pull, f"{run.LANDING}{tip} on main's {hub.refs['main']}")
+    hub.pulls[pull]["state"] = "closed"
+    assert land(hub, gate, pull)["set"] == "none"
+    assert gate.finished == [] and len(hub.said(pull, run.OVER)) == 1
+
+
+def test_a_move_that_was_made_and_built_on_is_finished(hub, gate):
+    """GitHub answered the move with an error, and somebody pushed on top at once."""
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip], send = GREEN, hub.send
+
+    def lost(method, path, body):
+        answer = send(method, path, body)
+        if path.endswith("git/refs/heads/main"):
+            hub.refs["main"] = hub.commit([tip], "a direct push")
+            raise run.GitHubError(502, "main")
+        return answer
+    hub.send = lost
+    assert land(hub, gate, pull)["set"] == "landed" and gate.finished == [9, 3]
+
+
+# ---------------------------------------------------------------------------
 # A red one
 # ---------------------------------------------------------------------------
 
@@ -562,7 +849,7 @@ def test_the_rest_go_alone_until_they_change(hub, gate):
     hub.pull(20)
     assert form(hub, gate, leader=20)["set"] == "none", "neither 7 nor 5 may share"
     head = hub.commit([], "fixed")
-    hub.pulls[7]["head"]["sha"] = head
+    hub.pulls[7]["head"]["sha"], hub.checks[head] = head, GREEN
     hub.say(7, merge_slot.waiting_note(head, 1))
     assert form(hub, gate, leader=20)["members"] == [20, 7]
 

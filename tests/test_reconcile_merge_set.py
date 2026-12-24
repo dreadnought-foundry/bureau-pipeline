@@ -16,13 +16,15 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "scripts"))
 
+import merge_set_run  # noqa: E402
 from test_reconcile_merge_slot import (  # noqa: E402,F401
     SWITCH_ON, WORKER, Fake, _check, _declare, _hand, _held, _note, _pr, _product_repo,
-    _run,
+    _holder_opener, _run,
 )
 
-SET = "8" * 40
+SET, HOLDER = "8" * 40, "6" * 40
 SETS_ON = {**SWITCH_ON, "merge_sets": 4}
 
 
@@ -33,16 +35,17 @@ def minutes_ago(n):
 class SetFake(Fake):
     """`gh pr list --head bot/merge-set` answers with the set, when there is one."""
 
-    def __init__(self, sets=(), **kw):
-        super().__init__(holder=_held(301, "6" * 40), holder_pr=_pr(301, "6" * 40), **kw)
-        self.sets, self.set_reads = sets, 0
+    def __init__(self, sets=(), landed=(), holder_notes=(), **kw):
+        super().__init__(holder=_held(301, HOLDER),
+                         holder_pr=_pr(301, HOLDER, comments=holder_notes), **kw)
+        self.sets, self.landed, self.set_reads = sets, landed, 0
 
     def __call__(self, argv, **kwargs):
         if argv[1:3] == ["pr", "list"]:
             assert argv[argv.index("--head") + 1] == "bot/merge-set"
             self.set_reads += 1
             self.calls.append(list(argv))
-            return self._ok(self.sets)
+            return self._ok(self.landed if "all" in argv else self.sets)
         return super().__call__(argv, **kwargs)
 
 
@@ -98,3 +101,59 @@ def test_an_unread_list_sends_nothing(sets_on):
     fake = SetFake()
     fake.sets = {"message": "Server Error"}
     assert _hand(fake).dispatched == []
+
+
+# ---------------------------------------------------------------------------
+# A set that landed and was not finished
+# ---------------------------------------------------------------------------
+
+def landing(*more, ago=30):
+    return a_set([_note(f"{merge_set_run.LANDING}{SET} on main's {HOLDER}", at=minutes_ago(ago)),
+                  *more], age=60)
+
+
+def sends(count, ago):
+    line = f"🔁 regate @{SET} to finish a merge set: sent"
+    return [_note(line, author=WORKER, at=minutes_ago(ago)) for _ in range(count)]
+
+
+RUNNING = {"runs": [_run(status="in_progress")]}  # so nothing is sent for the holder
+
+
+def test_a_landing_that_stopped_is_sent_to_be_finished(sets_on):
+    fake = _hand(SetFake(landed=[landing()], **RUNNING))
+    assert fake.dispatched == [900]
+    assert fake.notes[0][1].startswith(f"🔁 regate @{SET} to finish a merge set:")
+
+
+@pytest.mark.parametrize("one", [
+    landing(ago=2), a_set(age=60), landing(_note(f"{merge_set_run.OVER}{SET}")),
+    landing(*sends(1, ago=3)), landing(*sends(3, ago=30)),
+    a_set([_note(f"{merge_set_run.LANDING}{SET}", author="someone", at=minutes_ago(30))]),
+], ids=["still landing", "never landed", "finished", "just sent", "sent three times",
+        "not the gate's word"])
+def test_no_other_set_is(sets_on, one):
+    assert _hand(SetFake(landed=[one], **RUNNING)).dispatched == []
+
+
+def test_it_is_sent_again_when_the_first_did_not_finish_it(sets_on):
+    assert _hand(SetFake(landed=[landing(*sends(1, ago=15))], **RUNNING)).dispatched == [900]
+
+
+def test_an_unread_list_of_them_stops_nothing_else(sets_on):
+    assert _hand(SetFake(landed={"message": "Server Error"})).dispatched == [301]
+
+
+# ---------------------------------------------------------------------------
+# The holder's own turn, after its set ended
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("opener", [merge_set_run.DROPPED, merge_set_run.ALONE])
+def test_a_holder_whose_set_ended_is_sent_once_more(sets_on, opener):
+    """The gate asks for it itself. This is for when that wake is lost."""
+    before = _note(_holder_opener(HOLDER) + " sent", author=WORKER, at=minutes_ago(40))
+    ended = _note(f"{opener}{HOLDER}\n\nwhy", at=minutes_ago(20))
+    after = _note(_holder_opener(HOLDER) + " sent", author=WORKER, at=minutes_ago(5))
+    assert _hand(SetFake(holder_notes=[before])).dispatched == []
+    assert _hand(SetFake(holder_notes=[before, ended])).dispatched == [301]
+    assert _hand(SetFake(holder_notes=[before, ended, after])).dispatched == []
