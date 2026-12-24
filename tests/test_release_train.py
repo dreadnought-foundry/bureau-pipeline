@@ -1216,6 +1216,14 @@ def test_the_render_names_every_field_of_the_schema():
         assert field.means.split(".")[0][:40] in rendered, field.name
 
 
+def test_the_render_says_the_clause_may_name_an_earlier_minute():
+    """DRE-12975: the line names when the relied-on run wakes, and the
+    decision record keeps the surface's own minute."""
+    rendered = release_train.render_markdown()
+    assert "names the minute that run wakes" in rendered
+    assert "`re_arm_at` still carries the surface's own minute" in rendered
+
+
 def test_the_render_states_the_trigger_the_stub_must_declare():
     """DRE-3263: the callers' stubs are not in this repo, so the document
     says exactly what a stub must declare and what the train reads."""

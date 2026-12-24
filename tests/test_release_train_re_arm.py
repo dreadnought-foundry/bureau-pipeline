@@ -901,15 +901,30 @@ def test_a_run_that_wakes_early_still_keeps_the_spacing(tmp_path, monkeypatch,
                                                         capsys):
     """DRE-12975. The one wait may wake before a surface's own minute. It
     releases nothing then, and waits again for exactly that minute."""
+    monkeypatch.setattr(release_train, "ONE_WAIT_REPOS", {REPO})
     repo = _caller(tmp_path)
+    outputs = tmp_path / "github_output"
     actions = _Actions()
-    assert _plan_cli(repo, monkeypatch, actions, pt(2026, 9, 12, 15, 35, 59)) == 0
+    # Released at 15:06 PT, so 15:36 PT is the surface's own minute. A run is
+    # already waiting for 15:33:12 PT, and this no-op relies on it.
+    listing = [_waiting("earlier", "2026-09-12T22:33:12Z")]
+    monkeypatch.setattr(actions, "runs", lambda *_a: listing)
+    assert _plan_cli(repo, monkeypatch, actions, pt(2026, 9, 12, 15, 23)) == 0
+    assert actions.dispatched == []
+    line = _line(capsys.readouterr().out)
+    assert "its spacing is" in line and "may be cut at 15:36 PT" in line
+    assert "re-armed for 15:33 PT (already waiting: earlier)" in line
+    assert "matrix=[]" in outputs.read_text().splitlines()
+    # That run wakes, its wait over, with the spacing not yet elapsed.
+    outputs.unlink()
+    listing.clear()
+    assert _plan_cli(repo, monkeypatch, actions, pt(2026, 9, 12, 15, 33, 12)) == 0
     assert actions.dispatched == [
         (REPO, STUB_PATH, "main", "2026-09-12T22:36:00Z")]
-    assert "its spacing is" in _line(capsys.readouterr().out)
-    # A record of the spacing hold, and no `Release demo` job.
-    outputs = (tmp_path / "github_output").read_text()
-    assert "demo" not in outputs, outputs
+    line = _line(capsys.readouterr().out)
+    assert "its spacing is" in line and "re-armed for 15:36 PT" in line
+    # No `Release demo` job either time.
+    assert "matrix=[]" in outputs.read_text().splitlines()
 
 
 #: The minutes eight Foundry runs were waiting for at once on 2026-12-23, read
