@@ -297,16 +297,15 @@ def post(address: str, text: str) -> None:
             body = err.read().decode("utf-8", "replace")
         except Exception:  # noqa: BLE001 — the status still says something
             body = ""
-        # Hidden before it is cut: half an address is still an address.
+        # The address is hidden first, then the reason is cut to length.
         said = _scrub(" ".join(body.split()), address)
         reason = said[:MOST_REASON] or "no reason given"
         raise Refused(f"HTTP {err.code}: {reason}") from None
 
 
 def _scrub(said: str, address: str) -> str:
-    """`said` with the address, each part of its path, and Slack's hooks host
-    removed, whatever their case."""
-    said = re.sub(re.escape(address), "<webhook>", said, flags=re.I)
+    """`said` with each part of the address's path, and Slack's hooks host,
+    hidden, whatever their case. That hides the whole address too."""
     path = address.removeprefix(SLACK_HOOKS).removeprefix("services/")
     for part in sorted(re.findall(r"\w+", path), key=len, reverse=True):
         said = re.sub(re.escape(part), "<hidden>", said, flags=re.I)
