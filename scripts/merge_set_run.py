@@ -50,6 +50,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import merge_gate  # noqa: E402
 import merge_set  # noqa: E402
 import merge_slot  # noqa: E402
+import publish_review_check  # noqa: E402
 import server_merge_check  # noqa: E402
 from merge_set import Candidate, ChainError, Member  # noqa: E402
 
@@ -74,6 +75,13 @@ MARK_READS, MARK_SECONDS = 6, 5
 #: The folders `release/website_gate.py` reads in a product. Its check wants the
 #: visitor's line first in the description of whatever pull request changes them.
 WEBSITE = ("website/", "docs/help/")
+#: The two checks that are about one pull request's own review, by name, the App that
+#: posted it, and the workflow file that ran it. A set is never reviewed or verified, so it
+#: never has them. The gate's decision on each member reads the verdicts themselves.
+REVIEW_CHECKS = frozenset({
+    (publish_review_check.CHECK_NAME, "agent-bureau-bot", None),
+    ("call / verify", "github-actions", ".github/workflows/verify.yml"),
+})
 
 _PAGE, _PAGES = 100, 30
 _STATUS = re.compile(r"\(HTTP (\d{3})\)")
@@ -629,13 +637,23 @@ class Sets:
 
     def _not_run(self, tip: str, members: list[Member]) -> list:
         """The checks that ran on a member and did not run on the set. A skipped one did
-        not run."""
+        not run. The member's own review and verification are not asked of the set."""
         def ran(sha: str) -> set:
-            counted, _ = merge_gate.gating_check_runs(*self._reports(sha))
+            checks, runs = self._reports(sha)
+            counted, _ = merge_gate.gating_check_runs(checks, runs)
             return {c.get("name") or "a check" for c in counted
-                    if c.get("status") == "completed" and c.get("conclusion") != "skipped"}
+                    if c.get("status") == "completed" and c.get("conclusion") != "skipped"
+                    and not self._reviews_one(c, runs)}
         wanted: set = set().union(*(ran(m.head) for m in members))
         return sorted(wanted - ran(tip))
+
+    @staticmethod
+    def _reviews_one(check: dict, runs: list) -> bool:
+        """Whether this check is one of REVIEW_CHECKS, all three facts the same."""
+        suite = (check.get("check_suite") or {}).get("id")
+        path = next((r.get("path") for r in runs
+                     if suite is not None and r.get("check_suite_id") == suite), None)
+        return (check.get("name"), (check.get("app") or {}).get("slug"), path) in REVIEW_CHECKS
 
     def _checks(self, sha: str) -> tuple[str, list]:
         """`green`, `red` with the names that failed, or `waiting`. Green is the gate's own

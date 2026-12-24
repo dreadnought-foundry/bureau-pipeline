@@ -76,6 +76,12 @@ set, in its own comment on the set's pull request. GitHub must say that comment 
 edited, and no answer is not a yes. And every check that
 ran on a member also ran on the set. A skipped check did not run.
 
+Two checks are left out of that: the critic's own, `QA critic review`, and the Verifier's,
+`call / verify`. They are about one pull request, and a set gets neither. The gate reads
+each member's review and verification themselves, in the decision it makes just before the
+move. Each of the two is matched by its name, the App that posted it and the workflow it
+came from, so a check that only shares the name still counts.
+
 ### A red set
 
 Three or four: the first half is tested again together, and the rest go alone at that
@@ -113,7 +119,8 @@ the members from the merges on `main` and finishes the rest, once each.
   four takes longer than one. Every other repo keeps the 10 minutes it had. A landing that
   runs out of time is finished by the next run.
 - **Its CI must run on a draft pull request** from a `bot/` branch, every check that runs
-  on a card's pull request included. Where one is left out, sets are tested and dropped.
+  on a card's pull request included, but for the review and the verification of that one pull
+  request. Where one is left out, sets are tested and dropped.
 - **GitHub must mark each member as merged** when `main` reaches its commit. The tests
   assume it. A trial in a sandbox repo has to show it before any repo switches sets on. A
   member GitHub did not mark keeps its branch and is named in the gate's log.
