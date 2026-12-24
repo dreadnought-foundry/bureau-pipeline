@@ -1454,6 +1454,55 @@ jobs:
           LINE: ${{ steps.shadow_verdict.outputs.line }}
         run: printf '%s\n' "$LINE"
 
+      # THE RUN'S OWN USAGE READING (DRE-13154) — the same two steps
+      # agent-task.yml carries (DRE-4338), because this job's working log
+      # reaches the store and the console splits each month's Claude cost by the
+      # account every such run used. usage_reading.py keeps the
+      # `rate_limit_event` messages alone (never the transcript), uploads the
+      # document to the repo's `usage-readings/` folder over the run's OIDC
+      # login, and the step after it keeps the file as a 90-day download.
+      #
+      # PUBLISHED ON PURPOSE, same as agent-task.yml: on a public repo the
+      # download is readable by anyone. It identifies the credential
+      # (DRE-12117): `account.credential_fp`, a short fingerprint of the
+      # subscription token, cannot be turned back into the token but shows when
+      # two runs used the same sign-in. The token itself is never written or
+      # printed.
+      #
+      # Skipped only when both attempts were, which is a run with no log and
+      # nothing to count. `always()` + `continue-on-error`: a reading not
+      # taken or not sent is a log line, never this job's conclusion. Every
+      # `${{ }}` is in env:, never in the script.
+      - name: Keep the run's Claude usage reading
+        id: usage
+        if: always() && (steps.verifier.outcome != 'skipped' || steps.verifier_retry.outcome != 'skipped')
+        continue-on-error: true
+        env:
+          CLAUDE_EXECUTION_FILE: ${{ steps.verifier_retry.outputs.execution_file || steps.verifier.outputs.execution_file }}
+          CARD: ${{ steps.pr.outputs.card }}
+          CLAUDE_AUTH_MODE: ${{ vars.CLAUDE_AUTH_MODE }}
+          # The token the Claude step signed in with, by the same expression,
+          # read only to fingerprint it.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        run: |
+          EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
+          python3 .bureau-pipeline/scripts/usage_reading.py emit \
+            --execution-file "$EXEC_FILE" \
+            --out "${RUNNER_TEMP:-/tmp}/claude-usage-reading.json" \
+            --card "$CARD" \
+            --github-output "$GITHUB_OUTPUT" \
+            --step-summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the usage reading
+        if: always() && steps.usage.outputs.path != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: claude-usage-reading-${{ github.job }}-attempt${{ github.run_attempt }}
+          path: ${{ steps.usage.outputs.path }}
+          if-no-files-found: warn
+          retention-days: 90
+
       # THE RUN'S OWN DEATH-CAUSE RECEIPT (DRE-4340). 69 of the fleet's 1,310
       # failures over 22 days — $97 of model work — could not be attributed to
       # any cause, because the workflow they died in wrote nothing down.
