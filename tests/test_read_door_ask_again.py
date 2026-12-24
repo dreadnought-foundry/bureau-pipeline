@@ -31,6 +31,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -476,12 +477,31 @@ def test_a_stale_answer_40s_over_still_waits_10s(door, waits, capsys):
     assert sum(r["seconds"] for r in _record(os.environ["RUNNER_TEMP"])) == 10
 
 
+def _limit_from_input(name, path, workflows):
+    """The minutes a job gets when a workflow input sets them: the input's own default, and
+    every value a workflow here passes for it."""
+    given = [workflows[path][True]["workflow_call"]["inputs"][name]["default"]]
+    for workflow in workflows.values():
+        for job in workflow["jobs"].values():
+            if str(job.get("uses", "")).split("@")[0].endswith(f"/{path.name}"):
+                given += [job["with"][name]] if name in (job.get("with") or {}) else []
+    for value in given:
+        assert type(value) is int, f"{path.name}: {name} is {value!r}, not a number of minutes"
+    return given
+
+
 def test_the_job_budget_fits_every_job_timeout():
     minutes = []
-    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+    workflows = {path: yaml.safe_load(path.read_text())
+                 for path in sorted((ROOT / ".github" / "workflows").glob("*.yml"))}
+    for path in workflows:
         for line in path.read_text().splitlines():
-            got = re.match(r"^\s*timeout-minutes:\s*(\S+)", line)
+            got = re.match(r"^\s*timeout-minutes:\s*(\S.*?)\s*(?:#.*)?$", line)
             if got:
+                named = re.fullmatch(r"\$\{\{ inputs\.(\w+) \}\}", got[1])
+                if named:
+                    minutes += _limit_from_input(named[1], path, workflows)
+                    continue
                 assert got[1].isdigit(), f"{path.name}: {line.strip()}"
                 minutes.append(int(got[1]))
     assert minutes
