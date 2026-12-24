@@ -48,6 +48,7 @@ No `window` there on purpose: a surface that omits it releases on the fleet's ho
 | `node_dir` *(optional)* | directory in the caller, or null | The directory, relative to the caller's root, whose `.nvmrc` names the Node major the surface's script needs (DRE-8463). The release job reads it in `Read the surface's node` and puts that Node on the runner in `Set up the surface's node`, through the shared node action with nothing installed — the script installs what it needs — after the pipeline checkout and before the identity is assumed. A failed Node step never stops the train — the script names its own refusal when Node is wrong. The version is never written anywhere but that `.nvmrc`. **Optional** — omit it and the surface gets no Node step. Or declare it `null` to say on purpose that the script runs no Node (DRE-11490), and the surface gets no Node step, the same as when the field is omitted. Never absolute, never `..`, and the schema check refuses one with no `.nvmrc` under it. |
 | `infra` *(optional)* | object `{"script": "<path>"}` | The surface's infrastructure deploy (DRE-10151, epic DRE-10145): `script` names the caller's infra script, which the shared `infra-deploy.yml` runs to plan and apply the surface's stacks. Declared, a `deferred: infrastructure-changed:` line is no longer a person's job: the train starts the caller's `infra-deploy.yml` stub itself at the same commit, and the deferral card tells no one to deploy by hand. **Optional** — omit it and an infrastructure deferral is filed for a person as before. Any other shape, a missing `script` or a script this repository does not carry is refused, naming `infra`. |
 | `arch` *(optional)* | `x64` or `arm64` | The chip the surface's release and infrastructure deploy need (DRE-11236). `x64` sends the train's `Release <surface>` job and `infra-deploy.yml`'s `deploy` job to an Intel machine: Blacksmith's when the organization's `BUREAU_RUNNER_SWITCH` names `blacksmith`, RunsOn's at every other value, and never our own machines, which are ARM. Where the service it asks for is not installed, no machine answers: the job waits until GitHub gives up on it, no tag is cut, and the next lap tries again. The plan's matrix entry for the surface carries `"arch": "x64"`, and the plan says on its own line where the job is sent. **Optional** — omit it, or declare `arm64`, and the surface asks nothing of the chip: its jobs run where they ran before. Any other value is refused, naming the surface and the value, before a release or deploy job starts. |
+| `kind` *(optional)* | `mobile` or `web` | What the surface publishes, for the release post in the product's Slack channel (DRE-11823): `mobile` is a phone app, `web` a web release. Once the tag is cut and verified, the train's after-release hook hands the `Post the release to Slack` step the release — product, surface, kind, tag, publish time and the What's-new items it collected — and the step posts it with the caller's `SLACK_RELEASES_MOBILE_WEBHOOK` or `SLACK_RELEASES_WEB_WEBHOOK`. A `mobile` surface's script may leave `<runner temp>/release-artifacts/<surface>/published.json`, `{"publish": "update" | "build", "runtime_version": "<text>"}`, to say whether it was a phone update or a phone build; without it the post says phone release. A post that fails never fails the release. **Optional** — omit it and the surface is never posted. Any other value is refused, naming the surface and the value. |
 
 ## The fleet's hours, in one place
 
@@ -75,6 +76,20 @@ A surface whose releases should appear in Linear names its release pipeline in t
 ```
 
 **What's new, before the Linear release** (DRE-5516). Every verified tag first publishes its `whats-new.json` (`scripts/whats_new_release.py`, `standards/whats-new.md`), then writes the Linear release. Its note gains a `## What's new` section above the card bullets, with one `* <Kind> — <title> <body>` bullet per published item. A release with nothing to say leaves the note exactly as before, and a surface with no `linear_pipelines` key gets the file but no note. When the file could not be published, the run says so in one `::warning title=What's new not published::` annotation and one `## What's new not published` block on its summary page. The usual cause is a caller stub that lacks `pull-requests: read`. The Linear release is still written, with no section. Like the Linear write, nothing the collector does can fail the release: if it raises, that is the one `WARNING the after-release step failed` line.
+
+## The Slack post
+
+**DRE-11823, DRE-12132.** A surface that declares `kind` has each release posted in its product's Slack channel. The post's second line is a plain summary, built only from the hand-off and the phone release's report: how many changes people will see and the first one, or that the release lists none, or that no summary is available. It never says that nothing changed, because an empty list looks the same for a first release, for skipped changes and for work behind the scenes, and the run log says which it was. Only a phone build adds `On its way to TestFlight`. A phone build with one item reads:
+
+```
+deltasolv mobile — phone build
+Summary: 1 change people will see, starting with: Pause your day from Home.
+On its way to TestFlight
+Tag: deltasolv-mobile-v1.4.0
+Published: Dec 22, 2026, 4:38 PM PT
+What changed:
+• Pause your day from Home.
+```
 
 ## A sandbox, beside production
 

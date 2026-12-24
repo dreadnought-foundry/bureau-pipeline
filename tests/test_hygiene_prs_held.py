@@ -90,6 +90,10 @@ class FixtureGh:
             return json.dumps(self.prs.get(argv[argv.index("--repo") + 1], []))
         self.calls.append(" ".join(argv))
         key = " ".join(argv)
+        if key not in self.answers and "/contents/.github/bureau/conflict-paths.json?" in key:
+            # The drawing reader's declaration read (DRE-10898): the fixture's
+            # repos declare no drawings, which `_gh_subprocess` says this way.
+            raise RuntimeError(f"{key} exited 1: gh: Not Found (HTTP 404)")
         if key not in self.answers:
             raise AssertionError(f"the fixture's gh map has no answer for {key!r}")
         return self.answers[key]
@@ -571,10 +575,14 @@ class TestCausesEvidenceAndReads:
         _items, _ctx, gh = plan(doc)
         # 3 + 3 for the two gate waits, 3 for the refresh and 1 for its
         # repo's merge slot (DRE-10713, a free slot), 1 for the green BEHIND
-        # branch's gate list, 2 + 1 + 2 for the three holds.
-        assert len(gh.calls) == 16
-        assert len(set(gh.calls)) == 16
-        assert set(gh.calls) == set(doc["gh"])
+        # branch's gate list, 2 + 1 + 2 for the three holds, and 1 for the
+        # refresh's drawing declaration (DRE-10898), a 404 the fixture's
+        # `gh` answers for every repo, so no compare follows it.
+        declaration = (f"gh api repos/{BP}/contents/.github/bureau/"
+                       "conflict-paths.json?ref=main")
+        assert len(gh.calls) == 17
+        assert len(set(gh.calls)) == 17
+        assert set(gh.calls) == set(doc["gh"]) | {declaration}
 
 
 # --------------------------------------------------------------------------- #

@@ -252,6 +252,7 @@ import pipeline_act  # noqa: E402 — the `🚀 infra-deploy-started:` receipt (
 import release_decision  # noqa: E402 — the decision, as a message GitHub delivers (DRE-4768)
 import release_deferral  # noqa: E402 — a deferral is loud and files its card (DRE-5235)
 import release_linear  # noqa: E402 — the Linear release every declared surface gets (DRE-3854)
+import release_slack  # noqa: E402 — the release post's hand-off and kinds (DRE-11823)
 import whats_new_release  # noqa: E402 — the release's whats-new.json (DRE-5513, DRE-5516)
 
 #: The clock every window is read on. GitHub's `schedule:` takes UTC only and
@@ -550,11 +551,31 @@ SCHEMA: tuple[Field, ...] = (
           "refused, naming the surface and the value, before a release or "
           "deploy job starts.",
           optional=True),
+    Field("kind", "`mobile` or `web`",
+          "What the surface publishes, for the release post in the product's "
+          "Slack channel (DRE-11823): `mobile` is a phone app, `web` a web "
+          "release. Once the tag is cut and verified, the train's "
+          "after-release hook hands the `Post the release to Slack` step the "
+          "release — product, surface, kind, tag, publish time and the "
+          "What's-new items it collected — and the step posts it with the "
+          "caller's `SLACK_RELEASES_MOBILE_WEBHOOK` or "
+          "`SLACK_RELEASES_WEB_WEBHOOK`. A `mobile` surface's script may "
+          "leave `<runner temp>/release-artifacts/<surface>/published.json`, "
+          "`{\"publish\": \"update\" | \"build\", \"runtime_version\": "
+          "\"<text>\"}`, to say whether it was a phone update or a phone "
+          "build; without it the post says phone release. A post that fails "
+          "never fails the release. **Optional** — omit it and the surface is "
+          "never posted. Any other value is refused, naming the surface and "
+          "the value.",
+          optional=True),
 )
 
 #: The chips a surface may declare (DRE-11236). `x64` asks for an Intel
 #: machine; `arm64`, like no `arch` at all, asks for nothing.
 ARCHES = ("x64", "arm64")
+#: The kinds a surface may declare (DRE-11823), each with its own webhook —
+#: the post's own tuple, so the schema and the post never disagree.
+KINDS = release_slack.KINDS
 #: The one chip a runner line reads.
 INTEL = "x64"
 
@@ -595,6 +616,9 @@ class Surface(NamedTuple):
     #: The chip the surface's jobs need (DRE-11236): `x64`, `arm64`, or `""`
     #: when it declares none. Only `x64` changes where a job runs.
     arch: str = ""
+    #: What the surface publishes (DRE-11823): `mobile`, `web`, or `""` when
+    #: it declares none and is never posted to Slack.
+    kind: str = ""
 
 
 class Channel(NamedTuple):
@@ -748,6 +772,7 @@ def surface(name: str, data: dict) -> Surface:
                          if isinstance(data.get("rollback_script"), str)
                          else ""),
         arch=data["arch"] if data.get("arch") in ARCHES else "",
+        kind=data["kind"] if data.get("kind") in KINDS else "",
     )
 
 
@@ -929,6 +954,10 @@ def _check_surface(name: str, entry: dict, repo_root=None) -> list:
     if "arch" in entry:
         for said in _arch_problems(entry["arch"]):
             bad("arch", said)
+
+    if "kind" in entry and not (isinstance(entry["kind"], str)
+                                and entry["kind"] in KINDS):
+        bad("kind", f"must be `mobile` or `web`, not {entry['kind']!r}")
 
     return problems
 
@@ -3033,6 +3062,18 @@ def _why(error: BaseException) -> str:
 # The document, rendered from the schema
 # ---------------------------------------------------------------------------
 
+#: The made-up phone build whose post `render_markdown` shows (DRE-12132).
+#: `standards/release-train.md` shows the same one.
+SAMPLE_HANDOFF = {
+    "product": "deltasolv", "surface": "mobile", "kind": "mobile",
+    "tag": "deltasolv-mobile-v1.4.0", "shipped": "2026-12-22T16:38:05-08:00",
+    "items": [{"kind": "new", "audience": "everyone",
+               "title": "Pause your day from Home.", "body": ""}],
+    "collected": True,
+}
+SAMPLE_REPORT = {"publish": "build"}
+
+
 def render_markdown() -> str:
     out: list[str] = []
     w = out.append
@@ -3160,6 +3201,25 @@ def render_markdown() -> str:
         "nothing the collector does can fail the release: if it raises, that is "
         "the one `WARNING the after-release step failed` line."
     )
+    w("")
+    w("## The Slack post")
+    w("")
+    w(
+        "**DRE-11823, DRE-12132.** A surface that declares `kind` has each "
+        "release posted in its product's Slack channel. The post's second "
+        "line is a plain summary, built only from the hand-off and the "
+        "phone release's report: how many changes people will see and the "
+        "first one, or that the release lists none, or that no summary is "
+        "available. It never says that nothing changed, because an empty "
+        "list looks the same for a first release, for skipped changes and "
+        "for work behind the scenes, and the run log says which it was. "
+        f"Only a phone build adds `{release_slack.ON_ITS_WAY}`. A phone "
+        "build with one item reads:"
+    )
+    w("")
+    w("```")
+    w(release_slack.message(SAMPLE_HANDOFF, SAMPLE_REPORT))
+    w("```")
     w("")
     w("## A sandbox, beside production")
     w("")
@@ -4126,6 +4186,10 @@ def _cmd_release(args) -> int:
         problem = collected.get("problem")
         if problem:
             _whats_new_not_published(args.surface, decided.tag, problem)
+        # The Slack post's hand-off (DRE-11823), before the Linear writer so
+        # nothing it does can lose the post. Never raises.
+        hand_off_release(entry, repo=args.repo, tag=decided.tag,
+                         collected=collected)
         release_linear.write(**released, whats_new=collected.get("items") or [])
 
     try:
@@ -4154,6 +4218,44 @@ def _cmd_release(args) -> int:
         write_decision(decision)
         print(decision.receipt(args.repo, args.surface, args.sha))
     return 0 if decision.ok else 1
+
+
+def hand_off_release(entry: Surface, *, repo: str, tag: str, collected: dict,
+                     environ=None, out=print):
+    """Leave the `Post the release to Slack` step what this release published
+    (DRE-11823), at `release_slack.handoff_path(<runner temp>, <surface>)`.
+
+    Called only from the after-release hook, so only once the tag is cut and
+    verified; a no-op, a deferral, a refusal, a failed script and a rollback
+    never get here and leave no file, so they get no post. Only for a surface
+    that declares `kind`, and only on a runner (`RUNNER_TEMP` set). The items
+    are the ones `whats_new_release.write` returned — the post never walks git
+    again — and `collected` says whether that collection worked. Returns the
+    path, or None; never raises: a file that cannot be written is one line,
+    and no post.
+    """
+    temp = (os.environ if environ is None else environ).get("RUNNER_TEMP")
+    if not entry.kind or not temp:
+        return None
+    collected = collected if isinstance(collected, dict) else {}
+    document = {
+        "product": repo.partition("/")[2] or repo,
+        "surface": entry.name,
+        "kind": entry.kind,
+        "tag": tag,
+        "shipped": whats_new_release.shipped_at(),
+        "items": list(collected.get("items") or []),
+        "collected": collected.get("problem") is None,
+    }
+    path = release_slack.handoff_path(temp, entry.name)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    except OSError as err:
+        out(f"{TAG}: [{entry.name}] the release post's hand-off was not "
+            f"written ({err}) — no Slack post for {tag}")
+        return None
+    return path
 
 
 def _cmd_rollback(args, entry, now) -> int:

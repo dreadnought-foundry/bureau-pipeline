@@ -118,8 +118,10 @@ none of this. The whole rule is in `standards/card-quality.md`, section
 - **Group.** One pull request per lane per batch: a card may hold several
   related rulings for one repo and one build role, and its pull request may
   close the other cards its `Batch closes:` line names. A batch stays within
-  the critic's one-pass size line, and a card holding one ruling and no such
-  line is built and reviewed as it is today.
+  the critic's refusal line, and a card holding one ruling and no such line is
+  built and reviewed as it is today. When the critic's review of a batch names
+  files it did not review, the batch is split and reviewed again, or, once it
+  has merged, those files get a review of their own.
 - **Freeze.** Until the first version ships, a follow-up is built only when a
   first-version flow needs it. Every other follow-up goes on the polish list,
   the `polish-list` label, and waits there.

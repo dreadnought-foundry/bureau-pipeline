@@ -1872,7 +1872,7 @@ jobs:
       # is destroyed with the runner. usage_reading.py keeps that ONE message
       # type (never the transcript: several repos are public) as a small JSON
       # document shaped as the Record's `body_raw`, and the step after it
-      # uploads the file. No contract change, no secret, nothing to deploy.
+      # uploads the file. No contract change, nothing to deploy.
       # The Record's ingestion, its source and event names and the account
       # attribution are the Record card's, and can BACKFILL from these.
       #
@@ -1880,10 +1880,17 @@ jobs:
       # anyone for its 90 days. What it carries — window utilization, reset
       # times, status, overage flags, auth_mode — is the same class of fact
       # execution_result.py already prints to these public logs (total_cost_usd,
-      # num_turns), names no account or credential, and is published
-      # deliberately. The event's unknown fields are NOT: usage_reading.py's
-      # `raw` block is an allowlist, so a field a future SDK adds is dropped
-      # and only its name is reported.
+      # num_turns), and is published deliberately. The event's unknown fields
+      # are NOT: usage_reading.py's `raw` block is an allowlist, so a field a
+      # future SDK adds is dropped and only its name is reported.
+      #
+      # IT ALSO IDENTIFIES THE CREDENTIAL (DRE-12117): `account.credential_fp`
+      # is a short SHA-256 fingerprint of the subscription token the run
+      # signed in with. It cannot be turned back into the token, but it shows
+      # anyone reading the artifact when two runs used the same sign-in. The
+      # CEO accepted that for public repos on 2026-12-22, so a run's cost can
+      # be charged to the subscription that paid. No account name is
+      # published, and the token itself is never written or printed.
       #
       # `always()` + `continue-on-error`: a reading not taken is a log line,
       # never a red build. Gated exactly like the result gate below, so a
@@ -1904,6 +1911,9 @@ jobs:
           # secret; the one fact that says whether this is a subscription
           # reading at all. The account itself stays unattributed.
           CLAUDE_AUTH_MODE: ${{ vars.CLAUDE_AUTH_MODE }}
+          # The token the agent step signed in with, by the same expression.
+          # Read only to fingerprint it; never written or printed.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         run: |
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
           python3 .bureau-pipeline/scripts/usage_reading.py emit \

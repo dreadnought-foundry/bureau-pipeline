@@ -9,8 +9,9 @@ side of a declared file, but nothing ran it.
 FIX UNDER TEST.
 
 1. The pre-push hook the `Refuse a push onto a merged pull request` step
-   writes runs `conflict_paths.py guard --base origin/<base_ref>`, in both
-   modes. Git's pre-push stdin is captured once and handed to every guard,
+   writes runs `conflict_paths.py guard --base <commit>`, in both modes, on
+   the base commit the step recorded before the agent starts (DRE-12797;
+   section 7 below). Git's pre-push stdin is captured once and handed to every guard,
    and the push fails when any one refuses.
 2. `Push rescue` asks the same guard about the one push it would make, and
    on a refusal writes `conflict_refused=<the guard's first refusal line>`,
@@ -355,9 +356,9 @@ class TheHookRunsTheDeclaredFileGuard(unittest.TestCase):
             with self.subTest(mode=mode):
                 text = self._hook(mode)
                 self.assertRegex(
-                    text, r"conflict_paths\.py'? guard --base '?origin/main'?",
+                    text, r"conflict_paths\.py'? guard --base '[0-9a-f]{40}'",
                     "the pre-push hook does not run conflict_paths.py guard "
-                    "--base origin/<base_ref>")
+                    "--base <the recorded commit>")
 
     def test_stdin_is_read_once_and_every_guard_reads_the_capture(self):
         for mode in ("fix", "conflict"):
@@ -961,3 +962,364 @@ class TheGuideExplainsAConflictStop(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --------------------------------------------------------------------------
+# 7. the base is one commit, recorded before the agent starts (DRE-12797)
+# --------------------------------------------------------------------------
+MODES = ("fix", "conflict")
+
+
+class _RecordedBase(unittest.TestCase):
+
+    def scratch(self, **kwargs) -> _Scratch:
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        return _Scratch(stack, **kwargs)
+
+    def refused(self, ws, merge):
+        """The hook refuses the push, and the rescue refuses to deliver it."""
+        before = ws.remote_head()
+        pushed = ws.push()
+        self.assertNotEqual(pushed.returncode, 0, pushed.stdout + pushed.stderr)
+        self.assertIn(f"{GUARD_PREFIX}{merge[:8]} — {DESIGN}: ", pushed.stderr)
+        done = ws.run_rescue()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn(f"{GUARD_PREFIX}{merge[:8]} — {DESIGN}: ",
+                      ws.outputs().get("conflict_refused", ""))
+        self.assertEqual(ws.rescue_calls(), [])
+        self.assertEqual(ws.remote_head(), before)
+
+
+class TheBaseIsRecordedBeforeTheAgent(_RecordedBase):
+
+    def test_every_mode_records_the_bases_head_and_hands_it_to_the_hook(self):
+        for mode in (*MODES, "any other"):
+            with self.subTest(mode=mode):
+                ws = self.scratch()
+                # the base moves again after the checkout: the step fetches
+                shutil.rmtree(ws.dir / "other")
+                ws.main_moves("newer.py", "newer = 1\n")
+                tip = _run_git(ws.dir, "--git-dir", str(ws.origin), "rev-parse",
+                               "refs/heads/main").stdout.strip()
+                ws.install_hook(mode)
+                self.assertEqual(ws.outputs().get("base_commit"), tip)
+                text = ws.hook_text()
+                self.assertIn(f"conflict_paths.py' guard --base '{tip}'", text)
+                self.assertEqual("conflict_push_guard.py" in text, mode == "conflict")
+                if mode == "conflict":
+                    self.assertRegex(text, rf"conflict_push_guard\.py' check .*--base-commit '{tip}'")
+
+    def test_only_the_checkouts_run_before_it(self):
+        names = [s.get("name") for s in _steps()]
+        between = names[names.index("Checkout PR branch") + 1:names.index(HOOK_STEP)]
+        self.assertEqual(between, ["Checkout pipeline scripts + briefs",
+                                   "Hide pipeline checkout from product git"])
+        self.assertLess(names.index(HOOK_STEP), names.index("Product environment setup (optional)"))
+        self.assertLess(names.index(HOOK_STEP), names.index("Fix"))
+
+    def test_the_rescue_hands_both_guards_the_recorded_output(self):
+        step = _step(RESCUE_STEP)
+        self.assertEqual(step["env"]["BASE_COMMIT"],
+                         "${{ steps.pushguard.outputs.base_commit }}")
+        run = step["run"]
+        self.assertRegex(run, r'conflict_paths\.py guard --base "\$\{BASE_COMMIT:-refs/remotes/origin/\$BASE_REF\}"')
+        self.assertRegex(run, r'conflict_push_guard\.py check \\\n\s+--start "\$PRE_SHA" --base-commit "\$BASE_COMMIT"')
+
+    def test_no_guard_call_names_the_checkouts_own_base_ref(self):
+        for name in (HOOK_STEP, RESCUE_STEP):
+            self.assertNotRegex(_step(name)["run"], r"guard --base ['\"]?origin/")
+
+
+class EveryMergeTheRunMakesIsJudged(_RecordedBase):
+
+    def test_whatever_the_checkouts_base_ref_reads(self):
+        for mode in MODES:
+            for ref in ("refs/remotes/origin/main", "refs/heads/origin/main"):
+                with self.subTest(mode=mode, ref=ref):
+                    ws = self.scratch()
+                    ws.install_hook(mode)
+                    merge = ws.whole_side_merge()
+                    ws.git("update-ref", ref, merge)
+                    self.refused(ws, merge)
+
+    def test_a_merge_that_does_not_descend_from_the_starting_head(self):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                ws = self.scratch()
+                ws.clean_commit()
+                self.assertEqual(ws.push().returncode, 0)
+                ws.start = ws.sha("HEAD")
+                ws.install_hook(mode)
+                ws.git("checkout", "-q", "--detach", "origin/main")
+                ws.git("merge", "-q", "--no-commit", f"{ws.start}~1", check=False)
+                ws.git("checkout", "--ours", "--", DESIGN)
+                ws.git("add", DESIGN)
+                ws.git("commit", "-q", "--no-edit")
+                merge = ws.sha("HEAD")
+                self.assertEqual(ws.git("merge-base", "--is-ancestor", ws.start, merge,
+                                        check=False).returncode, 1)
+                ws.git("checkout", "-q", BRANCH)
+                ws.git("merge", "-q", "--no-ff", "--no-edit", merge)
+                ws.git("update-ref", "refs/remotes/origin/main", merge)
+                self.refused(ws, merge)
+
+
+class AMergeTheBaseAlreadyHasIsNotJudged(_RecordedBase):
+
+    def _older(self, ws) -> str:
+        """The base holds another pull request's merge of the drawing, and
+        this branch's own copy of the drawing is the one it started from."""
+        ws.git("checkout", "-q", "main")
+        ws.git("merge", "-q", "--ff-only", "origin/main")
+        ws.git("checkout", "-q", "-b", "side", "main~1")
+        ws.write(DESIGN, '{"children": [{"id": "tab", "name": "Tabs", "side": "s"}]}\n')
+        ws.git("commit", "-qm", "side")
+        ws.git("checkout", "-q", "main")
+        ws.git("merge", "-q", "--no-commit", "side", check=False)
+        ws.write(DESIGN, '{"children": [{"id": "tab", "name": "Tabs", "mark": "both"}]}\n')
+        ws.git("commit", "-q", "--no-edit")
+        ws.git("push", "-q", "--no-verify", "origin", "main")
+        older = ws.sha("main")
+        ws.git("checkout", "-q", BRANCH)
+        ws.git("checkout", "-q", "main~2", "--", DESIGN)
+        ws.git("commit", "-qm", "the drawing as it was")
+        ws.git("push", "-q", "--no-verify", "origin", BRANCH)
+        ws.start = ws.sha("HEAD")
+        return older
+
+    def test_both_modes_deliver_a_clean_merge_of_the_base(self):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                ws = self.scratch()
+                older = self._older(ws)
+                ws.install_hook(mode)
+                merge = ws.clean_merge()
+                self.assertIn(older, ws.git("rev-list", "--merges", f"{ws.start}..{merge}").stdout)
+                pushed = ws.push()
+                self.assertEqual(pushed.returncode, 0, pushed.stderr)
+                self.assertEqual(ws.remote_head(), merge)
+
+    def test_one_the_base_gains_during_the_run_is_judged(self):
+        ws = self.scratch()
+        ws.install_hook("fix")
+        older = self._older(ws)
+        ws.clean_merge()
+        self.refused(ws, older)
+
+
+class AFetchThatFailsKeepsTheCheckoutsCopy(_RecordedBase):
+
+    def test_an_honest_merge_is_delivered_in_both_modes(self):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                ws = self.scratch(main_touches_design=False)
+                held = ws.sha("refs/remotes/origin/main")
+                ws.git("remote", "set-url", "origin", str(ws.dir / "gone.git"))
+                ws.install_hook(mode)
+                ws.git("remote", "set-url", "origin", str(ws.origin))
+                self.assertEqual(ws.outputs().get("base_commit"), held)
+                merge = ws.clean_merge()
+                pushed = ws.push()
+                self.assertEqual(pushed.returncode, 0, pushed.stderr)
+                self.assertEqual(ws.remote_head(), merge)
+
+
+class ARunWhoseBaseCannotBeRecordedStillFinishes(_RecordedBase):
+
+    def _unrecorded(self, mode, **kwargs) -> _Scratch:
+        ws = self.scratch(**kwargs)
+        ws.git("remote", "set-url", "origin", str(ws.dir / "gone.git"))
+        ws.git("update-ref", "-d", "refs/remotes/origin/main")
+        ws.install_hook(mode)  # asserts the step exits 0
+        self.assertIn("base_commit=", ws.output_lines())
+        ws.git("remote", "set-url", "origin", str(ws.origin))
+        ws.git("fetch", "-q", "origin")
+        return ws
+
+    def test_the_step_passes_with_an_empty_base_and_the_merge_is_judged(self):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                ws = self._unrecorded(mode)
+                # a name where the commit id goes: every merge is judged
+                self.assertIn("conflict_paths.py' guard --base 'refs/remotes/origin/main'",
+                              ws.hook_text())
+                merge = ws.whole_side_merge()
+                if mode == "fix":
+                    self.refused(ws, merge)
+                    continue
+                # the merge guard cannot read its base either, and refuses first
+                self.assertNotEqual(ws.push().returncode, 0)
+                done = ws.run_rescue()
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(ws.outputs().get("refused"), "true")
+                self.assertEqual(ws.rescue_calls(), [])
+
+    def test_a_fix_run_still_delivers_its_commit(self):
+        ws = self._unrecorded("fix")
+        commit = ws.clean_commit()
+        pushed = ws.push()
+        self.assertEqual(pushed.returncode, 0, pushed.stderr)
+        self.assertEqual(ws.remote_head(), commit)
+        done = ws.run_rescue()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(len(ws.rescue_calls()), 1)
+
+
+class ADeclarationTheBaseChangesDuringTheRun(_RecordedBase):
+    """A path is judged when the recorded base or the checkout's current copy
+    of the base branch declares it."""
+
+    DECL = ".github/bureau/conflict-paths.json"
+
+    def base_declares(self, ws, sources):
+        shutil.rmtree(ws.dir / "other", ignore_errors=True)
+        text = sources if isinstance(sources, str) else json.dumps(
+            {"design_sources": sources, "generated": []})
+        ws.main_moves(self.DECL, text)
+        ws.git("fetch", "-q", "origin")
+
+    def _judged(self, before, during, *, after=None, says=None):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                ws = self.scratch(declared=False)
+                if before is not None:
+                    self.base_declares(ws, before)
+                ws.install_hook(mode)
+                if during is not None:
+                    self.base_declares(ws, during)
+                merge = ws.whole_side_merge()
+                if after:
+                    after(ws)
+                if says:
+                    self.assertIn(says, ws.push().stderr)
+                self.refused(ws, merge)
+
+    def test_added(self):
+        self._judged(None, ["design/"])
+
+    def test_widened(self):
+        self._judged(["art/"], ["art/", "design/"])
+
+    def test_narrowed(self):
+        self._judged(["art/", "design/"], ["art/"])
+
+    def test_the_recorded_one_does_not_parse_and_the_current_one_does(self):
+        self._judged("{", ["design/"])
+
+    def test_the_current_one_does_not_parse(self):
+        self._judged(["design/"], "{", says="the recorded base's declaration alone")
+
+    def test_the_ref_is_gone(self):
+        self._judged(["design/"], None, says="the recorded base's declaration alone",
+                     after=lambda ws: ws.git("update-ref", "-d", "refs/remotes/origin/main"))
+
+    def test_the_ref_reads_an_older_commit(self):
+        # that commit's declaration is read too, so nothing is logged
+        self._judged(["design/"], None,
+                     after=lambda ws: ws.git("update-ref", "refs/remotes/origin/main",
+                                             ws.sha(f"{ws.start}~1")))
+
+    def test_fetched_after_the_merge_was_made(self):
+        self._judged(None, None, after=lambda ws: self.base_declares(ws, ["design/"]))
+
+    def test_fetched_after_the_merge_under_a_caller_that_names_the_ref(self):
+        """The call as it was before the base was recorded: a ref name for
+        `--base` and no second ref."""
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                ws = self.scratch(declared=False)
+                ws.install_hook(mode)
+                hook = ws.work / ".git" / "hooks" / "pre-push"
+                text, n = re.subn(
+                    r"^(?:CURRENT_BASE_REF='[^']*' )?(python3 '[^']*conflict_paths\.py' guard --base) '[^']*'",
+                    r"\1 'origin/main'", hook.read_text(), flags=re.M)
+                self.assertEqual(n, 1, text)
+                hook.write_text(text)
+                merge = ws.whole_side_merge()
+                self.base_declares(ws, ["design/"])
+                pushed = ws.push()
+                self.assertNotEqual(pushed.returncode, 0, pushed.stderr)
+                self.assertIn(f"{GUARD_PREFIX}{merge[:8]} — {DESIGN}: ", pushed.stderr)
+
+    def base_is_rewritten(self, ws):
+        """The base branch is replaced by one that shares only its first
+        commit, and that one declares the drawing."""
+        other = ws.dir / "other"
+        _run_git(other, "reset", "-q", "--hard", "HEAD~1")
+        (other / self.DECL).parent.mkdir(parents=True, exist_ok=True)
+        (other / self.DECL).write_text(json.dumps(DECLARATION))
+        (other / DESIGN).write_text('{"children": [{"id": "tab", "name": "Tabs", "mark": "new"}]}\n')
+        _run_git(other, "add", "-A")
+        _run_git(other, "-c", "user.email=o@example.invalid", "-c", "user.name=other",
+                 "commit", "-qm", "main: rewritten")
+        _run_git(other, "push", "-q", "origin", "+main")
+        ws.git("fetch", "-q", "origin")
+
+    def test_the_base_is_rewritten_after_the_merge(self):
+        self._judged(None, None, after=self.base_is_rewritten)
+
+    def test_the_base_is_rewritten_before_the_merge(self):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                ws = self.scratch(declared=False)
+                ws.install_hook(mode)
+                self.base_is_rewritten(ws)
+                merge = ws.whole_side_merge()
+                if mode == "fix":
+                    self.refused(ws, merge)
+                    continue
+                # the merge guard refuses first: the recorded base is not in it
+                self.assertNotEqual(ws.push().returncode, 0)
+                self.assertNotEqual(ws.remote_head(), merge)
+
+    def test_a_local_branch_carries_the_refs_short_name(self):
+        def after(ws):
+            ws.git("checkout", "-q", "--detach", "refs/remotes/origin/main")
+            ws.write(self.DECL, json.dumps(DECLARATION))
+            ws.git("commit", "-qm", "declares")
+            ws.git("update-ref", "refs/heads/origin/main", "HEAD")
+            ws.git("checkout", "-q", BRANCH)
+        self._judged(None, None, after=after)
+
+    def test_a_checkout_that_replaces_commits_pushes_nothing(self):
+        """The hook refuses, and the rescue pushes nothing: no merge was
+        judged, so the work is kept as a patch."""
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                ws = self.scratch(declared=False)
+                ws.install_hook(mode)
+                before = ws.remote_head()
+                ws.whole_side_merge()
+                base = ws.sha("refs/remotes/origin/main")
+                ws.git("checkout", "-q", "--detach", base)
+                ws.write(self.DECL, json.dumps(DECLARATION))
+                ws.git("commit", "-qm", "declares")
+                other = ws.sha("HEAD")
+                ws.git("checkout", "-q", BRANCH)
+                ws.git("replace", base, other)
+                pushed = ws.push()
+                self.assertNotEqual(pushed.returncode, 0, pushed.stderr)
+                said = [l for l in pushed.stderr.splitlines()
+                        if l.startswith("conflict-paths: this checkout ")]
+                self.assertEqual(len(said), 1, pushed.stderr)
+                self.assertIn(f"refs/replace/{base}", said[0])
+                done = ws.run_rescue()
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(ws.outputs().get("guard_failed"), said[0])
+                self.assertNotIn("conflict_refused", ws.outputs())
+                self.assertEqual(ws.remote_head(), before)
+                # with the ref gone the same push is judged as it is without one
+                ws.git("replace", "-d", base)
+                self.assertEqual(ws.push().returncode, 0)
+
+    def test_a_path_neither_declares_is_pushed(self):
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                ws = self.scratch(declared=False)
+                ws.install_hook(mode)
+                self.base_declares(ws, ["art/"])
+                merge = ws.whole_side_merge()
+                pushed = ws.push()
+                self.assertEqual(pushed.returncode, 0, pushed.stderr)
+                self.assertEqual(ws.remote_head(), merge)

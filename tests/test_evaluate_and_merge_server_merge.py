@@ -531,7 +531,7 @@ class TheScriptTest(unittest.TestCase):
 class TheGuideTest(unittest.TestCase):
     def test_the_conflict_paths_guide_names_the_gate_as_a_caller(self):
         text = (ROOT / "docs" / "conflict-paths-declaration.md").read_text()
-        section = text.split("## It governs the fix agent's conflict round only", 1)[1]
+        section = text.split("## Every server-side merge reads it first", 1)[1]
         self.assertTrue(re.search(r"DRE-10897(?!\d)", section), "the guide does not name DRE-10897")
         self.assertIn("scripts/evaluate_and_merge.sh", section)
         self.assertFalse("No merging path asks it yet" in section, "the guide still says no path asks")

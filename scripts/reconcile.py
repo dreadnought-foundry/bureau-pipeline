@@ -298,6 +298,10 @@ from publish_review_check import CHECK_NAME as HEAD_REVIEW_CHECK_NAME  # noqa: E
 import release_stage  # noqa: E402 — DRE-10831: a repo's stage, the one reader of the mark
 import repair_card  # noqa: E402
 import runner_service  # noqa: E402 — DRE-8817: never re-run back onto the service a job failed on
+# DRE-10898: the one reader of "would a server-side merge merge a declared
+# drawing both sides changed?" — asked before the stale-merge-ref refresh's
+# update-branch, and by the conflict pass of a BEHIND, red agent pull request.
+import server_merge_check  # noqa: E402
 # DRE-4492: ONE reading of "the second critic promised a re-review and nothing
 # ran it" — the grace window, the credential it reads a round under and every
 # line it says live there, pure. This file is the wrapper: it supplies the
@@ -2424,6 +2428,10 @@ def reset_sweep_cards() -> None:
     _returned_epics.clear()
     _cycles.clear()
     _inverse_topup_refused.clear()
+    # DRE-10898: the conflict round's dispatch ledger and the drawing
+    # reader's answers are this pass's — the next one reads and may dispatch again.
+    _conflict_dispatched.clear()
+    _server_merge_answers.clear()
     linear_ops.reset_pass_cache()
 
 
@@ -13176,9 +13184,21 @@ def _draft_conflict_waiting(pr: dict) -> bool:
         pr.get("comments") or [], is_worker_pool_comment)
 
 
+#: The pull requests this pass has dispatched to the conflict round
+#: (DRE-10898). Pass-wide, never per `FixLane`: the conflict pass and the
+#: stale-merge-ref refresh each read their own lane, and a run dispatched
+#: seconds earlier is still queued with no job name, so the second lane
+#: cannot attribute it and would queue a second fix agent on one branch.
+#: Emptied by `reset_sweep_cards()` at the top of every pass.
+_conflict_dispatched: set[int] = set()
+
+
 def _dispatch_conflict_fix(pr: dict, lane: FixLane) -> None:
-    """Dispatch the fix agent for one DIRTY agent PR (human-park + per-PR
-    busy gated, and a waiting draft skipped — DRE-10791)."""
+    """Dispatch the fix agent for one agent PR the conflict round owns — a
+    DIRTY one, or one the drawing reader declined a server-side merge of
+    (DRE-10898) — human-park + per-PR busy gated, and a waiting draft
+    skipped (DRE-10791). The dispatch line names the state the PR reads.
+    At most once per PR per pass, whichever phase asks (`_conflict_dispatched`)."""
     if _draft_conflict_waiting(pr):
         print(
             f"conflict sweep: PR #{pr['number']} is a draft whose conflict "
@@ -13192,12 +13212,97 @@ def _dispatch_conflict_fix(pr: dict, lane: FixLane) -> None:
     if reason:
         print(reason)
         return
+    if pr["number"] in _conflict_dispatched:
+        print(
+            f"conflict sweep: PR #{pr['number']} was already dispatched to the "
+            "conflict round this pass — not dispatching a second agent onto one branch"
+        )
+        return
     if fix_agent_absent_hold(pr):
         return  # no fix agent in this repo — a person is told once (DRE-4378)
-    print(f"conflict: PR #{pr['number']} ({pr['headRefName']}) DIRTY — dispatching fix agent")
+    state = pr.get("mergeStateStatus") or "DIRTY"
+    print(f"conflict: PR #{pr['number']} ({pr['headRefName']}) {state} — dispatching fix agent")
     gh_dispatch("workflow", "run", fix_workflow(), "--repo", REPO,
                 "-f", f"pr_number={pr['number']}")
     lane.record_dispatch(pr["number"])
+    _conflict_dispatched.add(pr["number"])
+
+
+#: The check conclusions (or status-context states) that read red on
+#: `statusCheckRollup`, upper-cased (DRE-10898). Written once, here:
+#: hygiene's `RED` is this set, read off this module.
+ROLLUP_RED = frozenset({"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED",
+                        "STARTUP_FAILURE", "ERROR"})
+
+
+def _rollup_red(pr: dict) -> bool:
+    """True when a check on the PR's `statusCheckRollup` reads red."""
+    return any(
+        isinstance(c, dict)
+        and (c.get("conclusion") or c.get("state") or "").upper() in ROLLUP_RED
+        for c in pr.get("statusCheckRollup") or []
+    )
+
+
+def _server_merge_read(endpoint: str):
+    """`server_merge_check.decide`'s `read`, through the sweep's read seam
+    (DRE-10898): `gh_read`, so the reads ride the read token and its retry.
+    An HTTP 404 is `NotFound` — a base with no declaration answers `clear`
+    after one read — and every other failure, or an answer that is not
+    JSON, is `Unreadable`, which the reader answers `unknown`."""
+    try:
+        out = gh_read("api", endpoint)
+    except ReconcileReadError as e:
+        if "HTTP 404" in str(e):
+            raise server_merge_check.NotFound(str(e)) from None
+        raise server_merge_check.Unreadable(str(e)) from None
+    try:
+        return json.loads(out)
+    except ValueError as e:
+        raise server_merge_check.Unreadable(
+            f"gh api {endpoint} did not answer JSON ({e})") from None
+
+
+#: The drawing reader's answers this pass, by (repo, base, head sha)
+#: (DRE-10898): the conflict pass and the stale-merge-ref refresh can ask
+#: about the same pull request in one pass, and the answer costs up to three
+#: reads. Emptied by `reset_sweep_cards()` at the top of every pass, so the
+#: next pass reads again.
+_server_merge_answers: dict[tuple[str, str, str], object] = {}
+
+
+def _server_merge_answer(pr: dict):
+    """Would GitHub's server-side merge of this PR's base merge a declared
+    drawing both sides changed? `server_merge_check`'s answer (DRE-10895),
+    read once per pass for one (base, head)."""
+    key = (REPO, pr["baseRefName"], pr["headRefOid"])
+    if key not in _server_merge_answers:
+        _server_merge_answers[key] = server_merge_check.decide(
+            REPO, pr["baseRefName"], pr["headRefOid"], _server_merge_read)
+    return _server_merge_answers[key]
+
+
+def _server_merge_unknown_line(number, answer, then: str) -> str:
+    return (f"{server_merge_check.LOG_PREFIX} PR #{number} — whether a declared "
+            f"drawing changed on both sides could not be read ({answer.reason}); "
+            f"{then}, and the next sweep reads again")
+
+
+class _LazyFixLane:
+    """`fix_lane_state()`, read at most once per pass and only when a pull
+    request is declined (DRE-10898): the stale-merge-ref refresh dispatches
+    the conflict round only then, and a pass that declines nothing reads no
+    Actions listing."""
+
+    def __init__(self) -> None:
+        self._read = False
+        self._lane: FixLane | None = None
+
+    def get(self) -> FixLane | None:
+        if not self._read:
+            self._read = True
+            self._lane = fix_lane_state()
+        return self._lane
 
 
 def unstick_conflicts() -> None:
@@ -13237,6 +13342,13 @@ def unstick_conflicts() -> None:
     because the lane happened to clear. Every agent in that trace behaved
     correctly; the wrong loop answered. What did NOT change is what an
     unreadable read means — still BUSY, still the whole sweep.
+
+    A BEHIND agent PR with a red check is asked the drawing reader
+    (DRE-10898, `_conflict_pass_server_merge`). Hygiene's branch refresh was
+    the one thing that moved such a PR, and it now declines a server-side
+    merge of a declared drawing both sides changed and may not dispatch the
+    fix loop — so this pass starts the conflict round for it. A DIRTY PR
+    makes no new read.
     """
     # Unreadable answers BUSY (gh_actions_read): the App token 403s on this
     # API, and the old `or "[]"` turned that into "nothing running" — the
@@ -13252,8 +13364,11 @@ def unstick_conflicts() -> None:
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         # headRefOid + comments since DRE-4378: the no-fix-agent hold is said
         # once per (pull request, head sha) and counted off this same thread,
-        # the way every other receipt in this sweep is.
-        "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft,comments",
+        # the way every other receipt in this sweep is. baseRefName +
+        # statusCheckRollup since DRE-10898: a BEHIND, red one is asked the
+        # drawing reader.
+        "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft,comments,"
+                  "baseRefName,statusCheckRollup",
     ) or "[]")
     pending = []  # agent PRs whose mergeable GitHub hasn't computed yet
     for pr in prs:
@@ -13264,6 +13379,8 @@ def unstick_conflicts() -> None:
             pending.append(pr)
         elif status == "DIRTY":
             _dispatch_conflict_fix(pr, lane)
+        elif status == "BEHIND" and _rollup_red(pr):
+            _conflict_pass_server_merge(pr, lane)
     for attempt in range(1, CONFLICT_POLL_TRIES + 1):
         if not pending:
             return
@@ -13294,6 +13411,25 @@ def unstick_conflicts() -> None:
             "leaving to the cron backstop",
             file=sys.stderr,
         )
+
+
+def _conflict_pass_server_merge(pr: dict, lane: FixLane) -> None:
+    """A BEHIND, red agent PR (DRE-10898): when the drawing reader declines
+    a server-side merge of its base — a declared drawing changed on both
+    sides, or a compare at GitHub's 300-file cap — the conflict round merges
+    it by the declaration, in a checkout, so dispatch it as a DIRTY one is,
+    under the same rules. The fix loop's step 6 picks conflict mode for it
+    (DRE-10896). `clear` dispatches nothing, as before; `unknown` says so and
+    is read again next pass."""
+    if not pr.get("baseRefName") or not pr.get("headRefOid"):
+        return
+    answer = _server_merge_answer(pr)
+    if answer.kind == server_merge_check.DECLINED:
+        print(server_merge_check.log_line(pr["number"], answer))
+        _dispatch_conflict_fix(pr, lane)
+    elif answer.kind == server_merge_check.UNKNOWN:
+        print(_server_merge_unknown_line(pr["number"], answer,
+                                         "no conflict round is dispatched"))
 
 
 #: Lifetime refreshes per pull request, and the operator's off switch
@@ -13775,6 +13911,14 @@ def refresh_stale_merge_refs() -> None:
     update fires no workflows at all (DRE-2037's lesson, from the other side).
     A failed PUT posts NO receipt and lands in `_write_failures` (DRE-1254).
 
+    Before the PUT, the drawing reader (DRE-10898, `_refresh_one_merge_ref`):
+    `update-branch` is a server-side merge, so a PR whose base and head both
+    changed a declared drawing — or whose compare is at GitHub's 300-file
+    cap — is not refreshed but sent to the conflict round, and spends none
+    of the pass's refreshes. The slot holder's skip above comes first, so
+    the reader runs only on a PR that passed every skip and answered
+    `refresh`.
+
     DIRTY PRs belong to `unstick_conflicts` — `update-branch` cannot resolve a
     conflict (DRE-2416) — drafts and non-`agent/` branches are not ours, and a
     human-parked card is nobody's to touch (DRE-2024): it is passed over and
@@ -13907,6 +14051,13 @@ def refresh_stale_merge_refs() -> None:
     # on the whole listing would read every card as parked and refresh
     # nothing. A human-parked card (DRE-2024) is passed over and the next
     # eligible pull request takes its slot.
+    #
+    # A pull request the drawing reader declines (DRE-10898) spends none of
+    # the pass's refreshes: it posts no receipt, so the per-head cap never
+    # retires it, and counted it would take a slot every pass for as long as
+    # its drawings stand — three approved ones would stop every refresh in
+    # the repo. It is still walked, and never counted among the deferred.
+    lane = _LazyFixLane()
     refreshed = walked = 0
     for pr, decision in eligible:
         if refreshed >= STALE_MERGE_REFRESH_SWEEP_CAP:
@@ -13915,14 +14066,16 @@ def refresh_stale_merge_refs() -> None:
         try:
             if fix_dispatch_blocked(pr):
                 continue  # human-parked card (DRE-2024); said by the gate
-            refreshed += 1
-            _refresh_one_merge_ref(pr, decision)
+            counted = _refresh_one_merge_ref(pr, decision, lane)
         except Exception as e:  # noqa: BLE001 — one PR must not cost the rest
+            counted = True  # an exception counts, as it always has
             _write_failures.append(f"stale-merge-ref on PR #{pr['number']}: {e}")
             print(
                 f"ERROR: stale-merge-ref on PR #{pr['number']}: {e}",
                 file=sys.stderr,
             )
+        if counted:
+            refreshed += 1
     deferred = len(eligible) - walked
     if deferred > 0:
         print(
@@ -13973,12 +14126,42 @@ def _stale_merge_ref_read_order(prs: list) -> list:
     )
 
 
-def _refresh_one_merge_ref(pr: dict, decision) -> None:
-    """The write, then the two receipts. In that order and no other: a
-    receipt for a refresh that never happened is the DRE-1254 false-receipt
-    class, and `gh api` exits non-zero on anything but the 202 that says
-    GitHub accepted the update."""
+def _refresh_one_merge_ref(pr: dict, decision,
+                           lane: _LazyFixLane | None = None) -> bool:
+    """The drawing reader, then the write, then the two receipts. In that
+    order and no other: a receipt for a refresh that never happened is the
+    DRE-1254 false-receipt class, and `gh api` exits non-zero on anything but
+    the 202 that says GitHub accepted the update.
+
+    The reader first (DRE-10898): `update-branch` merges the base in on
+    GitHub's servers, line by line, which is the loss `conflict_paths.py`
+    exists to prevent for a declared drawing both sides changed. On
+    `declined`, whichever its cause, the PR gets its `server-merge:` line, no
+    PUT, no receipt and no write failure, and the conflict round is started
+    through `_dispatch_conflict_fix` with the fix lane read once a pass
+    (`lane`). On `unknown`, one line and nothing else; the next sweep reads
+    again. On `clear`, the refresh exactly as before.
+
+    Returns whether the PR counts against the pass's refreshes: False only
+    on `declined`."""
     number, head = pr["number"], pr["headRefOid"]
+    answer = _server_merge_answer(pr)
+    if answer.kind == server_merge_check.DECLINED:
+        print(server_merge_check.log_line(number, answer))
+        fix_lane = (lane or _LazyFixLane()).get()
+        if fix_lane is None:
+            print(
+                f"stale-merge-ref: PR #{number} — the Agent Fix run listing was "
+                "unreadable, so no conflict round was dispatched; the next "
+                "sweep asks again"
+            )
+        else:
+            _dispatch_conflict_fix(pr, fix_lane)
+        return False
+    if answer.kind == server_merge_check.UNKNOWN:
+        print(_server_merge_unknown_line(number, answer,
+                                         "the merge ref is not refreshed"))
+        return True
     print(
         f"stale-merge-ref: PR #{number} {head[:8]} — {decision.reason}; "
         f"refreshing the merge ref onto `main` {decision.main_sha[:8]}"
@@ -14000,7 +14183,7 @@ def _refresh_one_merge_ref(pr: dict, decision) -> None:
         )
         _write_failures.append(err)
         print(f"ERROR: {err}", file=sys.stderr)
-        return
+        return True
     spent = sum(
         1 for c in pr.get("comments") or []
         if is_worker_bot_comment(c) and STALE_MERGE_REF_TAG in (c.get("body") or "")
@@ -14024,6 +14207,7 @@ def _refresh_one_merge_ref(pr: dict, decision) -> None:
     card = branch_card(pr["headRefName"])
     if card:
         linear_ops.cmd_comment(card, card_body)
+    return True
 
 
 #: The re-push's commit message — the string the loop's own commits carry, so

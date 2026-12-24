@@ -1390,7 +1390,7 @@ pinned pipeline checkout, and hands the proved path on to the vendor action:
   id: install_claude
   uses: ./.bureau-pipeline/.github/actions/install-claude-code
 - name: Critic review
-  uses: anthropics/claude-code-action@<sha> # v1.0.236
+  uses: anthropics/claude-code-action@<sha> # v1.0.270
   with:
     path_to_claude_code_executable: ${{ steps.install_claude.outputs.executable }}
 ```
@@ -1403,9 +1403,11 @@ runs.
 **The version pin moved here, and it moves with the vendor pin.** Handing the
 vendor action a path makes it skip its own install, so this action's `version`
 input — not the vendor's — now decides which Claude Code the fleet runs. It
-defaults to **2.1.284**, which is exactly what `claude-code-action` v1.0.236
-installs, so taking the install over changes nothing about what gets
-installed. It is deliberately not a floating channel: v1.0.218's Claude Code
+defaults to **2.1.354**, beside `claude-code-action` v1.0.270, which would
+have installed 2.1.321. The two halves are the same version unless
+`DECLARED_EXCEPTIONS` in `tests/test_check_action_pins.py` names the pair,
+and that is the only way they may differ; this pair is the one it names
+today (DRE-12046, below). It is deliberately not a floating channel: v1.0.218's Claude Code
 2.1.265 is the installer that left no launcher, and `stable` could hand the
 whole fleet a build like that. Until 2026-09-25 both halves sat at v1.0.217 /
 2.1.263 (DRE-3416); DRE-3417 moved them together, because the API refuses
@@ -1425,7 +1427,17 @@ opens ONE pin-raise pull request, trialled on the raised pin, instead of
 adopting the model. Dependabot holds `claude-code-action` for every update
 type, so that pull request (or a hand raise, as DRE-5116 made) is the only way
 the pin moves — `tests/test_check_action_pins.py` and
-`tests/test_model_cli_support.py` hold the pair.
+`tests/test_model_cli_support.py` hold the pair. DRE-5121's raise went to
+v1.0.270 / 2.1.321 on 2026-12-01. DRE-12046 raised this default alone to
+2.1.354 by hand on 2026-12-21, for Claude Opus 5.6: from 2.1.339 on, a
+release's model limits cannot be read, and no vendor release installed
+2.1.354 that day. The vendor stayed on v1.0.270 on purpose. Its newer
+releases turn on `restrict_untrusted_prs` by default, which denies the critic
+and the fix agent every interpreter and test runner on a pull request a bot
+opened, and that is nearly every pull request the fleet reviews. So the pair
+is a declared exception. The next move of the vendor pin has to set
+`restrict_untrusted_prs: "false"` on every step a pull request can reach,
+or the review runs without being able to run anything.
 
 **Why it exists.** On 2026-09-08 the vendor's own installer exited clean and
 left no launcher. Nothing checked, so nothing failed at install time: every

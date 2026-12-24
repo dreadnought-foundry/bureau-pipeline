@@ -324,8 +324,19 @@ def _drive_rereview_receipt(mp):
 
 
 def _merge_ref_refresh(mp):
+    # The drawing reader's declaration read (DRE-10898) answers 404: this
+    # repo declares no drawings, so the refresh is made as it always was.
+    inner = reconcile.subprocess.run
+
+    def run(argv, **kwargs):
+        if any("/contents/.github/bureau/conflict-paths.json" in str(a) for a in argv):
+            return SimpleNamespace(returncode=1, stdout="",
+                                   stderr="gh: Not Found (HTTP 404)")
+        return inner(argv, **kwargs)
+
+    mp.setattr(reconcile.subprocess, "run", run)
     reconcile._refresh_one_merge_ref(
-        {"number": 7, "headRefName": "agent/DRE-1-slug",
+        {"number": 7, "headRefName": "agent/DRE-1-slug", "baseRefName": "main",
          "headRefOid": "d34db33fcafe1234", "comments": []},
         reconcile.stale_merge_ref.Decision(
             action=reconcile.stale_merge_ref.REFRESH,
