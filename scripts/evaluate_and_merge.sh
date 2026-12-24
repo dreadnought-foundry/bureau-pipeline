@@ -586,6 +586,108 @@ set -e
 
 set -euo pipefail
 
+# The two acts' tags (DRE-10719), ADOPTED: each is the per-head idempotency
+# key of its note, `<tag> @<head>` — gate_note.py's marker, counted before it
+# posts, so a second wake on a merged head posts nothing twice.
+PRELAUNCH_MERGE_TAG=merged-before-review
+STAGE_CHANGE_TAG=stage-changed
+# The note a merge that skipped the review leaves, once per head (DRE-10719).
+prelaunch_note() {
+  local tag=$PRELAUNCH_MERGE_TAG
+  printf '%s @%s — merged on its green build without waiting for review, because %s is prelaunch (standards/release-stage.md).\n\n%s\n' \
+    "$tag" "$SHA" "$REPO_FULL" \
+    "The review follows after the merge. If it asks for changes, its findings become one follow-up card, which blocks nothing." \
+    > /tmp/prelaunch-body.md
+  python3 .bureau-pipeline/scripts/pipeline_act.py receipt prelaunch-merge \
+    --body-file /tmp/prelaunch-body.md --out /tmp/prelaunch-note.md || return 1
+  python3 .bureau-pipeline/scripts/gate_note.py \
+    --repo "$REPO_FULL" \
+    --pr "$PR" \
+    --author "$QA_LOGIN" \
+    --marker "$tag @$SHA" \
+    --body-file /tmp/prelaunch-note.md
+}
+# A merged change to the stage mark, announced on the pull request and on its
+# card (DRE-10719). The two sides are the ones read before the decision.
+announce_stage_change() {
+  local tag=$STAGE_CHANGE_TAG
+  python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_gate, release_stage
+def text(path):
+    try:
+        return open(path, encoding="utf-8").read()
+    except OSError:
+        return None
+said = release_stage.announcement(sys.argv[2], release_stage.read(text(sys.argv[3])), release_stage.read(text(sys.argv[4])))
+print(sys.argv[1] + " @" + sys.argv[5] + " — " + " ".join(merge_gate.without_verdict_markers(said).split()))' \
+    "$tag" "$REPO_FULL" /tmp/release-before.json /tmp/release-after.json "$SHA" > /tmp/stage-body.md || return 1
+  python3 .bureau-pipeline/scripts/pipeline_act.py receipt stage-change \
+    --body-file /tmp/stage-body.md --out /tmp/stage-note.md || return 1
+  python3 .bureau-pipeline/scripts/gate_note.py \
+    --repo "$REPO_FULL" \
+    --pr "$PR" \
+    --author "$QA_LOGIN" \
+    --marker "$tag @$SHA" \
+    --body-file /tmp/stage-note.md \
+    || echo "the stage announcement did not post on the pull request — the merge stands"
+  if [ -n "$CARD" ]; then
+    python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" --body-file=/tmp/stage-body.md --act=stage-change \
+      || echo "the stage announcement did not post on $CARD — the merge stands"
+  fi
+}
+# The merged path, from the merge or from its one second try (DRE-6242).
+# Nothing after the merge can fail the step: it has merged.
+merged() {
+  cat /tmp/merge-error.txt >&2
+  echo "merged PR #$PR"
+  # The slot is given back and the sweep woken BEFORE any after-merge write
+  # (DRE-10712), so a slow or failed note never keeps the next pull request
+  # waiting.
+  if [ "$CURRENT_MAIN" = on ]; then
+    echo "merge slot: release after the merge — slot=$(slot_release)"
+    sweep_wake
+    CM_LINE="merged PR #$PR at main $(tip_of /tmp/compare.json)"
+  fi
+  MERGED_HOW="CI green + critic APPROVE"
+  [ "$SKIPPED_REVIEW" = yes ] && MERGED_HOW="CI green, prelaunch: merged before the review"
+  [ -n "$CARD" ] && python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
+    "🔀 Auto-merged by qa-bot: $MERGED_HOW. PR: $PR_URL" || true
+  if [ "$SKIPPED_REVIEW" = yes ]; then
+    prelaunch_note || echo "the prelaunch merge note did not post — the merge stands"
+    # Every merge that skipped the review, whatever this run's own read of
+    # the comments showed: the filer reads the record and the thread itself,
+    # now that the merge has landed, so a verdict posted between that read
+    # and the merge is filed here (DRE-10717, DRE-10732 is the backstop).
+    python3 .bureau-pipeline/scripts/review_follow_up.py file \
+      --repo "$REPO_FULL" --pr "$PR" --qa-login "$QA_LOGIN" \
+      || echo "the review follow-up failed (exit $?) — the merge stands; the review's own step and the merged-review backstop read this pull request again"
+  fi
+  if [ "$STAGE_CHANGE" = yes ]; then
+    announce_stage_change || echo "the stage announcement could not be composed — the merge stands"
+  fi
+  # The merged branch, LAST (DRE-10780): its dependents are retargeted onto
+  # $BASE and confirmed before the branch is deleted, so GitHub closes none
+  # of them. Its reads wait seconds apart, so it comes after the slot, the
+  # wake and every note, and holds back none of them.
+  python3 .bureau-pipeline/scripts/branch_cleanup.py \
+    --repo "$REPO_FULL" --pr "$PR" --branch "$BRANCH" --base "$BASE" \
+    --author "$QA_LOGIN" --wait-seconds "${BRANCH_CLEANUP_WAIT_SECONDS:-5}" \
+    || echo "the branch cleanup failed (exit $?) — the merge stands, and $BRANCH stays"
+  exit 0
+}
+
+# A set of pull requests (DRE-12939, scripts/merge_set_run.py) runs this script again
+# for each member. `check` stops at the decision and changes nothing. `finish` runs
+# what follows a merge, from what `check` left in MERGE_SET_FACTS. The set's leader
+# holds the slot and it is given back once for them all, so CURRENT_MAIN is off here.
+MERGE_SET_MODE=${MERGE_SET_MODE:-}
+if [ "$MERGE_SET_MODE" = finish ]; then
+  . "$MERGE_SET_FACTS"
+  CURRENT_MAIN=off
+  : > /tmp/merge-error.txt
+  [ -n "$CARD" ] && python3 .bureau-pipeline/scripts/linear_ops.py advance "$CARD" "In Review" "In Progress" --not-epic || true
+  merged
+fi
+
 # ONE read of the pull request (Stage 2 #19). No fallback: a failed read kills
 # the step, as each of the eight reads it replaces did. GitHub's own server
 # error is not an answer about the pull request: one more read, the same read,
@@ -605,6 +707,25 @@ pr_field() {
 BRANCH=$(pr_field headRefName)
 STATE=$(pr_field state)
 [ "$STATE" != "OPEN" ] && { echo "PR #$PR is $STATE — nothing to do"; exit 0; }
+# A set's own pull request (DRE-12939): landed or taken apart by merge_set_run.py, and
+# nothing below ever runs for it. A failure stops the step, and the sweep asks again.
+if [ "$BRANCH" = bot/merge-set ] && [ -z "$MERGE_SET_MODE" ]; then
+  python3 .bureau-pipeline/scripts/merge_set_run.py land \
+    --repo "$REPO_FULL" --pr "$PR" --base "$(pr_field baseRefName)" --qa-login "$QA_LOGIN" \
+    --declaration-file .github/bureau/merge-recheck.json \
+    --script "$0" --scratch /tmp/ > /tmp/merge-set.txt
+  sed 's/^/merge set: /' /tmp/merge-set.txt
+  echo "current-main: set #$PR — $(grep -m1 '^set=' /tmp/merge-set.txt | cut -d= -f2- || true)"
+  NUDGE=$(grep -m1 '^nudge=' /tmp/merge-set.txt | cut -d= -f2- || true)
+  if [[ "$NUDGE" =~ ^[1-9][0-9]*$ ]]; then
+    GATE_WF=merge-gate.yml
+    [ "$REPO_FULL" = "dreadnought-foundry/bureau-pipeline" ] && GATE_WF=self-merge-gate.yml
+    # The workflow's own token: the qa-bot App has no Actions permissions.
+    GH_TOKEN="$WORKFLOW_TOKEN" gh workflow run "$GATE_WF" --repo "$REPO_FULL" -f pr_number="$NUDGE" \
+      || echo "merge set: #$NUDGE was not sent back to the gate; the sweep sends it"
+  fi
+  exit 0
+fi
 # The pipeline's own branches, as literals (DRE-2426 keeps this set and reconcile's one).
 case "$BRANCH" in agent/*|repair/*|dependabot/*|bot/standards-sync|bot/onboard|bot/onboard-*|bot/test-durations) ;; *) echo "not an agent branch — skip"; exit 0;; esac
 # The one family, per-slug onboarding: the suffix must be a slug (DRE-8658).
@@ -703,7 +824,7 @@ reason_of() {
 # run, because a red check is exactly what it looks for. It is held with one
 # note naming the failing checks and the merges it was tested against, gives
 # the slot up, and wakes the sweep so the next pull request goes on.
-if [ "$CURRENT_MAIN" = on ]; then
+if [ "$CURRENT_MAIN" = on ] && [ "$MERGE_SET_MODE" != check ]; then
   python3 "$SLOT_SCRIPT" clash --repo "$REPO_FULL" --pr "$PR" --head "$SHA" \
     --check-runs-file /tmp/check-runs.json \
     --workflow-runs-file /tmp/workflow-runs.json \
@@ -1067,6 +1188,15 @@ fi
 DECISION=$(grep -m1 '^decision=' /tmp/gate-decision | cut -d= -f2-)
 CM_LINE="waiting — decided $DECISION: $(reason_of /tmp/gate-decision)"
 
+# Asked about one member of a set (DRE-12939): the decision, and what `finish` needs.
+if [ "$MERGE_SET_MODE" = check ]; then
+  SKIPPED_REVIEW=no
+  grep -qx 'skipped_review=true' /tmp/gate-decision && SKIPPED_REVIEW=yes
+  declare -p SHA BRANCH BASE CARD PR_URL SKIPPED_REVIEW STAGE_CHANGE > "$MERGE_SET_FACTS"
+  printf '%s\n' "$DECISION" > "$MERGE_SET_SAYS"
+  exit 0
+fi
+
 # The red-main notes (DRE-10733), before any decision's arm, each through
 # gate_note.py under the gate's own login. Held: once per head and main sha,
 # naming the repair it waits on. Lifted: once, when this evaluation did not
@@ -1228,94 +1358,6 @@ if [ "$DECISION" = "hold" ] && [ -z "$STACKED" ] && [ -z "$OWNER_HOLD" ]; then
     --body-file /tmp/hold-note.md \
     || echo "the hold note did not post — the hold stands; the next evaluation tries again"
 fi
-# The two acts' tags (DRE-10719), ADOPTED: each is the per-head idempotency
-# key of its note, `<tag> @<head>` — gate_note.py's marker, counted before it
-# posts, so a second wake on a merged head posts nothing twice.
-PRELAUNCH_MERGE_TAG=merged-before-review
-STAGE_CHANGE_TAG=stage-changed
-# The note a merge that skipped the review leaves, once per head (DRE-10719).
-prelaunch_note() {
-  local tag=$PRELAUNCH_MERGE_TAG
-  printf '%s @%s — merged on its green build without waiting for review, because %s is prelaunch (standards/release-stage.md).\n\n%s\n' \
-    "$tag" "$SHA" "$REPO_FULL" \
-    "The review follows after the merge. If it asks for changes, its findings become one follow-up card, which blocks nothing." \
-    > /tmp/prelaunch-body.md
-  python3 .bureau-pipeline/scripts/pipeline_act.py receipt prelaunch-merge \
-    --body-file /tmp/prelaunch-body.md --out /tmp/prelaunch-note.md || return 1
-  python3 .bureau-pipeline/scripts/gate_note.py \
-    --repo "$REPO_FULL" \
-    --pr "$PR" \
-    --author "$QA_LOGIN" \
-    --marker "$tag @$SHA" \
-    --body-file /tmp/prelaunch-note.md
-}
-# A merged change to the stage mark, announced on the pull request and on its
-# card (DRE-10719). The two sides are the ones read before the decision.
-announce_stage_change() {
-  local tag=$STAGE_CHANGE_TAG
-  python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_gate, release_stage
-def text(path):
-    try:
-        return open(path, encoding="utf-8").read()
-    except OSError:
-        return None
-said = release_stage.announcement(sys.argv[2], release_stage.read(text(sys.argv[3])), release_stage.read(text(sys.argv[4])))
-print(sys.argv[1] + " @" + sys.argv[5] + " — " + " ".join(merge_gate.without_verdict_markers(said).split()))' \
-    "$tag" "$REPO_FULL" /tmp/release-before.json /tmp/release-after.json "$SHA" > /tmp/stage-body.md || return 1
-  python3 .bureau-pipeline/scripts/pipeline_act.py receipt stage-change \
-    --body-file /tmp/stage-body.md --out /tmp/stage-note.md || return 1
-  python3 .bureau-pipeline/scripts/gate_note.py \
-    --repo "$REPO_FULL" \
-    --pr "$PR" \
-    --author "$QA_LOGIN" \
-    --marker "$tag @$SHA" \
-    --body-file /tmp/stage-note.md \
-    || echo "the stage announcement did not post on the pull request — the merge stands"
-  if [ -n "$CARD" ]; then
-    python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" --body-file=/tmp/stage-body.md --act=stage-change \
-      || echo "the stage announcement did not post on $CARD — the merge stands"
-  fi
-}
-# The merged path, from the merge or from its one second try (DRE-6242).
-# Nothing after the merge can fail the step: it has merged.
-merged() {
-  cat /tmp/merge-error.txt >&2
-  echo "merged PR #$PR"
-  # The slot is given back and the sweep woken BEFORE any after-merge write
-  # (DRE-10712), so a slow or failed note never keeps the next pull request
-  # waiting.
-  if [ "$CURRENT_MAIN" = on ]; then
-    echo "merge slot: release after the merge — slot=$(slot_release)"
-    sweep_wake
-    CM_LINE="merged PR #$PR at main $(tip_of /tmp/compare.json)"
-  fi
-  MERGED_HOW="CI green + critic APPROVE"
-  [ "$SKIPPED_REVIEW" = yes ] && MERGED_HOW="CI green, prelaunch: merged before the review"
-  [ -n "$CARD" ] && python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
-    "🔀 Auto-merged by qa-bot: $MERGED_HOW. PR: $PR_URL" || true
-  if [ "$SKIPPED_REVIEW" = yes ]; then
-    prelaunch_note || echo "the prelaunch merge note did not post — the merge stands"
-    # Every merge that skipped the review, whatever this run's own read of
-    # the comments showed: the filer reads the record and the thread itself,
-    # now that the merge has landed, so a verdict posted between that read
-    # and the merge is filed here (DRE-10717, DRE-10732 is the backstop).
-    python3 .bureau-pipeline/scripts/review_follow_up.py file \
-      --repo "$REPO_FULL" --pr "$PR" --qa-login "$QA_LOGIN" \
-      || echo "the review follow-up failed (exit $?) — the merge stands; the review's own step and the merged-review backstop read this pull request again"
-  fi
-  if [ "$STAGE_CHANGE" = yes ]; then
-    announce_stage_change || echo "the stage announcement could not be composed — the merge stands"
-  fi
-  # The merged branch, LAST (DRE-10780): its dependents are retargeted onto
-  # $BASE and confirmed before the branch is deleted, so GitHub closes none
-  # of them. Its reads wait seconds apart, so it comes after the slot, the
-  # wake and every note, and holds back none of them.
-  python3 .bureau-pipeline/scripts/branch_cleanup.py \
-    --repo "$REPO_FULL" --pr "$PR" --branch "$BRANCH" --base "$BASE" \
-    --author "$QA_LOGIN" --wait-seconds "${BRANCH_CLEANUP_WAIT_SECONDS:-5}" \
-    || echo "the branch cleanup failed (exit $?) — the merge stands, and $BRANCH stays"
-  exit 0
-}
 # The server-merge guard (DRE-10897): the script's one call of
 # server_merge_check.py (DRE-10895), made before each of its four
 # server-side merges. Those are the fork refresh's and the current-main
@@ -1521,6 +1563,19 @@ if [ "$REFRESH" = "refresh" ]; then
   TIP=$(python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
   # By its key, never its line: `prefix=` is empty on a new-tests refresh (DRE-6872).
   REFRESH_RULE=$(grep -m1 '^rule=' /tmp/refresh-decision | cut -d= -f2- || true)
+  # Where the repo switches sets on (DRE-12939), the holder is tested with others that
+  # wait, on a branch of the set's own. Any answer but these two, a failure included,
+  # refreshes it alone below, as in a repo without sets.
+  if [ "$REFRESH_RULE" = current-main ] && grep -q '"merge_sets"' .github/bureau/merge-recheck.json; then
+    python3 .bureau-pipeline/scripts/merge_set_run.py form \
+      --repo "$REPO_FULL" --pr "$PR" --head "$SHA" --base "$BASE" --qa-login "$QA_LOGIN" \
+      --declaration-file .github/bureau/merge-recheck.json > /tmp/merge-set.txt || : > /tmp/merge-set.txt
+    sed 's/^/merge set: /' /tmp/merge-set.txt
+    if grep -qxE 'set=(formed|testing)' /tmp/merge-set.txt; then
+      CM_LINE="testing PR #$PR in set #$(grep -m1 '^pull=' /tmp/merge-set.txt | cut -d= -f2- || true)"
+      exit 0
+    fi
+  fi
   # One PUT for every rule, bound to the evaluated head. It merges the base in
   # on GitHub's servers — the fork refresh and the current-main refresh both —
   # so the guard asks first (DRE-10897).
