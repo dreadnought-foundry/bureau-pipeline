@@ -52,6 +52,7 @@ import merge_set  # noqa: E402
 import merge_slot  # noqa: E402
 import publish_review_check  # noqa: E402
 import server_merge_check  # noqa: E402
+import whats_new  # noqa: E402
 from merge_set import Candidate, ChainError, Member  # noqa: E402
 
 #: A set whose checks take longer than this is dropped, and its leader goes alone.
@@ -86,7 +87,6 @@ REVIEW_CHECKS = frozenset({
 _PAGE, _PAGES = 100, 30
 _STATUS = re.compile(r"\(HTTP (\d{3})\)")
 _NUMBER = re.compile(r"#([1-9][0-9]*)")
-_WHATS_NEW = re.compile(r"^What's new: (?!none\s*$).+$", re.MULTILINE)
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 _RECORD = re.compile(r"([0-9a-f]{40}) on main's ([0-9a-f]{40})(?![0-9a-f])")
 _BEFORE_REVIEW = re.compile(r"^Merging before their review: (.+)$", re.MULTILINE)
@@ -564,13 +564,22 @@ class Sets:
 
     @staticmethod
     def _visitors(members: list[Member], wanted: list) -> str:
-        """The What's new line of the member that changes the website. There is at most
-        one: two would both change the record of who read it, and never share."""
+        """The What's new line of the member that changes the website, read by the
+        pipeline's own reader and written in its plain form. There is at most one member:
+        two would both change the record of who read it, and never share."""
         kept = {m.number for m in members}
         for pull, paths in wanted:
             if pull["number"] in kept and any(p.startswith(WEBSITE) for p in paths):
-                found = _WHATS_NEW.search((pull.get("body") or "").replace("\r\n", "\n"))
-                return found.group(0).strip() if found else ""
+                try:
+                    entries = whats_new.parse_lines(pull.get("body") or "")
+                except whats_new.WhatsNewError:
+                    return ""
+                if not entries:  # it says `none`
+                    return ""
+                one = entries[0]
+                said = [f"What's new: {one.kind}, {one.audience}: {one.title}", one.body,
+                        f"(open: {one.open})" if one.open else ""]
+                return " ".join(part for part in said if part)
         return ""
 
     # -- land --------------------------------------------------------------
