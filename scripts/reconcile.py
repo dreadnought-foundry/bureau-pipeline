@@ -7862,7 +7862,10 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
     verifier FAIL, or a run under a held receipt (`canceled_check.held_at`)
     `canceled_check.HELD_HOURS` old or more. It is `_CAP_WAIT`, nothing
     written, while a run or the Verify run is still going, or under a held
-    receipt younger than that.
+    receipt younger than that: the approved-but-red sweep may still give that
+    run its one re-run (DRE-12430). Once its re-run receipt stands, the run is waited
+    on while it starts and goes, and the question goes when it finished
+    canceled again — never a second re-run from here.
 
     A Verify run `rerun_no_verdict_verify` already re-ran at the head — its
     `verify-no-verdict-rerun @<head>` receipt on the pull request — is not
@@ -7919,10 +7922,14 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
         if run_id is None:
             return ask("a canceled check has no workflow run to re-run")
         held = canceled_check.held_at(worker, head, run_id)
-        if held is not None:
-            if held is canceled_check.HELD_UNTIMED or (
-                    now - held < timedelta(hours=canceled_check.HELD_HOURS)):
-                waits.append(f"run {run_id} is held off its runner service")
+        fresh = held is canceled_check.HELD_UNTIMED or (
+            held is not None
+            and now - held < timedelta(hours=canceled_check.HELD_HOURS))
+        retried = canceled_check.rerun_attempt(worker, head, run_id)
+        if held is not None and retried is None:
+            if fresh:
+                waits.append(f"run {run_id} is held off its runner service, and its "
+                             "one re-run may still come")
                 continue
             return ask(f"run {run_id} was held {canceled_check.HELD_HOURS} or more "
                        "hours ago and is an operator's")
@@ -7932,6 +7939,11 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
         if run.get("status") != "completed":
             waits.append(f"run {run_id} is still {run.get('status') or 'going'}")
             continue
+        if held is not None:
+            if fresh and int(run.get("run_attempt") or 1) <= retried:
+                waits.append(f"run {run_id} was just re-run and has not started")
+                continue
+            return ask(f"run {run_id} was held, re-run once, and canceled again")
         jobs = []
         for check in run_checks:
             name = str(check.get("name") or f"job {check.get('id')}")
@@ -16127,12 +16139,40 @@ def _read_run_workflow(run: dict) -> tuple[str | None, str, str | None]:
     return out, path, None
 
 
+def _attempt_jobs(run_id, attempt: int) -> tuple[list | None, str | None]:
+    """The jobs of one attempt of a run, as (jobs, why they could not be
+    read). An answer holding fewer jobs than it counts is a failed read."""
+    out, detail = _actions_read((
+        "api", f"repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"))
+    try:
+        answer = json.loads(out) if detail is None and out else None
+    except ValueError:
+        answer = None
+    jobs = answer.get("jobs") if isinstance(answer, dict) else None
+    if not isinstance(jobs, list):
+        return None, detail or "no jobs in the answer"
+    if int(answer.get("total_count") or 0) > len(jobs):
+        return None, f"{len(jobs)} of {answer['total_count']} jobs in the answer"
+    return jobs, None
+
+
+def _never_ran(pr: dict, run_id, attempt: int) -> bool:
+    """Whether an earlier attempt's canceled jobs never got a runner, so it is
+    not the run's one retry (DRE-12430). One that cannot be read counts."""
+    jobs, why = _attempt_jobs(run_id, attempt)
+    if jobs is None:
+        print(f"canceled-check: PR #{pr['number']} the jobs of run {run_id} attempt "
+              f"{attempt} could not be read ({why}) — it counts as the retry")
+        return False
+    return runner_service.never_ran(jobs)
+
+
 def _runner_gate(pr: dict, run_id, run: dict) -> runner_service.Gate:
     """Whether re-running `run` would send a job back onto the runner service
     it just had a hang, an out-of-memory kill or a lost runner on (DRE-8817).
     Asked by `canceled_check.decide` only for a run it would re-run. Reads,
     in order and only as far as the answer needs: the run's workflow file
-    (which column its jobs read), its attempt-1 jobs, each failed or canceled
+    (which column its jobs read), its current attempt's jobs, each failed or canceled
     job's annotations, and the log of a failed job whose annotations name no
     bad end. Any read that fails is `runner_service.unread`, naming it."""
     text, path, why = _read_run_workflow(run)
@@ -16143,16 +16183,11 @@ def _runner_gate(pr: dict, run_id, run: dict) -> runner_service.Gate:
         print(f"canceled-check: PR #{pr['number']} run {run_id} — {path}: "
               f"{column_why}, so it reads no single runner column and re-runs as before")
         return runner_service.gate((), None, {})
-    out, detail = _actions_read((
-        "api", f"repos/{REPO}/actions/runs/{run_id}/attempts/1/jobs?per_page=100"))
-    try:
-        jobs = (json.loads(out) or {}).get("jobs") if detail is None and out else None
-    except (ValueError, AttributeError):
-        jobs = None
-    if not isinstance(jobs, list):
+    attempt = int(run.get("run_attempt") or 1)
+    jobs, why = _attempt_jobs(run_id, attempt)
+    if jobs is None:
         return runner_service.unread(
-            f"the jobs of run {run_id} attempt 1 could not be read "
-            f"({detail or 'no jobs in the answer'})")
+            f"the jobs of run {run_id} attempt {attempt} could not be read ({why})")
     failed = []
     for job in jobs:
         if not isinstance(job, dict) or job.get("conclusion") not in runner_service.FAILED:
@@ -16185,8 +16220,10 @@ def _tend_canceled_runs(pr: dict, sha: str, unknown: dict) -> bool:
 
     DRE-8817: a run that would be re-run is first asked `_runner_gate`, and
     one whose column still names the service a job just failed on is held —
-    said once with `canceled_check.held_receipt` and re-run on a
-    later pass inside `canceled_check.HELD_HOURS` once the column has moved.
+    said once with `canceled_check.held_receipt` and re-run on a later pass
+    inside `canceled_check.HELD_HOURS` once the column has moved, or, for a job
+    our own machines lost, `canceled_check.HELD_MINUTES` after it was held
+    (DRE-12430).
     A gate read that fails re-runs nothing and posts nothing on this pass.
 
     Returns False when a re-run was refused, so the caller sends no fix agent
@@ -16211,7 +16248,8 @@ def _tend_canceled_runs(pr: dict, sha: str, unknown: dict) -> bool:
         jobs = canceled_check.canceled_jobs(checks)
         step = canceled_check.decide(
             run_id, run, sha, worker, now=now,
-            gate=(lambda r=run, i=run_id: _runner_gate(pr, i, r)))
+            gate=(lambda r=run, i=run_id: _runner_gate(pr, i, r)),
+            never_ran=(lambda n, i=run_id: _never_ran(pr, i, n)))
         print(f"canceled-check: PR #{pr['number']} {step.action} — {step.why} "
               f"({', '.join(jobs)}); no fix agent for it")
         if step.action == "rerun":
@@ -16229,7 +16267,9 @@ def _tend_canceled_runs(pr: dict, sha: str, unknown: dict) -> bool:
                 continue
             _post_pr_note(pr["number"], pipeline_act.receipt(
                 canceled_check.RERUN_ACT,
-                canceled_check.rerun_receipt(pr["number"], sha, run_id, jobs, limit)))
+                canceled_check.rerun_receipt(
+                    pr["number"], sha, run_id, jobs, limit,
+                    attempt=int(run.get("run_attempt") or 1))))
         elif step.action == "tell":
             _post_pr_note(pr["number"], pipeline_act.receipt(
                 canceled_check.AGAIN_ACT,
@@ -16237,7 +16277,8 @@ def _tend_canceled_runs(pr: dict, sha: str, unknown: dict) -> bool:
         elif step.action == "held":
             _post_pr_note(pr["number"], pipeline_act.receipt(
                 canceled_check.AGAIN_ACT,
-                canceled_check.held_receipt(pr["number"], sha, run_id, step.why, now)))
+                canceled_check.held_receipt(
+                    pr["number"], sha, run_id, step.why, now, ours=step.ours)))
     return ok
 
 
