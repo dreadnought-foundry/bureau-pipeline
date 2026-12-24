@@ -24,6 +24,7 @@ THE FIX, pinned here:
   * Two no-ops inside one spacing window produce ONE waiting re-arm: the plan
     looks for an in-flight run already armed for that minute before it
     dispatches, and the wait job's concurrency group is keyed on the minute.
+    In Foundry first, one armed for an earlier minute will do too (DRE-12975).
   * An old stub — no `not_before` input, or `actions: read` — degrades to a
     `re-arm skipped: …` clause on the line. It never fails the run.
 
@@ -37,8 +38,9 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -284,19 +286,67 @@ def test_the_wait_bound_is_the_largest_spacing_plus_two_minutes():
             == release_train.WAIT_CEILING_MINUTES)
 
 
-def test_an_already_armed_run_is_found_by_the_minute_in_its_wait_job_name():
+def _waiting(url, minute, *, status="in_progress", **over):
+    return {"status": status, "html_url": url,
+            "jobs": [f"call / {release_train.WAIT_JOB_PREFIX} {minute}"],
+            "unfinished": [f"call / {release_train.WAIT_JOB_PREFIX} {minute}"],
+            **over}
+
+
+def test_a_run_waiting_for_the_same_minute_or_earlier_is_the_one_wait():
+    """DRE-12975. It used to take the very same second. On 2026-12-23 Foundry's
+    chains named seconds minutes apart, so none ever matched another."""
     iso = "2026-09-12T22:36:00Z"
-    runs = [
-        {"status": "completed", "html_url": "u0",
-         "jobs": [f"call / {release_train.WAIT_JOB_PREFIX} {iso}"]},
-        {"status": "in_progress", "html_url": "u1",
-         "jobs": [f"call / {release_train.WAIT_JOB_PREFIX} 2026-09-12T22:50:00Z"]},
-        {"status": "queued", "html_url": "u2",
-         "jobs": [f"call / {release_train.WAIT_JOB_PREFIX} {iso}",
-                  "call / Plan the surfaces"]},
-    ]
-    assert release_train.armed_run(runs, iso) == "u2"
-    assert release_train.armed_run(runs[:2], iso) is None
+    same = _waiting("same", iso, status="queued")
+    earlier = _waiting("earlier", "2026-09-12T22:33:12Z")
+    assert release_train.armed_run([same], iso, or_earlier=True).url == "same"
+    found = release_train.armed_run([same, earlier], iso, or_earlier=True)
+    assert found.url == "earlier"
+    assert release_train.iso_utc(found.at) == "2026-09-12T22:33:12Z"
+
+
+def test_every_other_project_still_matches_the_exact_minute():
+    """It is proven in one project before the rest get it."""
+    iso = "2026-09-12T22:36:00Z"
+    earlier = _waiting("earlier", "2026-09-12T22:33:12Z")
+    same = _waiting("same", iso)
+    assert release_train.ONE_WAIT_REPOS == {"dreadnought-foundry/foundry"}
+    assert release_train.armed_run([earlier], iso) is None
+    assert release_train.armed_run([earlier, same], iso).url == "same"
+
+
+def test_a_run_that_wakes_later_or_has_ended_is_not_the_one_wait():
+    iso = "2026-09-12T22:36:00Z"
+    later = _waiting("later", "2026-09-12T22:36:01Z")
+    ended = _waiting("ended", iso, status="completed")
+    unnamed = _waiting("plain", "")
+    assert release_train.armed_run([later, ended, unnamed], iso,
+                                   or_earlier=True) is None
+
+
+def test_a_run_whose_wait_is_over_is_no_longer_waiting(monkeypatch):
+    """A merge can land just as a waiting run moves on to deciding. That run
+    may have read the default branch already, so it isn't one to rely on."""
+    iso = "2026-09-12T22:36:00Z"
+    wait = f"call / {release_train.WAIT_JOB_PREFIX} {iso}"
+    jobs = {1: [{"name": wait, "status": "completed"},
+                {"name": "call / Plan the surfaces", "status": "in_progress"}],
+            2: [{"name": wait, "status": "in_progress"}]}
+
+    def gh(path, _jq, _what):
+        if "/jobs" in path:
+            return jobs[int(path.split("/runs/")[1].split("/")[0])]
+        return [{"id": n, "status": "in_progress", "html_url": f"u{n}"}
+                for n in listed]
+    monkeypatch.setattr(release_train, "_gh_json", gh)
+    listed = [1]
+    assert release_train.armed_run(
+        release_train.fetch_armed_runs(REPO, STUB_PATH), iso,
+        or_earlier=True) is None
+    listed = [1, 2]
+    assert release_train.armed_run(
+        release_train.fetch_armed_runs(REPO, STUB_PATH), iso,
+        or_earlier=True).url == "u2"
 
 
 def test_the_asking_run_is_never_the_run_already_waiting():
@@ -306,7 +356,7 @@ def test_the_asking_run_is_never_the_run_already_waiting():
     me = {"id": 34724561814, "status": "in_progress", "html_url": "me",
           "jobs": [f"call / {release_train.WAIT_JOB_PREFIX} {iso}"]}
     assert release_train.armed_run([me], iso, own_run_id="34724561814") is None
-    assert release_train.armed_run([me], iso) == "me"
+    assert release_train.armed_run([me], iso).url == "me"
 
 
 def test_the_stub_is_read_for_its_not_before_input():
@@ -468,7 +518,8 @@ class _Actions:
             raise RuntimeError("gh could not read the workflow runs: HTTP 500")
         return [{"status": "queued",
                  "html_url": f"https://github.com/{repo}/actions/runs/{i}",
-                 "jobs": [f"call / {release_train.WAIT_JOB_PREFIX} {nb}"]}
+                 "jobs": [f"call / {release_train.WAIT_JOB_PREFIX} {nb}"],
+                 "unfinished": [f"call / {release_train.WAIT_JOB_PREFIX} {nb}"]}
                 for i, (_, _, _, nb) in enumerate(self.dispatched, start=1)]
 
     def dispatch(self, repo, workflow, ref, not_before):
@@ -808,6 +859,74 @@ def test_a_second_deferral_for_the_same_minute_collapses_onto_the_waiting_run(
     line = _line(capsys.readouterr().out)
     assert "re-armed for 16:10 PT (already waiting: " in line
     assert "/actions/runs/1" in line
+
+
+def test_a_deferral_relies_on_a_run_that_wakes_earlier_and_names_its_minute(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(release_train, "ONE_WAIT_REPOS", {REPO})
+    repo = _deferring_caller(tmp_path)
+    actions = _Actions()
+    assert _release_cli(repo, monkeypatch, actions, pt(2026, 9, 12, 16, 0))[0] == 0
+    capsys.readouterr()
+    code, records = _release_cli(repo, monkeypatch, actions,
+                                 pt(2026, 9, 12, 16, 4))
+    assert code == 0
+    assert len(actions.dispatched) == 1
+    line = _line(capsys.readouterr().out)
+    assert "re-armed for 16:10 PT (already waiting: " in line
+    assert records[0]["reason"] in line
+
+
+def test_a_run_that_wakes_early_still_keeps_the_spacing(tmp_path, monkeypatch,
+                                                        capsys):
+    """DRE-12975. The one wait may wake before a surface's own minute. It
+    releases nothing then, and waits again for exactly that minute."""
+    repo = _caller(tmp_path)
+    actions = _Actions()
+    assert _plan_cli(repo, monkeypatch, actions, pt(2026, 9, 12, 15, 35, 59)) == 0
+    assert actions.dispatched == [
+        (REPO, STUB_PATH, "main", "2026-09-12T22:36:00Z")]
+    assert "its spacing is" in _line(capsys.readouterr().out)
+    # A record of the spacing hold, and no `Release demo` job.
+    outputs = (tmp_path / "github_output").read_text()
+    assert "demo" not in outputs, outputs
+
+
+#: The minutes eight Foundry runs were waiting for at once on 2026-12-23, read
+#: off their wait jobs. Keel deferred for 30 minutes on every try, because two
+#: reviews were unanswered, so each run started another and none ever ended.
+FOUNDRY_CHAINS = ("20:02:45", "20:06:56", "20:11:55", "20:17:13", "20:19:17",
+                  "20:21:21", "20:23:24", "20:25:42")
+
+
+def test_the_2026_12_23_foundry_chains_end_as_one(tmp_path, monkeypatch):
+    """Every chain defers for 30 minutes each time it wakes, for four hours."""
+    at = lambda hms: datetime.fromisoformat(f"2026-12-23T{hms}+00:00")
+    repo = _caller(tmp_path)
+    args = SimpleNamespace(repo_root=str(repo), workflow=STUB_PATH,
+                           repo="dreadnought-foundry/foundry",
+                           default_branch="main")
+    data = {"surfaces": {"keel": {"auto": True, "spacing_minutes": 30}}}
+    waiting = [release_train.iso_utc(at(h)) for h in FOUNDRY_CHAINS]
+    monkeypatch.setattr(
+        release_train, "fetch_armed_runs",
+        lambda *_a: [_waiting(f"run {m}", m) for m in waiting])
+    monkeypatch.setattr(release_train, "dispatch_re_arm",
+                        lambda _r, _w, _b, minute: waiting.append(minute))
+    woken = 0
+    while min(waiting) < "2026-12-24T00:00:00Z":
+        now = release_train.parse_not_before(min(waiting))
+        waiting.remove(min(waiting))
+        woken += 1
+        deferral = release_train.Decision(
+            release_train.NO_OP, "deferred", "deferred: Keel waits",
+            re_arm_at=now + timedelta(minutes=30))
+        release_train._re_arm(args, data, [("keel", deferral)], now)
+        assert waiting, "the train always has a next wake"
+        if woken >= len(FOUNDRY_CHAINS):
+            assert len(waiting) == 1
+    # Eight chains woke 16 times an hour. One wakes twice.
+    assert woken <= len(FOUNDRY_CHAINS) + 8
 
 
 def test_without_the_re_arm_flag_the_release_job_dispatches_nothing(
