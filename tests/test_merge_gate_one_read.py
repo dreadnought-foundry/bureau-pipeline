@@ -858,7 +858,7 @@ class AProofRecordIsReadOnceAtTheHeadTest(unittest.TestCase):
     def proof_run(self, record: str) -> Run:
         fx = green_fixture(headRefName=PROOF_BRANCH, files=RECORD_FILES)
         fx["record"] = record
-        return run_gate(fx)
+        return run_gate(fx, linear_stub=True)
 
     def test_a_record_with_a_row_not_observed_is_held_not_merged(self):
         run = self.proof_run(NOT_OBSERVED)
