@@ -123,6 +123,24 @@
 #      was, and the next run re-evaluates; a crash after filing the card and
 #      before the move leaves a true card and an unmoved channel.
 #
+# AGENT-BUREAU'S KEEL PACKAGES (DRE-12703). agent-bureau's console is about to
+# pin a package from Keel's private registry, which the install above cannot
+# fetch: it has no sign-in there, and a failed install blocks every promotion.
+# So one step after it, scripts/mirror_keel_install.py, signs in and installs
+# them. Until a `keel-*` line exists it rehearses, and cannot hold anything.
+#
+#   Q1 WHO INITIATES. The same promote run, initiated as today.
+#   Q2 WHICH SECRETS STORE. None. The job gains `id-token: write` and signs in
+#      with its own GitHub identity; the registry's account and region come
+#      from the agent-bureau checkout, because this repository is public.
+#   Q3 RETRY / RE-RUN. A re-run signs in afresh.
+#   Q4 COMMAND LIMITS. The role only reads. The token lives 15 minutes, in that
+#      one step's process, never in `$GITHUB_ENV`, so agent-bureau's tests
+#      never see it; nor are they handed the means to ask for an identity.
+#      Keel's packages go in after the shared install has saved its cache,
+#      which a fork's pull request can restore.
+#   Q5 CRASH MID-FLOW. It leaves the channel where it was.
+#
 # THE UNIT SUITE (DRE-6993). On 2026-10-11 `stable` sat on commits whose own
 # `Pipeline Tests` run on main was red from 12:27 to 13:33 PT: run
 # 38169771118 moved it to 4472399a at 12:53:25, two minutes after that
@@ -289,6 +307,14 @@ jobs:
     # of their own; the rest of the job is the ten it always had. 46 = 26 +
     # those twenty, so the step's limit sits inside the job's.
     timeout-minutes: 46
+    # The workflow's own four, and the identity the Keel step signs in with
+    # (DRE-12703). A job's block replaces the workflow's, so all are named.
+    permissions:
+      contents: read
+      statuses: read
+      actions: read
+      deployments: write
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -669,7 +695,10 @@ jobs:
       # BUREAU_PIPELINE_DIR or .bureau-pipeline, and the requirement files at
       # agent-bureau's root and in the directories that hold them — then this
       # repo's requirements-dev.txt, which pins the check's own pytest,
-      # pytest-cov (DRE-6622) and pytest-asyncio (DRE-6657).
+      # pytest-cov (DRE-6622) and pytest-asyncio (DRE-6657). A file with a
+      # `keel-*` line is handed over as a copy without it, and the Python is
+      # the newest a `.python-version` beside one of the files names
+      # (DRE-12703).
       - name: Find agent-bureau's mirror tests
         id: discover
         if: steps.proof.outputs.promote == 'true'
@@ -687,6 +716,18 @@ jobs:
           python-version: ${{ steps.discover.outputs.python_version || '3.12' }}
           venv-path: .mirror-venv
           requirements: ${{ steps.discover.outputs.requirements }}
+
+      # Keel's private packages, signed in as the run itself (DRE-12703). AFTER
+      # the install above, which has saved its environment by now: nothing
+      # below may save it again. `python3` is that environment's own. The
+      # script stops itself inside this limit, because a rehearsal the runner
+      # killed would read as a failed setup and hold the promotion.
+      - name: Install agent-bureau's Keel packages
+        id: keel_install
+        if: steps.proof.outputs.promote == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python3 scripts/mirror_keel_install.py --agent-bureau agent-bureau
 
       # Its own time limit, and the check stops itself a minute inside it so a
       # slow run still writes `blocked` rather than nothing — though nothing
@@ -711,6 +752,7 @@ jobs:
           CANDIDATE_CHECKOUT: ${{ steps.candidate_checkout.outcome }}
           DISCOVER: ${{ steps.discover.outcome }}
           INSTALL: ${{ steps.ab_install.outcome }}
+          KEEL_INSTALL: ${{ steps.keel_install.outcome }}
         run: |
           python3 scripts/mirror_check.py run \
             --agent-bureau agent-bureau --stable bureau-pipeline-stable \
@@ -720,7 +762,8 @@ jobs:
             --setup "agent-bureau checkout=$AB_CHECKOUT" \
             --setup "candidate checkout=$CANDIDATE_CHECKOUT" \
             --setup "discovery=$DISCOVER" \
-            --setup "install=$INSTALL"
+            --setup "install=$INSTALL" \
+            --setup "keel packages=$KEEL_INSTALL"
 
       # The full result, kept (DRE-6683). The one-line summary every receipt
       # below carries is bounded — both counts, a handful of examples — and

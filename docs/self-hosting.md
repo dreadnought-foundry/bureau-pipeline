@@ -440,6 +440,24 @@ promotion never clones agent-bureau. `scripts/mirror_check.py` does the work:
   both ways a test finds the pipeline read it. agent-bureau's own
   dependencies come in through `setup-python-cached`, from its root
   `requirements*.txt` and those in the directories that hold the tests.
+- **Which Python**: the newest version a `.python-version` beside one of those
+  requirement files names (`console/backend/.python-version` today), else the
+  one at agent-bureau's root, else 3.12 (DRE-12703). The job's later steps run
+  on it too.
+- **agent-bureau's Keel packages** come from Keel's private registry, in a step
+  of their own (DRE-12703). The mirror check signs in to Keel with the run's
+  own GitHub identity, as the read-only role `keel-read-dreadnought-foundry-ci`,
+  for 15 minutes. `setup-python-cached` saves its whole environment to a cache
+  that a fork's pull request can restore, so it is handed a copy of the
+  requirement file without its `keel-*` lines, and
+  `scripts/mirror_keel_install.py` installs the exact pinned wheels afterwards.
+  A `keel-*` package that a wheel needs and nobody pinned stops the step by
+  name, so the public index is never asked for one. The registry's account and
+  region come from agent-bureau's `scripts/keel_registry_settings.py`: this
+  repository is public. The step's one line opens `mirror keel:`. `not
+  installed — <cause>` blocks the check, naming `keel packages`. While no
+  `keel-*` line exists the step only rehearses: it signs in, downloads
+  `keel-connections`, installs nothing, and `rehearsal failed` holds nothing.
 - **The check's test tools** come from this repository's own
   `requirements-dev.txt`, installed beside agent-bureau's requirements
   (DRE-6622). agent-bureau's requirements declare no pytest — its CI installs
