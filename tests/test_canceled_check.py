@@ -1336,7 +1336,7 @@ def test_a_job_lost_on_any_other_service_is_never_sent_back_to_it(ci, runners, s
 
 def test_our_macs_receipt_says_fifteen_minutes():
     receipt = GateSweep().run().posted[0][1]
-    assert "15 minutes" in receipt and "hours" not in receipt
+    assert "15 minutes" in receipt and "6 hours" in receipt
 
 
 def test_a_pass_inside_six_hours_after_the_column_moved_re_runs():
