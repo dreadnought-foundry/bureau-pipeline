@@ -125,8 +125,9 @@ unknown/missing data.
 - **One PR per card**, branch `agent/DRE-N-<slug>`, title
   `feat(DRE-N): ...` (or `fix`/`chore`). PR body: what + why in 2-3 sentences,
   the card URL, the `synth`/`diff` output, test evidence, the numbered operator
-  deploy-plan, the do-not-touch callout, and the `What's new:` line written to
-  `standards/whats-new.md` (most say `What's new: none`).
+  deploy-plan, the do-not-touch callout, and a `What's new:` line for each
+  change a person will notice, written to `standards/whats-new.md` (most say a
+  single `What's new: none`).
 - **A pull request held or sent back over its `What's new:` line** — a
   merge-gate hold or a critic finding that reads `What's new: …` — is answered
   in the pull request body (`gh pr edit <n> --body-file <file>`), then ONE

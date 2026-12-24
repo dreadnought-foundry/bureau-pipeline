@@ -99,8 +99,8 @@ class NotSignedIn(Exception):
     """The run goes on without `KEEL_INDEX_URL`; the message is the cause."""
 
 
-def role_arn(account: str) -> str:
-    return f"arn:aws:iam::{account}:role/{ROLE}"
+def role_arn(account: str, role: str = ROLE) -> str:
+    return f"arn:aws:iam::{account}:role/{role}"
 
 
 def index_url(token: str, account: str, region: str) -> str:
@@ -139,13 +139,13 @@ def lifetime(raw) -> int:
     return seconds
 
 
-def refusal(stderr: str) -> str:
+def refusal(stderr: str, role: str = ROLE) -> str:
     """The cause of a failed CLI call, by error code and operation only."""
     found = ERROR_CODE.search(stderr or "")
     if found and found.group(2) == "AssumeRoleWithWebIdentity":
-        return (f"the role {ROLE} refused this run ({found.group(1)}); "
-                f"the registry admits only repositories foundry's "
-                f"agent-readers.json lists")
+        admits = ("; the registry admits only repositories foundry's "
+                  "agent-readers.json lists" if role == ROLE else "")
+        return f"the role {role} refused this run ({found.group(1)}){admits}"
     if found:
         return (f"the registry refused the token request ({found.group(1)} "
                 f"on {found.group(2)})")
@@ -153,14 +153,15 @@ def refusal(stderr: str) -> str:
 
 
 def get_token(*, aws: str, account: str, region: str, seconds: int,
-              token_url: str, token_request: str, runner_temp: Path) -> str:
+              token_url: str, token_request: str, runner_temp: Path,
+              role: str = ROLE, session: str = "keel-agent-read") -> str:
     """The registry's token, from one CLI call that assumes the role itself.
 
     The OIDC token goes in a 0600 file under `runner_temp` and the CLI gets a
     scratch HOME beside it; both are gone when this returns, whatever
     happened.
     """
-    stem = f"keel-agent-read-{os.getpid()}"
+    stem = f"{session}-{os.getpid()}"
     token_file = runner_temp / f"{stem}-oidc.jwt"
     scratch_home = runner_temp / f"{stem}-home"
     try:
@@ -179,9 +180,9 @@ def get_token(*, aws: str, account: str, region: str, seconds: int,
             "HOME": str(scratch_home),
             "AWS_CONFIG_FILE": os.devnull,
             "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
-            "AWS_ROLE_ARN": role_arn(account),
+            "AWS_ROLE_ARN": role_arn(account, role),
             "AWS_WEB_IDENTITY_TOKEN_FILE": str(token_file),
-            "AWS_ROLE_SESSION_NAME": f"keel-agent-read-{os.environ.get('GITHUB_RUN_ID', 'run')}"[:64],
+            "AWS_ROLE_SESSION_NAME": f"{session}-{os.environ.get('GITHUB_RUN_ID', 'run')}"[:64],
             "AWS_REGION": region,
             "AWS_DEFAULT_REGION": region,
             "AWS_PAGER": "",
@@ -200,7 +201,7 @@ def get_token(*, aws: str, account: str, region: str, seconds: int,
             raise NotSignedIn(f"the AWS command line could not be run "
                               f"({type(failed).__name__})") from None
         if result.returncode != 0:
-            raise NotSignedIn(refusal(result.stderr))
+            raise NotSignedIn(refusal(result.stderr, role))
         token = result.stdout.strip()
         if not token:
             raise NotSignedIn("the registry answered with no token")
@@ -216,14 +217,12 @@ def get_token(*, aws: str, account: str, region: str, seconds: int,
         shutil.rmtree(scratch_home, ignore_errors=True)
 
 
-def sign_in(args, environ=None) -> str:
-    """The result line. Writes `KEEL_INDEX_URL` only on success."""
-    environ = os.environ if environ is None else environ
-    seconds = lifetime(args.duration_seconds)
-    account, region = settings(environ)
-    github_env = environ.get("GITHUB_ENV") or ""
-    if not github_env:
-        raise NotSignedIn("the job has no GITHUB_ENV file to write to")
+def masked_address(environ, *, account: str, region: str, seconds: int,
+                   role: str = ROLE, session: str = "keel-agent-read") -> tuple[str, str]:
+    """The registry's token and the address that carries it, signed in as
+    `role` and both masked before this returns. Shared with the mirror check's
+    install (`mirror_keel_install.py`, DRE-12703), which passes its own role
+    and writes neither anywhere."""
     token_url = environ.get("ACTIONS_ID_TOKEN_REQUEST_URL") or ""
     token_request = environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN") or ""
     if not token_url or not token_request:
@@ -234,12 +233,26 @@ def sign_in(args, environ=None) -> str:
         raise NotSignedIn("this machine has no AWS command line")
     token = get_token(aws=aws, account=account, region=region, seconds=seconds,
                       token_url=token_url, token_request=token_request,
-                      runner_temp=Path(environ.get("RUNNER_TEMP") or "/tmp"))
+                      runner_temp=Path(environ.get("RUNNER_TEMP") or "/tmp"),
+                      role=role, session=session)
     address = index_url(token, account, region)
     # Masked BEFORE anything is written: the runner swallows these two lines,
     # and from here on it replaces either value wherever it appears in the log.
     print(f"::add-mask::{token}", flush=True)
     print(f"::add-mask::{address}", flush=True)
+    return token, address
+
+
+def sign_in(args, environ=None) -> str:
+    """The result line. Writes `KEEL_INDEX_URL` only on success."""
+    environ = os.environ if environ is None else environ
+    seconds = lifetime(args.duration_seconds)
+    account, region = settings(environ)
+    github_env = environ.get("GITHUB_ENV") or ""
+    if not github_env:
+        raise NotSignedIn("the job has no GITHUB_ENV file to write to")
+    _token, address = masked_address(environ, account=account, region=region,
+                                     seconds=seconds)
     with open(github_env, "a", encoding="utf-8") as handle:
         handle.write(f"KEEL_INDEX_URL={address}\n")
     return (f"{PREFIX} signed in — KEEL_INDEX_URL is set for the rest of this "

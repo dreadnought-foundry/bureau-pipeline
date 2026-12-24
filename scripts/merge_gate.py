@@ -399,7 +399,8 @@ W. WHAT'S NEW LINE (DRE-5511) — the pull request body's `What's new:` line
    lineless pull request back first; this is the deterministic backstop for
    a review that was carried or skipped. A branch that owes a line
    (`required_for`), opened after the cutover (`enforced_for`), whose body
-   has no line that parses is `hold`, its reason opening `What's new: `.
+   has no line, any line that does not parse, or `none` beside a real line
+   (DRE-12678) is `hold`, its reason opening `What's new: `.
    OFF — never a hold — when no body was passed or the body file is empty,
    and when the creation time is empty or unparseable or there is no cutover
    file: a blip never holds a pull request on a fact nobody read. Evaluated
@@ -2213,13 +2214,14 @@ def evaluate_owners(owners) -> tuple:
 def evaluate_whats_new(head_branch, pr_body, pr_created_at) -> Optional[Decision]:
     """Condition W (DRE-5511). None = proceed. A pull request that owes a
     `What's new:` line (`standards/whats-new.md`), opened after the rule was
-    switched on, whose body has no line that parses is a `hold`: only an
-    edited body and a new head lift it.
+    switched on, whose body has no line, any line that does not parse, or
+    `none` beside a real line is a `hold`: only an edited body and a new head
+    lift it.
 
     Every fact nobody read is OFF, never a hold — an empty creation time, one
     that does not parse, no cutover file — because a blip must not hold a
-    pull request on a fact nobody read. Wording is not judged here: a line
-    that parses passes, and its wording is the critic's finding.
+    pull request on a fact nobody read. Wording is not judged here: lines
+    that parse pass, and their wording is the critic's finding.
     """
     if not whats_new.required_for(head_branch or ""):
         return None
@@ -2231,7 +2233,7 @@ def evaluate_whats_new(head_branch, pr_body, pr_created_at) -> Optional[Decision
     except whats_new.WhatsNewError:
         return None
     try:
-        whats_new.parse_line(pr_body)
+        whats_new.parse_lines(pr_body)
     except whats_new.WhatsNewError as error:
         problem = error.problem
         # The workflow posts this reason as a comment by the qa-bot, and the

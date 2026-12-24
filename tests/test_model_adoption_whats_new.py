@@ -14,7 +14,7 @@ record card — a card, not a pull request — carries no line.
 THE TRAPS THESE TESTS PIN.
 
   * **The parser is the oracle.** Each rendered body goes through DRE-5508's
-    `whats_new.parse_line`, which must return `None` (the `none` form) — not
+    `whats_new.parse_lines`, which must return `[]` (the `none` form) — not
     raise — so the renderers and the parser cannot drift apart.
   * **The line is FIRST**, above everything else the body carries, and the old
     body follows unchanged after one blank line.
@@ -42,7 +42,7 @@ import model_adoption as ma  # noqa: E402
 import model_adoption_actions as maa  # noqa: E402
 import model_catalog as mc  # noqa: E402
 import model_fixture  # noqa: E402
-from whats_new import parse_line  # noqa: E402
+from whats_new import parse_lines  # noqa: E402
 
 LINE = "What's new: none"
 SNAPSHOT_PATH = ROOT / "models.json"
@@ -108,7 +108,7 @@ def _assert_opens_with_the_line(body: str) -> str:
     assert lines[0] == LINE, lines[:3]
     assert lines[1] == "", lines[:3]
     assert lines[2].strip(), "one blank line, then the body as it was"
-    assert parse_line(body) is None
+    assert parse_lines(body) == []
     return "\n".join(lines[2:])
 
 
