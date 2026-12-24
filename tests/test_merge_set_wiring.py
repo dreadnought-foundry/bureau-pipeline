@@ -263,3 +263,16 @@ class FinishedAfterTheMoveTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _advances(name: str) -> list[str]:
+    text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+    return [line.strip() for line in text.splitlines()
+            if "linear_ops.py advance" in line and not line.lstrip().startswith("#")]
+
+
+def test_a_sets_member_moves_its_card_as_any_merge_does():
+    """The gate's script keeps the one advance line its own tests read, and a member
+    finished after its set landed runs the same line, `--not-epic` included."""
+    [merge] = _advances("evaluate_and_merge.sh")
+    assert _advances("merge_set_steps.sh") == [merge]
