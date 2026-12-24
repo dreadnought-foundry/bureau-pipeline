@@ -134,7 +134,8 @@ class Hub:
             assert "lastEditedAt" in body["query"]
             known = {c["node_id"] for notes in self.notes.values() for c in notes}
             return {"data": {"nodes": [
-                {"id": i, "lastEditedAt": self.edited.get(i)} if i in known else None
+                ({"id": i} if self.edited.get(i) == "unread" else
+                 {"id": i, "lastEditedAt": self.edited.get(i)}) if i in known else None
                 for i in body["variables"]["ids"]]}}
         self.writes.append((method, path, body))
         if (method, path) == ("POST", "git/refs"):
@@ -744,7 +745,8 @@ def test_the_commit_recorded_is_the_one_the_merge_answered_with(hub, gate):
     assert hub.said(pull, run.MADE)[0].startswith(run.MADE + tip)
 
 
-@pytest.mark.parametrize("change", ["another commit", "no record", "edited", "someone's",
+@pytest.mark.parametrize("change", ["another commit", "no record", "edited", "no edit time",
+                                    "someone's",
                                     "a login like the bot's"])
 def test_nothing_but_the_recorded_commit_lands(hub, gate, change):
     pull, tip = formed(hub, gate, 3)
@@ -757,6 +759,8 @@ def test_nothing_but_the_recorded_commit_lands(hub, gate, change):
         hub.notes[pull].clear()
     elif change == "edited":
         hub.edited[note["node_id"]] = note["created_at"]
+    elif change == "no edit time":  # GitHub answers for the comment and leaves the time out
+        hub.edited[note["node_id"]] = "unread"
     else:
         note["user"]["login"] = "someone" if change == "someone's" else QA.removesuffix("[bot]")
     hub.checks[tip] = GREEN

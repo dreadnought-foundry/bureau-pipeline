@@ -123,9 +123,11 @@ the members from the merges on `main` and finishes the rest, once each.
 In the sandbox repo, with nobody turning a protection off or adding an exception to one.
 
 1. The merge bot can make the branch, open the draft and move `main`.
+   Record the bot's name as GitHub shows it on the draft it opened.
 2. Every check that runs on a card's pull request runs on the set's draft.
 3. Each member shows as merged. Record how long that took, and that each has its own merge
    commit on `main`. If one does not show as merged, the trial stops there.
+   Record the two parents GitHub names for a merge it made itself.
 4. The four cards close once each, the release notes list all four, and the reviews that
    follow a merge arrive.
 
@@ -137,3 +139,7 @@ Then, on purpose:
 8. Merge something else while the set lands. The set is dropped and made again.
 9. Take the setting out while a set is tested. The set is dropped.
 10. Move the set's branch to a commit the gate did not record. The set is dropped.
+11. Edit one of the gate's own notes on a set's draft. The merge bot's token reads the time of
+    the edit, and nothing lands.
+
+A wrong guess about the name, the parents or the time of an edit is safe: no set forms.
