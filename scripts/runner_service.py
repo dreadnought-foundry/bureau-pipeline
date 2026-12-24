@@ -21,9 +21,19 @@ CEO's rule of 2026-11-01 stands unchanged, and `gate` keeps holding a re-run
 while the column still names the service the job just had a hang, an
 out-of-memory kill or a lost runner on. So a re-run held on our machines while
 the switch rests at our machines waits for the switch to move. That happens
-when our machines fill up or go offline, which a lost runner often means. If
-the switch has not moved within `canceled_check.HELD_HOURS` (6 hours), the run
-is the operator's, as every held run is.
+when our machines fill up or go offline, which a lost runner often means.
+
+HOW LONG IT WAITS (DRE-12430). The CEO bent the rule once, on 2026-12-22 at
+4:27 PM PT, for our own machines and nothing else: a job they lost that is
+still held `canceled_check.HELD_MINUTES` (15 minutes) later, because the
+switch still names them, gets one more try there. `Gate.ours` says which
+holds those are. A job lost on RunsOn, Blacksmith or GitHub's machines, or on
+a service this cannot name, is never sent back to it: it waits for the switch
+to move, and past `canceled_check.HELD_HOURS` (6 hours) every hold is the
+operator's. `hung_job` watches only this repository, whose jobs all run on
+GitHub's machines, so none of its holds is ours. The medic asks once, when a
+run fails, and never comes back, so it has no later pass to go ahead on: what
+it holds is the operator's at once.
 
 THE INCIDENT. agent-bureau #4499, CI run 41379620566: `Console backend shard
 3` hung to its 40-minute cap on a RunsOn runner (attempt 1, 6:48-7:33 PM PT).
@@ -207,6 +217,8 @@ MAC_STUDIO = "mac-studio"
 MAC_MINI = "mac-mini"
 GITHUB_HOSTED = "github-hosted"
 UNKNOWN = "unknown"
+#: Our own machines: the only services the CEO's one more try covers.
+OURS = frozenset({MAC_STUDIO, MAC_MINI})
 
 HANG = "hang"
 OUT_OF_MEMORY = "out-of-memory kill"
@@ -238,11 +250,14 @@ _BLACKSMITH_PREFIX = "blacksmith-"
 
 class Gate(NamedTuple):
     """`allow` — True, False (held), or None when a read it needed failed;
-    `service` — the service the deciding job ran on, or ""; `why`."""
+    `service` — the service the deciding job ran on, or ""; `why`; `ours` —
+    held, and every job it is held for was lost on our own machines
+    (DRE-12430)."""
 
     allow: bool | None
     service: str
     why: str
+    ours: bool = False
 
 
 def unread(why: str) -> Gate:
@@ -415,6 +430,40 @@ def bad_end(job: dict, annotations=None, log_text=None) -> str | None:
     return None
 
 
+#: How a job ends without having failed. Any other end, and one GitHub does not
+#: name, is read as a failure.
+_NOT_FAILED = frozenset({"success", "skipped", "neutral", canceled_check.CANCELLED})
+
+
+def _failed_for(job: dict, canceled: list) -> bool:
+    """Whether a job failed only because the canceled ones were: a summary job
+    waits on the jobs it sums up, so GitHub creates it once the last of them
+    has ended. A time that is missing or does not read answers no."""
+    created = canceled_check._finished({"completed_at": job.get("created_at")})
+    ended = [canceled_check._finished(other) for other in canceled]
+    return (job.get("conclusion") == "failure" and created is not None and bool(ended)
+            and all(end is not None and created >= end for end in ended))
+
+
+def never_ran(jobs) -> bool:
+    """Whether an attempt's canceled jobs all ended before any got a runner,
+    and no job in it failed (DRE-12430): GitHub leaves `runner_name` empty on
+    a job canceled while queued. A job that failed or timed out was itself
+    re-run, so that attempt had its retry, unless it failed only because the
+    others were canceled (`_failed_for`). False for no canceled job, no list,
+    or a record without the field — an attempt this cannot read counts as one
+    that ran."""
+    records = [job for job in jobs or () if isinstance(job, dict)]
+    canceled = [job for job in records
+                if job.get("conclusion") == canceled_check.CANCELLED]
+    if any(job.get("conclusion") not in _NOT_FAILED and not _failed_for(job, canceled)
+           for job in records):
+        return False
+    return bool(canceled) and all(
+        "runner_name" in job and not str(job["runner_name"] or "").strip()
+        for job in canceled)
+
+
 # --- the decision -------------------------------------------------------------
 
 def _named(job: dict) -> str:
@@ -434,7 +483,7 @@ def gate(failed_jobs: Iterable, column: str | None, columns: dict) -> Gate:
         return Gate(True, "", "the run reads no single runner column, so it re-runs as before")
     value = str((columns or {}).get(column) or "")
     named = services_named(value)
-    first = None
+    first, held = None, []
     for job, end in failed_jobs or ():
         if end is None:
             continue
@@ -446,12 +495,14 @@ def gate(failed_jobs: Iterable, column: str | None, columns: dict) -> Gate:
                 f"{service}); the `{column}` column reads `{value or '(empty)'}`, "
                 f"which names {_services(named)}")
         if service == UNKNOWN:
-            return Gate(False, service, f"{said} — the job's runner service is unknown")
-        if UNKNOWN in named:
-            return Gate(False, service, f"{said} — the column's services are unknown")
-        if service in named:
-            return Gate(False, service,
-                        f"{said} — still the service it just failed on")
+            held.append((service, f"{said} — the job's runner service is unknown"))
+        elif UNKNOWN in named:
+            held.append((service, f"{said} — the column's services are unknown"))
+        elif service in named:
+            held.append((service, f"{said} — still the service it just failed on"))
+    if held:
+        return Gate(False, *held[0], UNKNOWN not in named
+                    and all(service in OURS for service, _why in held))
     if first is None:
         return Gate(True, "", "no failed job had a hang, an out-of-memory kill or a "
                               "lost runner")
