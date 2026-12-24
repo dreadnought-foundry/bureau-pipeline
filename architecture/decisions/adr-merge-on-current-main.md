@@ -41,6 +41,9 @@ use it, for three reasons:
 
 ### One at a time, not in batches
 
+*Changed on 2026-12-23 for repos that ask for sets: see
+[adr-merge-sets.md](adr-merge-sets.md).*
+
 A batch tests several pull requests on top of each other and merges them
 together. When a batch fails it has to be bisected, which costs more test
 runs than it saved, and the clash it names is less exact: "one of these four"
