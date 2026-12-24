@@ -63,19 +63,26 @@ class TestTheNames:
         assert issubclass(WhatsNewError, ValueError)
 
 
-# --- parse_line --------------------------------------------------------------
+# --- parse_lines, on a body with one line ------------------------------------
+
+
+def _parse_one(body: str) -> Entry | None:
+    """What a body with at most one line reads as: its entry, None for `none`."""
+    entries = whats_new.parse_lines(body)
+    assert len(entries) <= 1, entries
+    return entries[0] if entries else None
 
 
 class TestParseLine:
     def test_none_is_none(self):
-        assert whats_new.parse_line("What's new: none\n\nCloses DRE-1.") is None
+        assert _parse_one("What's new: none\n\nCloses DRE-1.") is None
 
     def test_a_full_sentence_with_body_and_open(self):
         body = (
             "What's new: improved, everyone: Searching a document now finds "
             "words inside tables. Tables were skipped before. (open: /documents)\n"
         )
-        assert whats_new.parse_line(body) == Entry(
+        assert _parse_one(body) == Entry(
             kind="improved",
             audience="everyone",
             title="Searching a document now finds words inside tables.",
@@ -84,7 +91,7 @@ class TestParseLine:
         )
 
     def test_the_optional_parts_default(self):
-        entry = whats_new.parse_line(
+        entry = _parse_one(
             "What's new: fixed, moderators: Approving a flagged post no "
             "longer hides the next one in the queue."
         )
@@ -97,7 +104,7 @@ class TestParseLine:
         )
 
     def test_open_without_a_body(self):
-        entry = whats_new.parse_line(
+        entry = _parse_one(
             "What's new: new, admins: You can export the member list. (open: /admin/members)"
         )
         assert entry.title == "You can export the member list."
@@ -105,7 +112,7 @@ class TestParseLine:
         assert entry.open == "/admin/members"
 
     def test_a_body_without_open(self):
-        entry = whats_new.parse_line(
+        entry = _parse_one(
             "What's new: new, everyone: Posts can be pinned. Only the author can pin."
         )
         assert entry.body == "Only the author can pin."
@@ -113,15 +120,15 @@ class TestParseLine:
 
     def test_the_line_need_not_be_the_first_line(self):
         body = "Adds table search.\n\nWhat's new: none\n"
-        assert whats_new.parse_line(body) is None
+        assert _parse_one(body) is None
 
     @pytest.mark.parametrize("label", [
         "What's new:", "What’s new:", "**What's new:**", "**What’s new:**",
     ])
     def test_the_label_variants(self, label):
-        entry = whats_new.parse_line(f"{label} new, everyone: Posts can be pinned.")
+        entry = _parse_one(f"{label} new, everyone: Posts can be pinned.")
         assert entry.kind == "new"
-        assert whats_new.parse_line(f"{label} none") is None
+        assert _parse_one(f"{label} none") is None
 
     def test_a_line_inside_a_fenced_block_is_ignored(self):
         body = (
@@ -130,76 +137,64 @@ class TestParseLine:
             "```\n"
             "What's new: fixed, everyone: Saving a draft no longer loses the title.\n"
         )
-        entry = whats_new.parse_line(body)
+        entry = _parse_one(body)
         assert entry is not None and entry.kind == "fixed"
 
     def test_a_tilde_fence_hides_the_line_too(self):
         body = "~~~text\nWhat's new: none\n~~~\nno line here\n"
         with pytest.raises(WhatsNewError):
-            whats_new.parse_line(body)
+            _parse_one(body)
 
     def test_a_line_only_inside_a_fence_is_no_line(self):
         with pytest.raises(WhatsNewError, match="no .What's new:. line"):
-            whats_new.parse_line("```md\nWhat's new: none\n```\n")
-
-    def test_the_first_matching_line_wins(self):
-        body = (
-            "What's new: none\n"
-            "What's new: new, everyone: Posts can be pinned.\n"
-        )
-        assert whats_new.parse_line(body) is None
-        flipped = (
-            "What's new: new, everyone: Posts can be pinned.\n"
-            "What's new: none\n"
-        )
-        assert whats_new.parse_line(flipped).title == "Posts can be pinned."
+            _parse_one("```md\nWhat's new: none\n```\n")
 
     def test_a_label_mid_line_is_not_a_line(self):
         with pytest.raises(WhatsNewError):
-            whats_new.parse_line("> quoted card says What's new: none\n")
+            _parse_one("> quoted card says What's new: none\n")
 
     def test_no_line_raises(self):
         with pytest.raises(WhatsNewError, match="no .What's new:. line"):
-            whats_new.parse_line("Adds table search.\n\nCloses DRE-1.")
+            _parse_one("Adds table search.\n\nCloses DRE-1.")
 
     def test_no_line_is_its_own_error_type(self):
         with pytest.raises(whats_new.NoLineError):
-            whats_new.parse_line("Adds table search.\n")
+            _parse_one("Adds table search.\n")
         with pytest.raises(WhatsNewError) as caught:
-            whats_new.parse_line("What's new: broken has no `What's new:` line\n")
+            _parse_one("What's new: broken has no `What's new:` line\n")
         assert not isinstance(caught.value, whats_new.NoLineError)
 
     def test_an_empty_body_raises(self):
         with pytest.raises(WhatsNewError):
-            whats_new.parse_line("")
+            _parse_one("")
 
     def test_an_unknown_kind_raises(self):
         with pytest.raises(WhatsNewError, match="changed"):
-            whats_new.parse_line("What's new: changed, everyone: Posts can be pinned.")
+            _parse_one("What's new: changed, everyone: Posts can be pinned.")
 
     def test_an_unknown_audience_raises(self):
         with pytest.raises(WhatsNewError, match="staff"):
-            whats_new.parse_line("What's new: new, staff: Posts can be pinned.")
+            _parse_one("What's new: new, staff: Posts can be pinned.")
 
     def test_a_missing_sentence_raises(self):
         with pytest.raises(WhatsNewError, match="sentence"):
-            whats_new.parse_line("What's new: new, everyone:")
+            _parse_one("What's new: new, everyone:")
 
     def test_a_missing_sentence_with_only_open_raises(self):
         with pytest.raises(WhatsNewError, match="sentence"):
-            whats_new.parse_line("What's new: new, everyone: (open: /documents)")
+            _parse_one("What's new: new, everyone: (open: /documents)")
 
     def test_a_title_without_a_period_raises(self):
         with pytest.raises(WhatsNewError, match="period"):
-            whats_new.parse_line("What's new: new, everyone: Posts can be pinned")
+            _parse_one("What's new: new, everyone: Posts can be pinned")
 
     def test_a_title_ending_in_a_question_mark_raises(self):
         with pytest.raises(WhatsNewError, match="period"):
-            whats_new.parse_line("What's new: new, everyone: Can posts be pinned? Yes.")
+            _parse_one("What's new: new, everyone: Can posts be pinned? Yes.")
 
     def test_an_open_path_without_a_slash_raises(self):
         with pytest.raises(WhatsNewError, match="open"):
-            whats_new.parse_line(
+            _parse_one(
                 "What's new: new, everyone: Posts can be pinned. (open: documents)"
             )
 
@@ -208,24 +203,102 @@ class TestParseLine:
     ])
     def test_an_open_path_off_the_product_raises(self, path):
         with pytest.raises(WhatsNewError, match="open"):
-            whats_new.parse_line(
+            _parse_one(
                 f"What's new: new, everyone: Posts can be pinned. (open: {path})"
             )
 
     def test_the_kind_and_audience_must_be_in_order(self):
         with pytest.raises(WhatsNewError):
-            whats_new.parse_line("What's new: everyone, new: Posts can be pinned.")
+            _parse_one("What's new: everyone, new: Posts can be pinned.")
 
     def test_no_kind_and_audience_at_all_raises(self):
         with pytest.raises(WhatsNewError):
-            whats_new.parse_line("What's new: Posts can be pinned.")
+            _parse_one("What's new: Posts can be pinned.")
 
     def test_the_error_shows_the_two_accepted_forms(self):
         with pytest.raises(WhatsNewError) as caught:
-            whats_new.parse_line("What's new: changed, everyone: Posts can be pinned.")
+            _parse_one("What's new: changed, everyone: Posts can be pinned.")
         message = str(caught.value)
         assert "What's new: none" in message
         assert "What's new: <kind>, <audience>: <sentence>" in message
+
+
+# --- parse_lines, on a body with several (DRE-12678) -------------------------
+
+THREE_LINES = (
+    "What's new: new, everyone: The browser tab shows the product's icon.\n"
+    "**What's new:** improved, admins: Settings has its own page. It opens "
+    "from the menu. (open: /settings)\n"
+    "\nMore about the change.\n\n"
+    "What’s new: fixed, moderators: Approving a post keeps the queue in place. "
+    "(open: /queue)\n"
+)
+
+
+class TestSeveralLines:
+    def test_three_lines_are_three_entries_in_the_order_written(self):
+        assert whats_new.parse_lines(THREE_LINES) == [
+            Entry("new", "everyone", "The browser tab shows the product's icon."),
+            Entry("improved", "admins", "Settings has its own page.",
+                  "It opens from the menu.", "/settings"),
+            Entry("fixed", "moderators",
+                  "Approving a post keeps the queue in place.", "", "/queue"),
+        ]
+
+    def test_one_line_is_one_entry(self):
+        assert whats_new.parse_lines(
+            "What's new: new, everyone: Posts can be pinned.\n"
+        ) == [Entry("new", "everyone", "Posts can be pinned.")]
+
+    @pytest.mark.parametrize("body", [
+        "What's new: none\n", "What's new: none\n\nWhat's new: none\n"])
+    def test_none_is_no_entries(self, body):
+        assert whats_new.parse_lines(body) == []
+
+    @pytest.mark.parametrize("order", [1, -1])
+    def test_none_beside_a_real_line_is_refused(self, order):
+        lines = ["What's new: none", "What's new: new, everyone: Posts can be pinned."]
+        with pytest.raises(WhatsNewError, match="remove one of them") as caught:
+            whats_new.parse_lines("\n".join(lines[::order]))
+        assert "Posts can be pinned." in caught.value.problem
+        assert not isinstance(caught.value, whats_new.NoLineError)
+
+    @pytest.mark.parametrize("wrong", [
+        "changed, everyone: Search is quicker.",
+        "new, staff: Search is quicker.",
+        "new, everyone: Search is quicker",
+        "new, everyone: Search is quicker. (open: documents)",
+        "new, everyone:",
+        "Search is quicker.",
+    ])
+    @pytest.mark.parametrize("at", [0, 1, 2])
+    def test_a_wrong_line_among_several_is_quoted(self, wrong, at):
+        lines = ["new, everyone: Posts can be pinned.",
+                 "fixed, admins: The member list loads."]
+        lines.insert(at, wrong)
+        with pytest.raises(WhatsNewError) as caught:
+            whats_new.parse_lines("\n".join(f"What's new: {line}" for line in lines))
+        assert wrong in caught.value.problem
+        assert "Posts can be pinned." not in caught.value.problem
+        assert "The member list loads." not in caught.value.problem
+
+    def test_every_wrong_line_is_quoted_at_once(self):
+        with pytest.raises(WhatsNewError) as caught:
+            whats_new.parse_lines(
+                "What's new: changed, everyone: One thing.\n"
+                "What's new: new, everyone: Posts can be pinned.\n"
+                "What's new: new, staff: Another thing.\n")
+        assert "changed, everyone: One thing." in caught.value.problem
+        assert "new, staff: Another thing." in caught.value.problem
+
+    def test_a_label_inside_fenced_code_is_ignored_between_real_lines(self):
+        body = (
+            "What's new: new, everyone: Posts can be pinned.\n"
+            "```\nWhat's new: none\nWhat's new: broken\n```\n"
+            "What's new: fixed, admins: The member list loads.\n"
+        )
+        assert [entry.title for entry in whats_new.parse_lines(body)] == [
+            "Posts can be pinned.", "The member list loads."]
 
 
 class TestEntry:
@@ -260,7 +333,7 @@ class TestEntry:
         }
 
     def test_a_parsed_entry_is_a_valid_item(self):
-        entry = whats_new.parse_line(
+        entry = _parse_one(
             "What's new: improved, everyone: Searching a document now finds "
             "words inside tables. (open: /documents)"
         )
@@ -648,7 +721,7 @@ class TestTheOpenPath:
     @staticmethod
     def _parses(path: str) -> bool:
         try:
-            whats_new.parse_line(
+            _parse_one(
                 f"What's new: new, everyone: Posts can be pinned. (open: {path})")
         except WhatsNewError:
             return False
@@ -720,6 +793,14 @@ class TestCommandLine:
             "title": "Searching finds words inside tables.", "body": "",
             "open": "/documents",
         }
+
+    def test_line_prints_one_json_object_per_line_written(self, tmp_path):
+        path = tmp_path / "body.md"
+        path.write_text(THREE_LINES)
+        done = _run("line", str(path))
+        assert done.returncode == 0, done.stderr
+        assert [json.loads(line)["kind"] for line in done.stdout.splitlines()] == [
+            "new", "improved", "fixed"]
 
     def test_line_prints_none(self, tmp_path):
         path = tmp_path / "body.md"
@@ -795,7 +876,14 @@ class TestTheStandard:
         ]
         assert samples, "the standard shows at least one concrete line"
         for line in samples:
-            whats_new.parse_line(line)
+            _parse_one(line)
+
+    def test_it_asks_for_one_line_per_change_a_person_will_notice(self, text):
+        flat = " ".join(text.split())
+        assert "one `What's new:` line for each change a person will notice" in flat
+        assert "a single `What's new: none`" in flat
+        assert "exactly one" not in flat.lower()
+        assert "first one wins" not in flat.lower()
 
     def test_it_is_short(self, text):
         assert len(text.splitlines()) <= 100
