@@ -171,11 +171,15 @@ class Gate:
     """The gate's own script, asked about one member at a time."""
 
     def __init__(self):
-        self.answers, self.checked, self.finished = {}, [], []
+        self.answers, self.checked, self.finished, self.released = {}, [], [], []
 
     def check(self, number):
         self.checked.append(number)
         return self.answers.get(number, "merge")
+
+    def release(self, number):
+        assert not self.finished, "the slot goes back before anything slow"
+        self.released.append(number)
 
     def finish(self, number):
         self.finished.append(number)
@@ -220,7 +224,7 @@ def test_the_waiting_join_the_leader_on_one_branch_and_one_draft(hub, gate):
     answer = form(hub, gate)
     assert answer == {"set": "formed", "pull": answer["pull"], "members": [9, 3, 7], "tip": start}
     made = hub.pulls[answer["pull"]]
-    assert made["draft"] is True and made["head"]["ref"] == "bot/merge-set-9"
+    assert made["draft"] is True and made["head"]["ref"] == "bot/merge-set"
     assert [m["head"] for m in hub.wrote("POST", "merges")] == [heads[n] for n in (9, 3, 7)]
     assert hub.wrote("POST", "merges")[1]["commit_message"].startswith(
         "Merge pull request #3 from acme/agent/DRE-3-x\n\n")
@@ -281,7 +285,7 @@ def test_when_only_the_leader_merges_the_branch_goes(hub, gate):
     hub.pull(9)
     hub.conflicts.add(hub.pull(3))
     assert form(hub, gate)["set"] == "none"
-    assert "bot/merge-set-9" not in hub.refs
+    assert "bot/merge-set" not in hub.refs
 
 
 @pytest.mark.parametrize("blocked, members", [(3, [9, 7]), (9, None)])
@@ -314,15 +318,14 @@ def test_a_set_an_earlier_holder_left_is_cleared_first(hub, gate):
     pull, _ = formed(hub, gate, 3)
     hub.pull(5)
     answer = form(hub, gate, leader=5)
-    assert answer["set"] == "formed"
+    assert answer["set"] == "formed" and answer["members"] == [5, 3]
     assert hub.pulls[pull]["state"] == "closed"
-    assert "bot/merge-set-9" not in hub.refs
 
 
 def test_a_branch_left_with_no_pull_request_is_cleared(hub, gate):
     hub.pull(9)
     hub.pull(3)
-    hub.refs["bot/merge-set-9"] = hub.refs["main"]
+    hub.refs["bot/merge-set"] = hub.refs["main"]
     assert form(hub, gate)["set"] == "formed"
 
 
@@ -357,12 +360,13 @@ def test_green_moves_main_to_exactly_what_was_tested(hub, gate):
     pull, tip = formed(hub, gate, 3, 7)
     hub.checks[tip] = GREEN
     answer = land(hub, gate, pull)
-    assert answer == {"set": "landed", "sha": tip, "members": [9, 3, 7], "release": 9}
+    assert answer == {"set": "landed", "sha": tip, "members": [9, 3, 7]}
+    assert gate.released == [9]
     assert hub.refs["main"] == tip
     assert hub.wrote("PATCH", "git/refs/heads/main") == [{"sha": tip, "force": False}]
     assert all(hub.pulls[n]["merged"] for n in (9, 3, 7, pull))
     assert gate.checked == [9, 3, 7] and gate.finished == [9, 3, 7]
-    assert "bot/merge-set-9" not in hub.refs
+    assert "bot/merge-set" not in hub.refs
 
 
 def test_running_checks_wait_and_write_nothing(hub, gate):
@@ -393,6 +397,28 @@ def test_one_that_takes_too_long_is_dropped(hub, gate):
     answer = land(hub, gate, pull, now=late)
     assert answer["set"] == "dropped" and answer["nudge"] == 9
     assert hub.pulls[pull]["state"] == "closed"
+    assert form(hub, gate)["set"] == "none", "the leader is tested alone now"
+
+
+def test_a_leader_asked_again_after_too_long_goes_alone(hub, gate):
+    pull, _ = formed(hub, gate, 3)
+    late = NOW + timedelta(minutes=run.LONGEST_MINUTES + 1)
+    assert form(hub, gate, now=late)["set"] == "none"
+    assert hub.pulls[pull]["state"] == "closed" and "bot/merge-set" not in hub.refs
+
+
+def test_a_move_github_made_but_did_not_confirm_is_finished(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip] = GREEN
+    send = hub.send
+
+    def lost(method, path, body):
+        answer = send(method, path, body)
+        if path.endswith("git/refs/heads/main"):
+            raise run.GitHubError(502, "main")
+        return answer
+    hub.send = lost
+    assert land(hub, gate, pull)["set"] == "landed" and gate.finished == [9, 3]
 
 
 def nothing_landed(hub, pull, answer, start):
@@ -400,7 +426,7 @@ def nothing_landed(hub, pull, answer, start):
     assert hub.refs["main"] == start
     assert hub.wrote("PATCH", "git/refs/heads/main") == []
     assert hub.pulls[pull]["state"] == "closed" and not hub.pulls[pull]["merged"]
-    assert "bot/merge-set-9" not in hub.refs
+    assert "bot/merge-set" not in hub.refs
 
 
 @pytest.mark.parametrize("change", ["closed", "draft", "moved", "retargeted", "held", "waits"])
@@ -421,6 +447,7 @@ def test_one_member_that_changed_stops_them_all(hub, gate, change):
     answer = land(hub, gate, pull)
     nothing_landed(hub, pull, answer, start)
     assert "#3" in answer["reason"] and answer["nudge"] == 9 and gate.finished == []
+    assert form(hub, gate)["members"] == [9, 7], "it is not invited again at this commit"
 
 
 def test_a_member_that_moves_while_the_others_are_checked_stops_them(hub, gate):
@@ -470,7 +497,7 @@ def test_a_commit_somebody_added_to_its_branch_never_lands(hub, gate):
     pull, tip = formed(hub, gate, 3)
     start = hub.refs["main"]
     extra = hub.commit([tip], "one more thing")
-    hub.refs["bot/merge-set-9"] = hub.pulls[pull]["head"]["sha"] = extra
+    hub.refs["bot/merge-set"] = hub.pulls[pull]["head"]["sha"] = extra
     hub.checks[extra] = GREEN
     answer = land(hub, gate, pull)
     nothing_landed(hub, pull, answer, start)
@@ -484,7 +511,7 @@ def test_a_members_list_somebody_edited_changes_nothing(hub, gate):
 
 
 def test_a_look_alike_nobody_here_opened_is_left_alone(hub, gate):
-    hub.pull(3, branch="bot/merge-set-9", author="someone")
+    hub.pull(3, branch="bot/merge-set", author="someone")
     hub.checks[hub.pulls[3]["head"]["sha"]] = GREEN
     assert land(hub, gate, 3)["set"] == "none"
     assert hub.writes == []
@@ -521,7 +548,7 @@ def test_a_red_set_tests_its_first_half_again(hub, gate):
     assert answer["members"] == [9, 3] and answer["alone"] == [7, 5]
     assert hub.pulls[pull]["state"] == "closed"
     again = hub.pulls[answer["pull"]]
-    assert again["state"] == "open" and again["head"]["ref"] == "bot/merge-set-9"
+    assert again["state"] == "open" and again["head"]["ref"] == "bot/merge-set"
     assert "CI" in hub.notes[7][-1]["body"]
 
 
@@ -554,3 +581,11 @@ def test_a_first_half_that_cannot_be_made_again_sends_the_leader_back(hub, gate)
     hub.conflicts.add(hub.pulls[3]["head"]["sha"])
     answer = land(hub, gate, pull)
     assert answer["set"] == "split" and answer["members"] == [] and answer["nudge"] == 9
+
+
+def test_a_pull_request_someone_else_opened_on_the_sets_branch_is_left_alone(hub, gate):
+    hub.pull(9)
+    hub.pull(3)
+    hub.pull(4, branch="bot/merge-set", waiting=False)
+    assert form(hub, gate)["set"] == "none"
+    assert hub.writes == []

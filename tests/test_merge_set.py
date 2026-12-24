@@ -260,16 +260,8 @@ def test_a_lowered_setting_drops_a_bigger_set():
 # Its branch and its description
 # ---------------------------------------------------------------------------
 
-def test_the_branch_is_one_exact_shape():
-    assert merge_set.set_branch(41) == "bot/merge-set-41"
-    assert merge_set.set_generation("bot/merge-set-41") == 41
-
-
-@pytest.mark.parametrize("branch", [
-    "bot/merge-set-", "bot/merge-set-0", "bot/merge-set-041", "bot/merge-set-4x",
-    "bot/merge-set-4/x", "x/bot/merge-set-4", "bot/merge-set-4\n", "bot/merge-sets-4", "", None])
-def test_a_name_that_only_looks_like_one_is_not(branch):
-    assert merge_set.set_generation(branch) is None
+def test_the_branch_is_one_exact_name():
+    assert merge_set.BRANCH == "bot/merge-set"
 
 
 def test_the_description_lists_each_push_its_commit_and_its_approver():

@@ -39,8 +39,9 @@ SETTING = "merge_sets"
 #: The most that may share a set. A bigger number in the setting reads as a mistake.
 MOST = 4
 
-BRANCH_PREFIX = "bot/merge-set-"
-_BRANCH = re.compile(re.escape(BRANCH_PREFIX) + r"([1-9][0-9]*)")
+#: The one branch a set is made on. One name is enough: the merge slot lets one set
+#: exist at a time, and GitHub refuses to make a branch that is already there.
+BRANCH = "bot/merge-set"
 #: GitHub's own subject for a merge. The release notes, the sweep and the repair of
 #: a red `main` each read a merge's number from it.
 _SUBJECT = re.compile(r"Merge pull request #([1-9][0-9]*) from ")
@@ -224,16 +225,6 @@ def landing_refusal(members: Sequence[Member], live: Mapping[int, Mapping[str, A
         if now.get("decision") != "merge":
             return f"{name} may not merge: the gate answers {now.get('decision') or 'nothing'}"
     return ""
-
-
-def set_branch(generation: int) -> str:
-    return f"{BRANCH_PREFIX}{generation}"
-
-
-def set_generation(branch: Any) -> Optional[int]:
-    """The slot generation a set's branch was made at, or None for any other name."""
-    found = _BRANCH.fullmatch(branch) if isinstance(branch, str) else None
-    return int(found.group(1)) if found else None
 
 
 def describe(members: Sequence[Member], approvers: Mapping[int, str], base: str,
