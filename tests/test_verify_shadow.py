@@ -132,6 +132,12 @@ MAIN_STEPS = [
     ("Post verdict or neutral status", LIVE),
     ("Fail if verifier never really ran",
      LIVE + " && steps.gate1.outputs.real != 'true' && steps.gate2.outputs.real != 'true'"),
+    # DRE-13154: the run's Claude usage reading, on every run whose verifier
+    # ran. A replay writes one too: it keeps a working log, so its use counts.
+    ("Keep the run's Claude usage reading",
+     "always() && (steps.verifier.outcome != 'skipped' || "
+     "steps.verifier_retry.outcome != 'skipped')"),
+    ("Upload the usage reading", "always() && steps.usage.outputs.path != ''"),
     ("Keep the run's death-cause receipt", "always()"),
     ("Upload the death-cause receipt", "always() && steps.death.outputs.path != ''"),
     ("Record the GitHub calls per pool login", "always()"),
@@ -624,7 +630,8 @@ class ShadowPostsNothingTest(unittest.TestCase):
         self.assertFalse(_cond(cond, _shadow(real1="false", real2="false")))
 
     def test_the_receipt_the_reading_and_the_log_keep_running(self):
-        for key in ("Keep the run's death-cause receipt",
+        for key in ("Keep the run's Claude usage reading",
+                    "Keep the run's death-cause receipt",
                     "Record the GitHub calls per pool login",
                     "Keep the run's working log"):
             with self.subTest(step=key):

@@ -30,9 +30,17 @@ WHAT THIS FILE PINS, one assertion per criterion on the card:
     the console's own spelling of the sign-in the run used, null whenever the
     run billed no subscription or held no token, and the token itself reaches
     none of the written file, stdout, stderr and the step summary;
-  * **the wiring** — each of the four per-card workflows really carries the
-    emit step after its last Claude step and the pinned upload beside it, and
-    hands it the token through `env:` alone.
+  * **how the run was billed** (DRE-13154) — `account.billing` is always
+    `subscription` or `api_key`, compared the way the workflows' own
+    expressions compare it, so a null fingerprint is a fault on the first and
+    expected on the second;
+  * **the upload** (DRE-13154) — the script EXECUTED against a stub `aws` and
+    a stub OIDC endpoint puts the document, unchanged, at a key the console's
+    reader accepts, and a put that fails is a line in the log and exit 0;
+  * **the wiring** — every workflow that keeps a working log (`UPLOADS` in
+    tests/test_agent_log_upload.py) really carries the emit step after its
+    last Claude step and the pinned upload beside it, and hands it the token
+    through `env:` alone.
 """
 
 from __future__ import annotations
@@ -43,9 +51,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -55,8 +66,11 @@ SCRIPT = SCRIPTS / "usage_reading.py"
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(ROOT / "tests"))
 
+import upload_agent_log  # noqa: E402
 import usage_reading as ur  # noqa: E402
+from test_agent_log_upload import UPLOADS  # noqa: E402 — the counted population
 
 # Anything from the transcript that reaches the artifact, stdout or the job
 # summary is a leak. Real logs carry file contents and command output here;
@@ -334,7 +348,10 @@ def _emit(exec_file, out, tmp, card=None, env=RUN_ENV):
             "--out", out, "--github-output", gh_out, "--step-summary", summary]
     if card:
         args += ["--card", card]
-    full = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "CLAUDE_"))}
+    # `ACTIONS_` too: this suite runs inside real jobs that hold an OIDC grant,
+    # and a planted reading must never reach the real store.
+    full = {k: v for k, v in os.environ.items()
+            if not k.startswith(("GITHUB_", "CLAUDE_", "ACTIONS_"))}
     full.update(env)
     proc = subprocess.run(args, capture_output=True, text=True, env=full, cwd=str(ROOT))
     proc.summary = open(summary).read() if os.path.exists(summary) else ""
@@ -504,7 +521,7 @@ class TheCredentialFingerprint(unittest.TestCase):
         _, written = self._run(CLAUDE_CODE_OAUTH_TOKEN=TOKEN)
         account = json.loads(written)["account"]
         self.assertIs(account["attributed"], False)
-        self.assertEqual(set(account), {"attributed", "credential_fp", "note"})
+        self.assertEqual(set(account), {"attributed", "billing", "credential_fp", "note"})
 
     def test_no_token_is_null_and_the_reading_is_still_written(self):
         for token in (None, ""):
@@ -547,6 +564,261 @@ class TheCredentialFingerprint(unittest.TestCase):
         self.assertIn("credential_fp", said)
         self.assertIn("same sign-in", said)
         self.assertNotIn("None of it names an account, a credential", said)
+
+
+    # -- account.billing (DRE-13154) ------------------------------------------
+
+    def _account(self, **env):
+        return json.loads(self._run(**env)[1])["account"]
+
+    def test_anything_but_subscription_is_pay_as_you_go_with_no_fingerprint(self):
+        for mode in (None, "", "api", "API", "subscriptions", " subscription"):
+            account = self._account(CLAUDE_CODE_OAUTH_TOKEN=TOKEN, CLAUDE_AUTH_MODE=mode)
+            self.assertEqual(account["billing"], "api_key", repr(mode))
+            self.assertIsNone(account["credential_fp"], repr(mode))
+
+    def test_subscription_in_any_capitals_is_a_subscription_with_its_fingerprint(self):
+        # GitHub's `==` ignores case, so `Subscription` signs the run in with
+        # the token; the reading has to agree with the sign-in it describes.
+        for mode in ("subscription", "Subscription", "SUBSCRIPTION"):
+            account = self._account(CLAUDE_CODE_OAUTH_TOKEN=TOKEN, CLAUDE_AUTH_MODE=mode)
+            self.assertEqual(account["billing"], "subscription", mode)
+            self.assertEqual(account["credential_fp"], TOKEN_FP, mode)
+
+    def test_a_subscription_run_with_no_token_is_a_missing_account_not_an_api_key(self):
+        for token in (None, ""):
+            account = self._account(CLAUDE_CODE_OAUTH_TOKEN=token,
+                                    CLAUDE_AUTH_MODE="Subscription")
+            self.assertEqual(account["billing"], "subscription")
+            self.assertIsNone(account["credential_fp"])
+
+    def test_the_run_block_still_carries_the_auth_mode_as_it_was_set(self):
+        # scripts/death_receipt.py writes the same block.
+        _, written = self._run(CLAUDE_AUTH_MODE="Subscription")
+        self.assertEqual(json.loads(written)["run"]["auth_mode"], "Subscription")
+
+
+# --------------------------------------------------------------------------- #
+# The upload (DRE-13154)                                                       #
+# --------------------------------------------------------------------------- #
+
+#: What the console accepts as a reading's key: agent-bureau
+#: `console/backend/claude_usage_run_reports.py`, read at commit
+#: ecfdc6a5954bb5cfd0718fa1812de0bb8d406d0f. `READING_KEY` with each
+#: placeholder replaced by the group `_key_pattern()` gives it, matched whole.
+#: Restated because this repo cannot import that one.
+CONSOLE_KEY = re.compile(
+    r"agent\-logs/(?P<repo_slug>[A-Za-z0-9_-]{1,128})/usage\-readings/"
+    r"(?P<date>\d{4}-\d{2}-\d{2})/"
+    r"(?P<run_id>\d{1,19})\-(?P<run_attempt>\d{1,4})\-"
+    r"(?P<job>[A-Za-z0-9_-]{1,64}?)\-(?P<read_at_ms>\d{1,16})\.json")
+
+OIDC_TOKEN = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJyZXBvIn0.c2lnbmF0dXJl"
+
+
+def _console_accepts(key, doc, slug):
+    """The console's own agreement check (`rows_of`): the key parses, and the
+    run, attempt and read time in it are the document's — the last RECOMPUTED
+    from the `read_at` text, never taken from `read_at_epoch_ms`."""
+    found = CONSOLE_KEY.fullmatch(key)
+    if found is None:
+        return False
+    at = datetime.fromisoformat(doc["read_at"].replace("Z", "+00:00"))
+    return (found["repo_slug"] == slug
+            and int(found["run_id"]) == doc["run"]["id"]
+            and int(found["run_attempt"]) == doc["run"]["attempt"]
+            and int(found["read_at_ms"]) == int(at.timestamp() * 1000)
+            and found["date"] == at.strftime("%Y-%m-%d"))
+
+
+class TheObjectKey(unittest.TestCase):
+    def test_it_is_the_consoles_name_from_the_readings_own_fields(self):
+        key = ur.object_key(_reading([UNIFIED_EVENT]), "portico")
+        self.assertEqual(key, "agent-logs/portico/usage-readings/2026-09-19/"
+                              "35413054438-1-execute-1789859404123.json")
+        self.assertTrue(_console_accepts(key, _reading([UNIFIED_EVENT]), "portico"))
+
+    def test_the_day_is_the_utc_day_of_the_reading(self):
+        pacific_evening = datetime(2026, 12, 31, 16, 0, 0, 5000,
+                                   tzinfo=timezone(timedelta(hours=-8)))
+        doc = _reading([UNIFIED_EVENT], read_at=pacific_evening)
+        key = ur.object_key(doc, "portico")
+        self.assertIn("/usage-readings/2027-01-01/", key)
+        self.assertTrue(_console_accepts(key, doc, "portico"))
+
+    def test_every_millisecond_agrees_with_the_consoles_own_arithmetic(self):
+        start = datetime(2026, 12, 31, 23, 59, 59, 999, tzinfo=timezone.utc)
+        for ms in range(1000):
+            doc = _reading([], read_at=start + timedelta(milliseconds=ms))
+            self.assertTrue(_console_accepts(ur.object_key(doc, "portico"), doc, "portico"),
+                            doc["read_at"])
+
+    def test_every_counted_jobs_name_fits(self):
+        for name, job in sorted(UPLOADS):
+            doc = _reading([UNIFIED_EVENT], env=dict(RUN_ENV, GITHUB_JOB=job))
+            key = ur.object_key(doc, "portico")
+            self.assertEqual(CONSOLE_KEY.fullmatch(key)["job"], job, name)
+
+    def test_a_job_name_the_pattern_refuses_is_made_to_fit(self):
+        for job in (None, "a job/with:others", "x" * 200):
+            doc = _reading([UNIFIED_EVENT], env=dict(RUN_ENV, GITHUB_JOB=job))
+            self.assertTrue(_console_accepts(ur.object_key(doc, "portico"), doc, "portico"), job)
+
+
+class _OidcHandler(BaseHTTPRequestHandler):
+    """The runner's OIDC endpoint, as `ACTIONS_ID_TOKEN_REQUEST_URL` serves it."""
+
+    def do_GET(self):  # noqa: N802
+        body = json.dumps({"value": OIDC_TOKEN}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class TheUpload(unittest.TestCase):
+    """The script EXECUTED against a stub `aws` and a stub OIDC endpoint — the
+    stand-ins tests/test_github_calls_reading.py runs its sibling against."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="dre13154-"))
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        (self.tmp / "bin").mkdir()
+        (self.tmp / "runner-temp").mkdir()
+        self.calls = self.tmp / "aws-calls.txt"
+        self.aws_env = self.tmp / "aws-env.txt"
+        self.body = self.tmp / "aws-body.json"
+        self.out = self.tmp / "reading.json"
+        self._aws(0)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _OidcHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}/token"
+
+    def _aws(self, code, stderr=""):
+        stub = self.tmp / "bin" / "aws"
+        stub.write_text(
+            "#!/bin/sh\n"
+            f'printf "%s\\n" "$*" >> "{self.calls}"\n'
+            f'env > "{self.aws_env}"\n'
+            'while [ $# -gt 0 ]; do\n'
+            f'  if [ "$1" = --body ]; then cat "$2" > "{self.body}"; fi\n'
+            "  shift\ndone\n"
+            + (f"echo '{stderr}' >&2\n" if stderr else "")
+            + f"exit {code}\n")
+        stub.chmod(0o755)
+
+    def _run(self, events=(UNIFIED_EVENT,), **extra):
+        env = dict(RUN_ENV, PATH=f"{self.tmp / 'bin'}:{os.environ.get('PATH', '')}",
+                   RUNNER_TEMP=str(self.tmp / "runner-temp"),
+                   CLAUDE_CODE_OAUTH_TOKEN=TOKEN,
+                   ACTIONS_ID_TOKEN_REQUEST_URL=self.url,
+                   ACTIONS_ID_TOKEN_REQUEST_TOKEN="request-token")
+        env.update(extra)
+        env = {k: v for k, v in env.items() if v is not None}
+        proc = _emit(_write(self.tmp, _transcript(*events)), str(self.out),
+                     str(self.tmp), env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc
+
+    def _aws_calls(self):
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    def _assert_not_sent(self, proc):
+        self.assertIn("usage reading NOT sent", proc.stdout)
+        self.assertNotIn("usage reading uploaded", proc.stdout)
+        self.assertIn("uploaded=false", proc.gh_out)
+        # The reading is whole, and the step after this one still gets it.
+        self.assertTrue(json.loads(self.out.read_text())["reported"])
+        self.assertIn(f"path={self.out}", proc.gh_out)
+        self.assertNotIn("could not be taken", proc.summary)
+
+    def test_one_write_once_json_put_at_the_consoles_key(self):
+        proc = self._run()
+        doc = json.loads(self.out.read_text())
+        calls = self._aws_calls()
+        self.assertEqual(len(calls), 1, calls)
+        key = re.search(r"--key (\S+)", calls[0])[1]
+        self.assertTrue(_console_accepts(key, doc, "portico"), key)
+        self.assertEqual(key, ur.object_key(doc, "portico"))
+        self.assertIn("s3api put-object", calls[0])
+        self.assertIn("--if-none-match *", calls[0])
+        self.assertIn("--content-type application/json", calls[0])
+        self.assertIn("role/bureau-agent-log-upload-portico", self.aws_env.read_text())
+        self.assertIn(f"usage reading uploaded: {key}", proc.stdout)
+        self.assertIn("uploaded=true", proc.gh_out)
+
+    def test_the_object_is_the_document_exactly_as_written(self):
+        self._run()
+        self.assertEqual(self.body.read_bytes(), self.out.read_bytes())
+        doc = json.loads(self.body.read_text())
+        self.assertEqual(doc["schema"], "claude-usage-reading.v1")
+        self.assertEqual(doc["account"]["credential_fp"], TOKEN_FP)
+        self.assertEqual(doc["account"]["billing"], "subscription")
+
+    def test_a_run_that_reported_no_usage_is_uploaded_too(self):
+        # It still says which account it used, and the month needs that.
+        self._run(events=())
+        self.assertFalse(json.loads(self.body.read_text())["reported"])
+        self.assertEqual(len(self._aws_calls()), 1)
+
+    def test_it_goes_through_upload_agent_logs_own_credential_path(self):
+        doc = _reading([UNIFIED_EVENT])
+        with mock.patch.object(upload_agent_log, "oidc_credential",
+                               return_value=("url", "request", "aws")), \
+                mock.patch.object(upload_agent_log, "oidc_put") as put:
+            key = ur.upload(doc, self.out, RUN_ENV)
+        self.assertEqual(put.call_count, 1)
+        sent = put.call_args.kwargs
+        self.assertEqual((sent["key"], sent["slug"], sent["body"], sent["content_type"]),
+                         (key, "portico", self.out, "application/json"))
+
+    def test_a_refused_put_is_a_line_and_leaves_the_run_as_it_was(self):
+        self._aws(1, "An error occurred (AccessDenied)")
+        proc = self._run()
+        self._assert_not_sent(proc)
+        self.assertIn("AccessDenied", proc.stdout)
+        self.assertIn("::warning", proc.stdout)
+        self.assertIn("NOT sent", proc.summary)
+
+    def test_no_oidc_login_is_a_line_and_leaves_the_run_as_it_was(self):
+        self._assert_not_sent(self._run(ACTIONS_ID_TOKEN_REQUEST_URL=None))
+        self.assertEqual(self._aws_calls(), [])
+
+    def test_an_unreachable_oidc_endpoint_is_a_line_and_leaves_the_run_as_it_was(self):
+        self._assert_not_sent(self._run(ACTIONS_ID_TOKEN_REQUEST_URL="http://127.0.0.1:1/x"))
+        self.assertEqual(self._aws_calls(), [])
+
+    def test_a_repo_with_no_upload_role_is_a_line_and_leaves_the_run_as_it_was(self):
+        self._assert_not_sent(self._run(GITHUB_REPOSITORY="someone/else"))
+        self.assertEqual(self._aws_calls(), [])
+
+    def test_no_credential_is_in_the_reading_its_name_or_the_log(self):
+        for code in (0, 1):
+            self._aws(code)
+            proc = self._run()
+            surfaces = {"document": self.out.read_text(), "object": self.body.read_text(),
+                        "command": "\n".join(self._aws_calls()),
+                        "aws environment": self.aws_env.read_text(),
+                        "stdout": proc.stdout, "stderr": proc.stderr,
+                        "summary": proc.summary, "outputs": proc.gh_out}
+            for where, text in surfaces.items():
+                for secret in ("TOKEN-SENTINEL", "sk-ant", OIDC_TOKEN, "request-token", SENTINEL):
+                    self.assertNotIn(secret, text, where)
+        self.assertEqual(list((self.tmp / "runner-temp").iterdir()), [])
+
+    def test_the_module_says_what_is_uploaded_where_and_how_it_was_billed(self):
+        said = " ".join(ur.__doc__.split())
+        self.assertIn("agent-logs/<slug>/usage-readings/<date>/"
+                      "<run-id>-<attempt>-<job>-<read-at-ms>.json", said)
+        self.assertIn("account.billing", said)
+        self.assertIn("api_key", said)
+        self.assertNotIn("nothing to deploy", said)
+        self.assertNotIn("hold no AWS credentials", said)
 
 
 # --------------------------------------------------------------------------- #
@@ -660,7 +932,7 @@ class SummaryLine(unittest.TestCase):
 CLAUDE_ACTION = "anthropics/claude-code-action@"
 UPLOAD = re.compile(r"^actions/upload-artifact@([0-9a-f]{40})\b")
 
-# Each per-card workflow, its job, the gate its emit step must carry so a run
+# Each workflow that keeps a working log, its job, the gate its emit step must carry so a run
 # that never reached a model uploads nothing, and the execution file that step
 # must read — the RESOLVED last attempt's, never attempt 1's. That last one is
 # the only input that decides WHICH run the reading describes (DRE-4108 is the
@@ -679,12 +951,66 @@ WIRED = {
                       "steps.claude.outputs.execution_file"),
     "proof-task.yml": ("execute", (),
                        "steps.claude_result.outputs.execution_file"),
+    # DRE-13154. Skipped only when NO Claude step ran, so the gate names every
+    # one of them — `test_a_gate_on_outcomes_names_every_claude_step`.
+    "plan.yml": ("plan", ("steps.claude.outcome != 'skipped'",),
+                 "steps.plan_done.outputs.execution_file || "
+                 "steps.claude.outputs.execution_file"),
+    "medic.yml": ("diagnose", ("steps.claude.outcome != 'skipped'",),
+                  "steps.claude.outputs.execution_file"),
+    "red-main-repair.yml": ("repair", ("steps.claude.outcome != 'skipped'",),
+                            "steps.claude.outputs.execution_file"),
+    "verify.yml": ("verify", ("steps.verifier.outcome != 'skipped'",
+                              "steps.verifier_retry.outcome != 'skipped'"),
+                   "steps.verifier_retry.outputs.execution_file || "
+                   "steps.verifier.outputs.execution_file"),
 }
+
+#: The ones whose gate is written on the Claude steps' own outcomes.
+GATED_ON_OUTCOMES = ("plan.yml", "medic.yml", "red-main-repair.yml", "verify.yml")
 
 
 def _job_steps(name, job):
     doc = yaml.safe_load((WORKFLOWS / name).read_text())
     return doc["jobs"][job]["steps"]
+
+
+def _reading_problems(steps):
+    """Why a job's steps do not write AND upload one reading; empty when they
+    do. The emit step is also the upload to the store: the script puts what it
+    writes (`TheUpload`), over the OIDC login the working log beside it uses."""
+    emits = [i for i, s in enumerate(steps)
+             if re.search(r"/scripts/usage_reading\.py emit\b", s.get("run") or "")]
+    if len(emits) != 1:
+        return [f"{len(emits)} steps write a reading, not one"]
+    i, problems = emits[0], []
+    if "always()" not in str(steps[i].get("if")):
+        problems.append("a run that died writes no reading")
+    kept = steps[i + 1] if i + 1 < len(steps) else {}
+    if not UPLOAD.match(str(kept.get("uses", ""))) or \
+            "steps.usage.outputs.path" not in str((kept.get("with") or {}).get("path")):
+        problems.append("the reading is not kept as a download")
+    return problems
+
+
+class EveryCountedWorkflowWritesAReading(unittest.TestCase):
+    """The month is built from the runs whose working log reaches the store, and
+    one of those with no account holds the whole month back."""
+
+    def test_every_workflow_that_keeps_a_working_log_writes_and_uploads_one(self):
+        problems = {name: found for name, job in sorted(UPLOADS)
+                    if (found := _reading_problems(_job_steps(name, job)))}
+        self.assertEqual(problems, {})
+
+    def test_the_wiring_checks_below_cover_the_same_workflows(self):
+        self.assertEqual({(name, row[0]) for name, row in WIRED.items()}, set(UPLOADS))
+
+    def test_the_check_fails_when_a_workflow_loses_either_step(self):
+        steps = _job_steps("agent-task.yml", "execute")
+        i = next(i for i, s in enumerate(steps) if s.get("id") == "usage")
+        self.assertEqual(_reading_problems(steps), [])
+        self.assertTrue(_reading_problems(steps[:i] + steps[i + 1:]))
+        self.assertTrue(_reading_problems(steps[:i + 1] + steps[i + 2:]))
 
 
 class Wiring(unittest.TestCase):
@@ -716,6 +1042,27 @@ class Wiring(unittest.TestCase):
             expression = WIRED[name][2]
             self.assertEqual(steps[i].get("env", {}).get("CLAUDE_EXECUTION_FILE"),
                              "${{ " + expression + " }}", name)
+
+    def test_a_gate_on_outcomes_names_every_claude_step(self):
+        # Any one of them running is a run that counts, plan.yml's thirteen
+        # included; one left out is a counted run with no account.
+        for name in GATED_ON_OUTCOMES:
+            steps, i = self._emit_and_upload(name)
+            ids = [s["id"] for s in steps
+                   if str(s.get("uses", "")).startswith(CLAUDE_ACTION)]
+            self.assertTrue(ids, name)
+            ran = " || ".join(f"steps.{step}.outcome != 'skipped'" for step in ids)
+            gate = f"always() && ({ran})" if len(ids) > 1 else f"always() && {ran}"
+            self.assertEqual(" ".join(str(steps[i]["if"]).split()), gate, name)
+
+    def test_the_new_readings_read_the_death_receipts_execution_file(self):
+        for name in GATED_ON_OUTCOMES:
+            steps, i = self._emit_and_upload(name)
+            receipt = next(s for s in steps
+                           if s.get("name") == "Keep the run's death-cause receipt")
+            self.assertEqual(steps[i]["env"]["CLAUDE_EXECUTION_FILE"],
+                             receipt["env"]["CLAUDE_EXECUTION_FILE"], name)
+            self.assertEqual(steps[i]["env"].get("CARD"), receipt["env"].get("CARD"), name)
 
     def test_the_emit_step_never_fails_the_job_and_runs_on_every_outcome(self):
         for name, (_, gate, _expression) in WIRED.items():
@@ -766,7 +1113,7 @@ class Wiring(unittest.TestCase):
             self.assertEqual(upload["with"]["retention-days"], 90, name)
             self.assertIn("always()", str(upload.get("if")), name)
             self.assertIs(upload.get("continue-on-error"), True, name)
-        self.assertEqual(len(shas), 1, "one upload-artifact pin across the four")
+        self.assertEqual(len(shas), 1, "one upload-artifact pin across them all")
         agent_task = (WORKFLOWS / "agent-task.yml").read_text()
         self.assertIn(f"actions/upload-artifact@{shas.pop()}", agent_task)
 

@@ -21,9 +21,25 @@ run-claude-sdk.ts:191) pushes every message into an array and writes it to
 `$RUNNER_TEMP/claude-execution-output.json`; its `sanitizeSdkOutput()` prints
 only `system/init` and `result` to the job log. The reading is therefore on the
 runner's disk on every run and is destroyed with the runner. This module reads
-it back out and the workflows upload it as a run artifact — no contract change,
-nothing to deploy, and retrievable for 90 days so the Record can BACKFILL from
-these once its ingestion lands.
+it back out, puts it in the agent-log store the console reads (next paragraph),
+and the workflows keep the same file as a run artifact for 90 days.
+
+WHERE IT GOES (DRE-13154). `emit` writes the document to `--out`, then makes one
+write-once `put-object` of that file, exactly as written, at
+
+    agent-logs/<slug>/usage-readings/<date>/<run-id>-<attempt>-<job>-<read-at-ms>.json
+
+— `<slug>` the config/repo-map.json slug of `$GITHUB_REPOSITORY`, `<date>` the
+UTC day of `read_at`, and the rest the document's own `run.id`, `run.attempt`,
+`run.job` and `read_at_epoch_ms`. The name is the console's to define and it
+refuses an object whose name disagrees with its contents (`object_key` quotes
+its pattern). The put goes through `upload_agent_log`'s OIDC login, as
+`github_calls_reading.py`'s does, and that role already allows it: it trusts the
+eight workflows that keep a working log (`UPLOADS` in
+tests/test_agent_log_upload.py), and each of those runs this script once. The
+log says `usage reading uploaded: <name>`, or `usage reading NOT sent` and why.
+A failed upload never fails the run: the file and its artifact are already
+there, so that reading can be sent later.
 
 WHAT IT READS, AND ONLY THAT. The execution file holds every assistant turn
 and every tool result of the run — file contents, command output, whatever a
@@ -38,8 +54,8 @@ WHAT IT PUBLISHES, AND THAT THIS IS ON PURPOSE. The artifact is world-readable
 for its 90 days wherever the repo is public — and this repo is, and dispatches
 these workflows against itself (DRE-1929 self-hosting). What lands there is the
 run's window utilization and reset times, the status and the overage flags,
-`auth_mode`, and a fingerprint of the sign-in the run used (next paragraph).
-That publication is deliberate. All but the fingerprint is the same class of
+`auth_mode`, how the run was billed, and a fingerprint of the sign-in the run
+used (the next two paragraphs). That publication is deliberate. All but the fingerprint is the same class of
 fact this pipeline already publishes to the same public logs:
 execution_result.py prints the run's `total_cost_usd`, `num_turns` and
 `duration_ms` on every clean run (DRE-2465), and a reader learns how busy the
@@ -58,6 +74,19 @@ balance is published and `account.attributed` is always false. It is null when
 the run billed no subscription or held no token, never a guess. The TOKEN is
 read from the environment, hashed, and reaches none of the written file, stdout
 and the step summary; the test file plants one and asserts it.
+
+HOW THE RUN WAS BILLED (DRE-13154). `account.billing` is always one of two
+values, so a null fingerprint can be read:
+
+    billing        credential_fp   meaning
+    subscription   a fingerprint   the account is known
+    subscription   null            the account is missing: a fault
+    api_key        null            pay-as-you-go: no account is missing
+
+It is `subscription` when `CLAUDE_AUTH_MODE` is that word in any mix of
+capitals, and `api_key` for anything else, unset and empty included. That is how
+the workflows choose the sign-in: GitHub's `==` ignores case. The fingerprint
+uses the same comparison. `run.auth_mode` stays the variable as it was set.
 
 What is NOT deliberate is a field nobody has read yet, so the `raw` block is an
 ALLOWLIST (`_EVENT_KEYS` below), never a passthrough: a field a future SDK adds
@@ -81,11 +110,12 @@ run, and two readings never collapse into one on a redelivery.
 
 WHAT THIS MODULE DOES NOT DECIDE. The `source` and `event` the Record files
 these under, the fact key as declared in the contract, the storage shape and
-the ingestion path are the Record card's (database architect). `RECORD_SOURCES`
-is not edited here and no source name is declared here; `record_coverage.py`
-refuses a second source by design until that card says which one the coverage
-facts belong to (DRE-4288). A run cannot POST to the Record either: product
-repos hold no AWS credentials at run time. And the ACCOUNT is unattributed:
+the ingestion are the console's (`claude_usage_run_reports.py`, DRE-4416).
+`RECORD_SOURCES` is not edited here and no source name is declared here;
+`record_coverage.py` refuses a second source by design until that card says
+which one the coverage facts belong to (DRE-4288). A run does not POST to the
+Record: it puts the document in the store and the console reads it from there.
+And the ACCOUNT is unattributed:
 it is whichever `CLAUDE_CODE_OAUTH_TOKEN` the repo held, and a run knows that
 token's fingerprint but not whose it is. This module does not guess —
 `account.attributed` is always false and the console matches the fingerprint.
@@ -93,7 +123,7 @@ token's fingerprint but not whose it is. This module does not guess —
 Absent is a reading; zero is not. A run that emitted no event, a missing file
 and a corrupt file each produce `reported: false` with a named reason and NO
 `utilization` anywhere. The `emit` command never fails the job: a reading that
-could not be taken is a line in the log, not a red build.
+could not be taken, or could not be sent, is a line in the log, not a red build.
 
 Usage (from a workflow step, after the last Claude step):
 
@@ -111,6 +141,11 @@ import os
 import re
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import upload_agent_log  # noqa: E402
 
 #: The body's own version tag. NOT the Record envelope's `record.v1` — that
 #: is the wrapper's schema; this names the document inside `body_raw`.
@@ -119,8 +154,17 @@ SCHEMA = "claude-usage-reading.v1"
 #: The one message type this module reads.
 RATE_LIMIT_EVENT = "rate_limit_event"
 
-#: The `CLAUDE_AUTH_MODE` under which a run bills `CLAUDE_CODE_OAUTH_TOKEN`.
+#: The two values of `account.billing`. The first is also the
+#: `CLAUDE_AUTH_MODE` under which a run bills `CLAUDE_CODE_OAUTH_TOKEN`.
 SUBSCRIPTION = "subscription"
+API_KEY = "api_key"
+
+#: The key's directory under the repo's own `agent-logs/<slug>/`.
+KEY_DIR = "usage-readings"
+
+#: What the console's pattern allows in the key's `<job>`, and how much of it.
+_UNSAFE_JOB = re.compile(r"[^A-Za-z0-9_-]")
+_JOB_CHARS = 64
 
 #: How much of the digest is kept — agent-bureau's
 #: `claude_switch_log._FINGERPRINT_CHARS`, which this must equal to match.
@@ -270,6 +314,15 @@ def run_identity(env: dict | None = None) -> dict:
     }
 
 
+def billing(auth_mode: object) -> str:
+    """`account.billing` for a run under this `CLAUDE_AUTH_MODE`: SUBSCRIPTION
+    or API_KEY, never blank. Case is ignored and nothing else is, because that
+    is the workflows' own `vars.CLAUDE_AUTH_MODE == 'subscription'`."""
+    if isinstance(auth_mode, str) and auth_mode.lower() == SUBSCRIPTION:
+        return SUBSCRIPTION
+    return API_KEY
+
+
 def credential_fingerprint(env: dict | None = None) -> str | None:
     """`sha256:<first 12 hex>` of the subscription token this run signed in
     with, or None when it billed no subscription or no token is present.
@@ -280,7 +333,7 @@ def credential_fingerprint(env: dict | None = None) -> str | None:
     """
     env = os.environ if env is None else env
     token = env.get("CLAUDE_CODE_OAUTH_TOKEN")
-    if env.get("CLAUDE_AUTH_MODE") != SUBSCRIPTION or not token:
+    if billing(env.get("CLAUDE_AUTH_MODE")) != SUBSCRIPTION or not token:
         return None
     digest = hashlib.sha256(token.encode("utf-8", "surrogateescape")).hexdigest()
     return f"sha256:{digest[:FINGERPRINT_CHARS]}"
@@ -425,11 +478,13 @@ def reading(events: list[dict], *, run: dict, repo: str | None,
         "card": card if card else card_from_ref(run.get("ref")),
         "account": {
             "attributed": False,
+            "billing": billing(run.get("auth_mode")),
             "credential_fp": credential_fp,
             "note": ("whichever CLAUDE_CODE_OAUTH_TOKEN the repo held when this "
-                     "run started; credential_fp is its fingerprint, null when "
-                     "the run billed no subscription or held no token, and the "
-                     "console matches it to an account"),
+                     "run started; credential_fp is its fingerprint, and the "
+                     "console matches it to an account. Null under billing "
+                     "api_key is pay-as-you-go; null under billing subscription "
+                     "is a missing account"),
         },
         "reported": reported,
         "not_reported_reason": None if reported else reason,
@@ -458,6 +513,74 @@ def reading(events: list[dict], *, run: dict, repo: str | None,
                             "(config/record-contract.json); this emitter declares neither"),
         },
     }
+
+
+# --------------------------------------------------------------------------- #
+# The upload (DRE-13154)                                                       #
+# --------------------------------------------------------------------------- #
+
+# THE CONSOLE'S CODE OWNS THIS NAME. Its pattern, quoted from agent-bureau
+# `console/backend/claude_usage_run_reports.py` as read at commit
+# ecfdc6a5954bb5cfd0718fa1812de0bb8d406d0f (`_key_pattern` fills each
+# placeholder in, and the whole key must match):
+#
+#     READING_KEY = ("agent-logs/<slug>/usage-readings/<date>/"
+#                    "<run-id>-<attempt>-<job>-<read-at-ms>.json")
+#
+#     <slug>        (?P<repo_slug>[A-Za-z0-9_-]{1,128})
+#     <date>        (?P<date>\d{4}-\d{2}-\d{2})
+#     <run-id>      (?P<run_id>\d{1,19})
+#     <attempt>     (?P<run_attempt>\d{1,4})
+#     <job>         (?P<job>[A-Za-z0-9_-]{1,64}?)
+#     <read-at-ms>  (?P<read_at_ms>\d{1,16})
+def object_key(doc: dict, slug: str) -> str:
+    """The name the console's reader accepts, from the document's own fields.
+
+    It refuses an object whose run id, attempt or read time is not its name's
+    (`rows_of`), and one sitting under another repo's slug.
+    """
+    job = _UNSAFE_JOB.sub("-", doc["run"]["job"] or "job")[:_JOB_CHARS]
+    return (f"{upload_agent_log.KEY_PREFIX}{slug}/{KEY_DIR}/{doc['read_at'][:10]}/"
+            f"{doc['run']['id']}-{doc['run']['attempt']}-{job}-"
+            f"{doc['read_at_epoch_ms']}.json")
+
+
+def upload(doc: dict, path: Path, env) -> str:
+    """Put the written document in the store and return its key; every refusal
+    is an `upload_agent_log.Gap` naming why."""
+    Gap = upload_agent_log.Gap
+    repository = env.get("GITHUB_REPOSITORY") or ""
+    slug = upload_agent_log.repo_slug(repository)
+    if not slug:
+        raise Gap(f"{repository or 'this repo'} is not in config/repo-map.json, "
+                  f"so it has no upload role")
+    if not doc["run"]["id"] or not doc["run"]["attempt"]:
+        raise Gap("no GITHUB_RUN_ID / GITHUB_RUN_ATTEMPT — not a GitHub Actions run")
+    token_url, token_request, aws = upload_agent_log.oidc_credential(env)
+    key = object_key(doc, slug)
+    upload_agent_log.oidc_put(
+        body=path, key=key, slug=slug,
+        session=f"usage-reading-{doc['run']['id']}",
+        runner_temp=Path(env.get("RUNNER_TEMP") or "/tmp"),
+        token_url=token_url, token_request=token_request, aws=aws,
+        content_type="application/json", stem="usage-reading")
+    return key
+
+
+def _send(doc: dict, path: Path, env) -> tuple[str | None, str]:
+    """`(key or None, the line that says so)`. Never raises: the reading is
+    already written, and a put that failed is not this run's problem."""
+    try:
+        key = upload(doc, path, env)
+        return key, f"usage reading uploaded: {key}"
+    except upload_agent_log.Gap as gap:
+        reason, loud = " ".join(str(gap).split()), gap.loud
+    except Exception as unexpected:  # noqa: BLE001 — the class only: a message can quote a header
+        reason, loud = f"the upload itself failed ({type(unexpected).__name__})", True
+    if loud:
+        print(f"::warning title=Claude usage reading not sent::{reason}")
+    return None, (f"usage reading NOT sent to the log store: {reason}. It is kept as "
+                  f"this run's download, so it can be sent later")
 
 
 # --------------------------------------------------------------------------- #
@@ -542,13 +665,19 @@ def emit(args: argparse.Namespace) -> int:
     _append(args.step_summary, line)
     _append(args.github_output, f"path={args.out}")
     _append(args.github_output, f"reported={'true' if doc['reported'] else 'false'}")
+    # Last, so a put that fails or is cut short leaves everything above in place.
+    key, said = _send(doc, Path(args.out), os.environ)
+    print(said)
+    if key is None:
+        _append(args.step_summary, said)
+    _append(args.github_output, f"uploaded={'true' if key else 'false'}")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    e = sub.add_parser("emit", help="write the run's reading and say it in one line")
+    e = sub.add_parser("emit", help="write the run's reading, say it in one line, upload it")
     e.add_argument("--execution-file", required=True)
     e.add_argument("--out", required=True)
     e.add_argument("--card", default="")
