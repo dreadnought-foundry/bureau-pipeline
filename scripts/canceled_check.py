@@ -67,10 +67,10 @@ WHAT HAPPENS TO AN UNKNOWN RUN (`decide`):
 A MOVED RUN (DRE-12430). A run whose jobs were canceled while still waiting
 for a runner, and started again on another service, is on attempt 2 and has
 failed at nothing. So an earlier attempt whose canceled jobs never got a
-runner (`runner_service.never_ran`) does not count as the retry: with no
-re-run receipt for this head and run, and every earlier attempt one of those,
-the run is treated as attempt 1 is. An attempt whose jobs could not be read,
-or that canceled nothing, counts. The receipt is what stops a loop, however
+runner, and where no job failed (`runner_service.never_ran`), does not count
+as the retry: with no re-run receipt for this head and run, and every earlier
+attempt one of those, the run is treated as attempt 1 is. An attempt whose
+jobs could not be read, or that canceled nothing, counts. The receipt is what stops a loop, however
 many attempts never ran: it names the attempt it re-ran (none named is attempt
 1), and any later attempt is told once.
 
@@ -497,6 +497,10 @@ def again_receipt(number, sha: str, run: dict, jobs) -> str:
     )
 
 
+def _clock(when: datetime) -> str:
+    return when.astimezone(_PT).strftime("%I:%M %p").lstrip("0") + " PT"
+
+
 def held_receipt(number, sha: str, run_id, why: str, now: datetime,
                  ours: bool = False) -> str:
     """The told-once hold for a re-run held because its column still names
@@ -505,15 +509,17 @@ def held_receipt(number, sha: str, run_id, why: str, now: datetime,
     the column and its value; `now` is when it is posted, so the receipt can
     name the moment the sweep stops waiting. `ours` is `runner_service.Gate`'s:
     a job our own machines lost goes ahead on them after `HELD_MINUTES`
-    (DRE-12430); any other is waited on for `HELD_HOURS`."""
+    (DRE-12430); any other is waited on. Either way `HELD_HOURS` is the end."""
     wait = timedelta(minutes=HELD_MINUTES) if ours else timedelta(hours=HELD_HOURS)
-    until = (now + wait).astimezone(_PT).strftime("%I:%M %p").lstrip("0") + " PT"
+    until = _clock(now + wait)
     if ours:
+        end = _clock(now + timedelta(hours=HELD_HOURS))
         then = (f"It re-runs workflow run {run_id} once: as soon as that column "
                 f"names another service, or on its first pass after {until}, "
-                f"{HELD_MINUTES} minutes from now, on our own machines again. If a "
-                f"job is canceled again after that, nothing automatic is coming: "
-                f"an operator re-runs it.")
+                f"{HELD_MINUTES} minutes from now, on our own machines again. If it "
+                f"has not by {end}, {HELD_HOURS} hours from now, or if a job is "
+                f"canceled again, nothing automatic is coming: an operator re-runs "
+                f"it.")
     else:
         then = (f"If that column names another service within {HELD_HOURS} hours — "
                 f"until {until} — the sweep re-runs workflow run {run_id} then, "

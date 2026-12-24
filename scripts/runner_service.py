@@ -430,13 +430,23 @@ def bad_end(job: dict, annotations=None, log_text=None) -> str | None:
     return None
 
 
+#: How a job ends without having failed. Any other end, and one GitHub does not
+#: name, is read as a failure.
+_NOT_FAILED = frozenset({"success", "skipped", "neutral", canceled_check.CANCELLED})
+
+
 def never_ran(jobs) -> bool:
-    """Whether an attempt's canceled jobs all ended before any got a runner
-    (DRE-12430): GitHub leaves `runner_name` empty on a job canceled while
-    queued. False for no canceled job, no list, or a record without the
-    field — an attempt this cannot read counts as one that ran."""
-    canceled = [job for job in jobs or () if isinstance(job, dict)
-                and job.get("conclusion") == canceled_check.CANCELLED]
+    """Whether an attempt's canceled jobs all ended before any got a runner,
+    and no job in it failed (DRE-12430): GitHub leaves `runner_name` empty on
+    a job canceled while queued. A job that failed or timed out was itself
+    re-run, so that attempt had its retry. False for no canceled job, no list,
+    or a record without the field — an attempt this cannot read counts as one
+    that ran."""
+    records = [job for job in jobs or () if isinstance(job, dict)]
+    canceled = [job for job in records
+                if job.get("conclusion") == canceled_check.CANCELLED]
+    if any(job.get("conclusion") not in _NOT_FAILED for job in records):
+        return False
     return bool(canceled) and all(
         "runner_name" in job and not str(job["runner_name"] or "").strip()
         for job in canceled)
