@@ -52,8 +52,9 @@ WHAT IT NEVER DOES
 It never fails or holds a release. No hand-off, no secret, an address that is
 not a Slack incoming webhook, a refused, failed or timed-out post (10 seconds)
 — each is one plain log line and exit 0. It never prints the address: the
-real one lives only in the caller's repository secret, and every message this
-script prints is scrubbed of it.
+real one lives only in the caller's repository secret. A failed post prints
+the error's type. Slack's own refusal is the one thing quoted, with the
+address, every part of its path and Slack's hooks host removed.
 """
 
 from __future__ import annotations
@@ -61,6 +62,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -102,6 +104,13 @@ TIMEOUT_SECONDS = 10
 MOST_REASON = 200
 #: The most What's-new titles a post lists before `and N more`.
 MOST_ITEMS = 10
+#: The most characters of one title, and of any other single fact, a post
+#: shows before it is cut, counted before Slack's escaping.
+MOST_TITLE = 300
+MOST_FACT = 200
+#: The longest a post can be, escaping included: Slack cuts a longer one
+#: itself, link and all. The limits above keep every post under it.
+MOST_POST = 40_000
 #: The most characters of a script's own summary a post shows before it is cut
 #: with a link to the release page, counted before Slack's escaping.
 MOST_SUMMARY = 1500
@@ -165,12 +174,23 @@ def _escape(text) -> str:
             .replace(">", "&gt;"))
 
 
+def _cut(text, most: int) -> str:
+    """`text` escaped, and cut at `most` characters first, so the cut never
+    falls inside an escaped character."""
+    text = str(text)
+    return _escape(text if len(text) <= most else f"{text[:most].rstrip()}…")
+
+
+def _fact(value) -> str:
+    return _cut(value, MOST_FACT)
+
+
 def _when(shipped) -> str:
     """The publish time on the Pacific clock, labeled `PT`."""
     try:
         moment = datetime.fromisoformat(str(shipped)).astimezone(PACIFIC)
     except (TypeError, ValueError):
-        return f"{_escape(shipped or 'not reported')} PT"
+        return f"{_fact(shipped or 'not reported')} PT"
     hour = moment.hour % 12 or 12
     half = "AM" if moment.hour < 12 else "PM"
     return (f"{moment:%b} {moment.day}, {moment.year}, "
@@ -188,7 +208,7 @@ def what_it_was(kind: str, report) -> tuple:
     runtime = report.get("runtime_version")
     if isinstance(runtime, str) and runtime.strip():
         return "phone update", (f"Reaches installed builds on runtime "
-                                f"{_escape(runtime.strip())}")
+                                f"{_fact(runtime.strip())}")
     return "phone update", "Runtime version: not reported by the release"
 
 
@@ -222,7 +242,7 @@ def summary(titles: list, collected: bool, kind=None) -> str:
                 "app. The run log says why.")
     changes = "1 change" if len(titles) == 1 else f"{len(titles)} changes"
     return (f"Summary: {changes} people will see, starting with: "
-            f"{_escape(titles[0])}")
+            f"{_cut(titles[0], MOST_TITLE)}")
 
 
 def message(handoff: dict, report) -> str:
@@ -235,13 +255,13 @@ def message(handoff: dict, report) -> str:
     collected = handoff.get("collected") is True
     written = handoff.get("summary")
     written = written if isinstance(written, str) and written.strip() else None
-    lines = [f"{_escape(handoff.get('product'))} {_escape(handoff.get('surface'))}"
+    lines = [f"{_fact(handoff.get('product'))} {_fact(handoff.get('surface'))}"
              f" — {name}"]
     lines += (written_summary(written, handoff.get("page")) if written else
               [summary(titles, collected, handoff.get("kind"))])
     if name == PHONE_BUILD:
         lines.append(ON_ITS_WAY)
-    lines += [f"Tag: {_escape(handoff.get('tag'))}",
+    lines += [f"Tag: {_fact(handoff.get('tag'))}",
               f"Published: {_when(handoff.get('shipped'))}"]
     if runtime:
         lines.append(runtime)
@@ -249,7 +269,7 @@ def message(handoff: dict, report) -> str:
         lines.append("What's new: not collected for this release — see the run log")
     elif titles:
         lines.append("What changed:")
-        lines.extend(f"• {_escape(title)}" for title in titles[:MOST_ITEMS])
+        lines.extend(f"• {_cut(title, MOST_TITLE)}" for title in titles[:MOST_ITEMS])
         if len(titles) > MOST_ITEMS:
             lines.append(f"and {len(titles) - MOST_ITEMS} more")
     elif not written:
@@ -257,9 +277,13 @@ def message(handoff: dict, report) -> str:
     return "\n".join(lines)
 
 
+class Refused(RuntimeError):
+    """Slack answered and said no. The one error whose words are printed."""
+
+
 def post(address: str, text: str) -> None:
     """One POST to the incoming webhook; raises whatever urllib raises, except
-    a refusal, which is raised as `HTTP <status>: <Slack's reason>` — the
+    a refusal, raised as `Refused`, `HTTP <status>: <Slack's reason>` — the
     webhook says why in its body (`channel_is_archived`, `invalid_token`),
     and the status alone does not (tests/test_linear_error_body.py)."""
     request = urllib.request.Request(
@@ -273,14 +297,20 @@ def post(address: str, text: str) -> None:
             body = err.read().decode("utf-8", "replace")
         except Exception:  # noqa: BLE001 — the status still says something
             body = ""
-        reason = " ".join(body.split())[:MOST_REASON] or "no reason given"
-        raise RuntimeError(f"HTTP {err.code}: {reason}") from None
+        # Hidden before it is cut: half an address is still an address.
+        said = _scrub(" ".join(body.split()), address)
+        reason = said[:MOST_REASON] or "no reason given"
+        raise Refused(f"HTTP {err.code}: {reason}") from None
 
 
 def _scrub(said: str, address: str) -> str:
-    """`said` with the address, and anything on Slack's hooks host, removed."""
-    said = said.replace(address, "<webhook>") if address else said
-    return said.replace("hooks.slack.com", "<slack>")
+    """`said` with the address, each part of its path, and Slack's hooks host
+    removed, whatever their case."""
+    said = re.sub(re.escape(address), "<webhook>", said, flags=re.I)
+    path = address.removeprefix(SLACK_HOOKS).removeprefix("services/")
+    for part in sorted(re.findall(r"\w+", path), key=len, reverse=True):
+        said = re.sub(re.escape(part), "<hidden>", said, flags=re.I)
+    return re.sub(r"hooks\.slack\.com", "<slack>", said, flags=re.I)
 
 
 def run(surface: str, environ, out=print) -> None:
@@ -321,9 +351,13 @@ def run(surface: str, environ, out=print) -> None:
                 f"phone release")
     try:
         post(address, message(handoff, report))
+    except Refused as err:
+        out(f"{TAG}: {surface} {handoff.get('tag')} not posted: {err}")
+        return
     except Exception as err:  # noqa: BLE001 — a post never fails a release
+        # The type and nothing else: only Slack's own refusal is quoted.
         out(f"{TAG}: {surface} {handoff.get('tag')} not posted: "
-            f"{type(err).__name__}: {_scrub(str(err), address)}")
+            f"{type(err).__name__}")
         return
     out(f"{TAG}: posted {surface} {handoff.get('tag')} to the {kind} releases "
         f"channel")
@@ -337,10 +371,7 @@ def main(argv=None, *, environ=None) -> int:
     try:
         run(args.surface, environ)
     except Exception as err:  # noqa: BLE001 — never a red release
-        said = str(err)
-        for name in WEBHOOK_SECRETS.values():
-            said = _scrub(said, (environ.get(name) or "").strip())
-        print(f"{TAG}: {args.surface} not posted: {type(err).__name__}: {said}")
+        print(f"{TAG}: {args.surface} not posted: {type(err).__name__}")
     return 0
 
 

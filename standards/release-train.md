@@ -434,7 +434,9 @@ surface's script may leave a `published.json` report beside its run log, in
 "build", "runtime_version": "<text>"}`: `update` is posted as a phone update
 with the runtime it reaches, `build` as a phone build, and with no readable
 report it is a phone release. A post that is refused, fails or times out never
-fails the release. A stub that passes none gets no post, which is why the stub
+fails the release: the log quotes Slack's own refusal without the address, and
+prints only the error's type for anything else. A title longer than 300
+characters is cut there, so no post outgrows Slack's own limit. A stub that passes none gets no post, which is why the stub
 above carries none. A phone build with one What's-new item is posted as:
 
 ```
