@@ -314,6 +314,15 @@ WAIT_CEILING_MINUTES = 60
 #: the jobs API reports it (as `call / Wait until <minute>` in the caller).
 WAIT_JOB_PREFIX = "Wait until"
 
+#: The callers whose train relies on a run that wakes at the wanted minute OR
+#: EARLIER, so the project keeps one waiting run (DRE-12975). On 2026-12-23
+#: Foundry's train deferred on every try for hours: each merge began another
+#: chain of waits, each chain renewed itself, and up to eight held a runner at
+#: once, because a wait was matched only by the very same second. It is proven
+#: in Foundry first. Every other caller still matches the exact minute; when it
+#: is proven this set goes, and so does the exact match.
+ONE_WAIT_REPOS = frozenset({"dreadnought-foundry/foundry"})
+
 #: The two ways a stub refuses a re-arm, named once so the line and the test
 #: agree on the words.
 LACKS_NOT_BEFORE = "caller stub lacks not_before"
@@ -1826,22 +1835,45 @@ def re_arm_plan(planned, *, now: datetime, bound_minutes: int) -> ReArm:
     return ReArm(at, True, f"re-armed for {when}")
 
 
-def armed_run(runs, not_before: str, own_run_id=None) -> str | None:
-    """The URL of an in-flight run already armed for `not_before`, found by
-    the minute in its wait job's name — the COLLAPSE rule for re-arms: two
-    no-ops inside one spacing window name the same minute, and the second
-    finds the first's run waiting. The asking run is never its own answer: a
-    re-armed run that must re-arm again is still in flight, and would
-    otherwise read itself as the run already waiting."""
-    marker = f"{WAIT_JOB_PREFIX} {not_before}"
+class ArmedRun(NamedTuple):
+    """A run still waiting for its minute: when it wakes, and where to read it."""
+
+    at: datetime
+    url: str
+
+
+_WAIT_JOB_MINUTE = re.compile(rf"{WAIT_JOB_PREFIX} (\S+)")
+
+
+def armed_run(runs, not_before: str, own_run_id=None, *,
+              or_earlier: bool = False) -> ArmedRun | None:
+    """An in-flight run already armed for `not_before`, found by the minute in
+    its wait job's name — the COLLAPSE rule for re-arms: two no-ops inside one
+    spacing window name the same minute, and the second finds the first's run
+    waiting. The asking run is never its own answer: a re-armed run that must
+    re-arm again is still in flight, and would otherwise read itself as the
+    run already waiting.
+
+    `or_earlier` (DRE-12975, `ONE_WAIT_REPOS`) also takes a run that wakes
+    before `not_before`, the first to wake when there are several. It decides
+    every surface afresh, and re-arms for the exact minute if one still holds.
+    Only a run whose wait is unfinished counts then: one that has moved on to
+    deciding may have read the default branch already."""
+    wanted = parse_not_before(not_before)
+    waiting = []
     for run in runs or ():
         if run.get("status") == "completed":
             continue
         if own_run_id and str(run.get("id")) == str(own_run_id):
             continue
-        if any(marker in (name or "") for name in run.get("jobs") or ()):
-            return run.get("html_url") or "an in-flight run"
-    return None
+        for name in run.get("unfinished" if or_earlier else "jobs") or ():
+            named = _WAIT_JOB_MINUTE.search(name or "")
+            at = parse_not_before(named.group(1)) if named else None
+            if at is None or wanted is None:
+                continue
+            if at == wanted or (or_earlier and at < wanted):
+                waiting.append(ArmedRun(at, run.get("html_url") or "an in-flight run"))
+    return min(waiting, key=lambda armed: armed.at, default=None)
 
 
 _NOT_BEFORE_INPUT = re.compile(r"^\s+not_before\s*:", re.M)
@@ -1903,8 +1935,9 @@ def wait_seconds(raw, now: datetime, bound_minutes: int):
 
 
 def fetch_armed_runs(repo: str, workflow: str) -> list:
-    """The caller stub's in-flight dispatched runs, each with its job names —
-    at most twenty runs and one jobs read each, and in practice none or one.
+    """The caller stub's in-flight dispatched runs, each with its job names and
+    the names of the unfinished ones — at most twenty runs and one jobs read
+    each, and in practice none or one.
     A `RuntimeError` when unreadable; the caller dispatches anyway."""
     name = workflow.rsplit("/", 1)[-1]
     runs = _gh_json(
@@ -1916,8 +1949,11 @@ def fetch_armed_runs(repo: str, workflow: str) -> list:
     out = []
     for run in runs:
         jobs = _gh_json(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100",
-                        "[.jobs[].name]", f"the jobs of run {run['id']}") or []
-        out.append({**run, "jobs": jobs})
+                        "[.jobs[] | {name, status}]",
+                        f"the jobs of run {run['id']}") or []
+        out.append({**run, "jobs": [job["name"] for job in jobs],
+                    "unfinished": [job["name"] for job in jobs
+                                   if job.get("status") != "completed"]})
     return out
 
 
@@ -3636,6 +3672,14 @@ def render_markdown() -> str:
     )
     w("")
     w(
+        "**DRE-12975, in " + ", ".join(f"`{repo}`" for repo in sorted(ONE_WAIT_REPOS))
+        + " first.** There a run still waiting for that minute *or an earlier "
+        "one* is enough, so the project keeps one waiting run. It decides every "
+        "surface afresh when it wakes and re-arms for the exact minute if one "
+        "still holds. A run whose wait has ended doesn't count."
+    )
+    w("")
+    w(
         "**A re-armed run walks from the head it wakes to (DRE-3791).** A "
         "dispatched run's `github.sha` is fixed at dispatch, and the plan's "
         "checkout has no `ref:` — so a run that slept would walk from the "
@@ -3869,7 +3913,8 @@ def _re_arm(args, data, planned, now) -> tuple:
 
     Order: the stub is read for its `not_before` input first (an old stub is
     skipped without spending a call it would refuse); then the in-flight runs
-    are read for one already armed for the minute (the collapse); only then
+    are read for one already armed for the minute, or for an earlier one in
+    `ONE_WAIT_REPOS` (the collapse: the clause names that run's minute); only then
     is the stub dispatched. An unreadable listing still dispatches — a
     duplicate is collapsed by the wait job's concurrency group, whereas a
     missing re-arm is the bug this exists to fix."""
@@ -3887,14 +3932,16 @@ def _re_arm(args, data, planned, now) -> tuple:
     unread = ""
     try:
         waiting = armed_run(fetch_armed_runs(args.repo, args.workflow), not_before,
-                            own_run_id=os.environ.get("GITHUB_RUN_ID"))
+                            own_run_id=os.environ.get("GITHUB_RUN_ID"),
+                            or_earlier=args.repo in ONE_WAIT_REPOS)
     except RuntimeError as err:
         waiting = None
         unread = (f" (the in-flight runs could not be read — {err}; dispatched "
                   f"anyway, and the wait job's concurrency group collapses a "
                   f"duplicate)")
     if waiting:
-        return f"{outcome.note} (already waiting: {waiting})", not_before
+        return (f"re-armed for {_pt_minute(waiting.at)} (already waiting: "
+                f"{waiting.url})"), iso_utc(waiting.at)
     try:
         dispatch_re_arm(args.repo, args.workflow, args.default_branch, not_before)
     except RuntimeError as err:
