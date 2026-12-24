@@ -33,7 +33,8 @@ def minutes_ago(n):
 
 
 class SetFake(Fake):
-    """`gh pr list --head bot/merge-set` answers with the set, when there is one."""
+    """`gh pr list --head bot/merge-set` answers with the set, when there is one. As `gh`
+    does, it gives the fields it was asked for, and the newest 30 unless told how many."""
 
     def __init__(self, sets=(), landed=(), holder_notes=(), **kw):
         super().__init__(holder=_held(301, HOLDER),
@@ -45,13 +46,32 @@ class SetFake(Fake):
             assert argv[argv.index("--head") + 1] == "bot/merge-set"
             self.set_reads += 1
             self.calls.append(list(argv))
-            return self._ok(self.landed if "all" in argv else self.sets)
+            found = self.landed if "all" in argv else self.sets
+            if isinstance(found, dict):
+                return self._ok(found)
+            fields = argv[argv.index("--json") + 1].split(",")
+            most = int(argv[argv.index("--limit") + 1]) if "--limit" in argv else 30
+            return self._ok([{f: one[f] for f in fields} for one in found[:most]])
         return super().__call__(argv, **kwargs)
 
 
-def a_set(comments=(), age=10):
-    return {**_pr(900, SET, branch="bot/merge-set", draft=True, comments=comments),
-            "createdAt": minutes_ago(age)}
+def a_set(comments=(), age=10, author="app/agent-bureau-qa-bot", number=900, fork=False):
+    """The author is spelled as `gh pr list` spells an App."""
+    return {**_pr(number, SET, branch="bot/merge-set", draft=True, comments=comments),
+            "createdAt": minutes_ago(age), "isCrossRepository": fork,
+            "author": {"login": author, "is_bot": author.startswith("app/")}}
+
+
+#: Pull requests from a branch of the same name that are not the gate's.
+NOT_THE_GATES = {
+    "a person's": {"author": "someone"}, "from a fork": {"fork": True},
+    "another bot's": {"author": "app/agent-bureau-bot"},
+    "a person named like the bot": {"author": "agent-bureau-qa-bot"}}
+
+
+@pytest.fixture(params=NOT_THE_GATES.values(), ids=NOT_THE_GATES)
+def another(request):
+    return request.param
 
 
 @pytest.fixture
@@ -89,6 +109,15 @@ def test_one_past_its_time_is_sent_once_more_even_while_it_runs(sets_on):
 
 def test_with_no_set_the_holder_is_sent_as_before(sets_on):
     assert _hand(SetFake([])).dispatched == [301]
+
+
+def test_one_that_is_not_the_gates_own_is_no_set(sets_on, another):
+    assert _hand(SetFake([a_set(**another)])).dispatched == [301]
+
+
+def test_the_gates_own_is_found_behind_others(sets_on, another):
+    others = [a_set(**another, number=901 + n) for n in range(40)]
+    assert _hand(SetFake([*others, a_set()])).dispatched == [900]
 
 
 def test_without_the_setting_no_set_is_looked_for(tmp_path):
@@ -136,6 +165,13 @@ def test_a_landing_that_stopped_is_sent_to_be_finished(sets_on):
         "not the gate's word"])
 def test_no_other_set_is(sets_on, one):
     assert _hand(SetFake(landed=[one()], **RUNNING)).dispatched == []
+
+
+def test_only_the_gates_own_is_finished(sets_on, another):
+    others = [{**landing(), **{k: a_set(**another)[k] for k in ("author", "isCrossRepository")},
+               "number": 901 + n} for n in range(40)]
+    assert _hand(SetFake(landed=others, **RUNNING)).dispatched == []
+    assert _hand(SetFake(landed=[*others, landing()], **RUNNING)).dispatched == [900]
 
 
 def test_it_is_sent_again_when_the_first_did_not_finish_it(sets_on):
