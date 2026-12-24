@@ -51,6 +51,10 @@ draft. Its checks are the test. Green, `main` moves to that branch's last commit
 force, so what lands is byte for byte what was tested, and GitHub refuses the move if
 `main` has gone anywhere else.
 
+Each merge must be of exactly two commits: the one before it on the branch, which is `main`'s
+tip for the first, and the member's head. The gate reads both from GitHub's answer to that
+merge. Anything else, and no set is made.
+
 `bot/merge-set` is one exact name, as the rule on bot branches asks. The gate never
 evaluates that pull request as it does others: it lands it or takes it apart. The critic
 does not review it, because each member has its own review.
@@ -67,7 +71,8 @@ one whose reviews changed; whether the leader still holds the merge slot; and wh
 is.
 
 Two more things must hold. The branch is at the commit the gate recorded when it made the
-set, in a comment on the set's pull request that nobody has edited. And every check that
+set, in its own comment on the set's pull request. GitHub must say that comment was never
+edited, and no answer is not a yes. And every check that
 ran on a member also ran on the set. A skipped check did not run.
 
 ### A red set

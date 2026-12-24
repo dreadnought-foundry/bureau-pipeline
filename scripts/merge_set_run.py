@@ -47,7 +47,6 @@ from typing import Any, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import gate_note  # noqa: E402
 import merge_gate  # noqa: E402
 import merge_set  # noqa: E402
 import merge_slot  # noqa: E402
@@ -85,6 +84,10 @@ _RECORD = re.compile(r"([0-9a-f]{40}) on main's ([0-9a-f]{40})(?![0-9a-f])")
 _BEFORE_REVIEW = re.compile(r"^Merging before their review: (.+)$", re.MULTILINE)
 _SKIPPED = re.compile(r"""\bSKIPPED_REVIEW=["']?yes\b""")
 _CARD = re.compile(r"DRE-[0-9]+", re.IGNORECASE)
+#: When each comment was last edited, or null for never. Only GraphQL says it.
+_EDITED = """query($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on IssueComment { id lastEditedAt } }
+}"""
 
 
 class GitHubError(RuntimeError):
@@ -242,7 +245,12 @@ class Sets:
     def _ours(self, pull: dict) -> bool:
         return (pull["head"]["ref"] == merge_set.BRANCH
                 and self._same_repo(pull)
-                and gate_note.same_login((pull.get("user") or {}).get("login"), self.qa))
+                and self._by_the_gate(pull))
+
+    def _by_the_gate(self, one: dict) -> bool:
+        """Whether the merge bot wrote this. REST gives an App's login with its `[bot]`, as
+        `--qa-login` does, and the two must be the same to the letter."""
+        return bool(self.qa) and (one.get("user") or {}).get("login") == self.qa
 
     def _same_repo(self, pull: dict) -> bool:
         return ((pull["head"].get("repo") or {}).get("full_name") or "") == self.repo
@@ -261,7 +269,7 @@ class Sets:
 
     def _notes(self, number: int) -> list:
         return [c for c in self._all(f"issues/{number}/comments")
-                if gate_note.same_login((c.get("user") or {}).get("login"), self.qa)]
+                if self._by_the_gate(c)]
 
     @staticmethod
     def _waiting_since(notes: Sequence[dict], head: str) -> str:
@@ -278,9 +286,18 @@ class Sets:
         return told(ALONE) > 0 or told(DROPPED) >= MOST_DROPS
 
     def _record(self, number: int) -> list:
-        """What the gate wrote on a set's own pull request, and nobody has edited."""
-        return [c for c in self._notes(number)
-                if c.get("created_at") and c.get("updated_at") == c["created_at"]]
+        """What the gate wrote on a set's own pull request, and nobody has edited. A comment
+        GitHub does not answer for is left out."""
+        notes, never = self._notes(number), set()
+        for start in range(0, len(notes), _PAGE):
+            answer = self.github.send("POST", "graphql", {"query": _EDITED, "variables": {
+                "ids": [c["node_id"] for c in notes[start:start + _PAGE]]}})
+            nodes = (answer.get("data") or {}).get("nodes")
+            if not isinstance(nodes, list):
+                raise GitHubError(0, f"#{number}'s record did not say whether it was edited")
+            never |= {n["id"] for n in nodes if n and "id" in n
+                      and n.get("lastEditedAt", "unread") is None}
+        return [c for c in notes if c["node_id"] in never]
 
     @staticmethod
     def _recorded(record: Sequence[dict], opener: str) -> Optional[tuple[str, str, str]]:
@@ -477,7 +494,7 @@ class Sets:
         self._send("POST", "git/refs", {"ref": f"refs/heads/{branch}", "sha": tip})
         made: dict = {}
         try:
-            members, at = self._merge_each(branch, leader, wanted)
+            members, at = self._merge_each(branch, leader, wanted, tip)
             if len(members) < 2:
                 self._delete(branch)
                 return {"set": "none", "reason": "GitHub could not merge them together"}
@@ -489,7 +506,7 @@ class Sets:
                 "body": body, "draft": True})
             # The commit is the one the merge itself answered with. Only it may land.
             self._write(made["number"], f"{MADE}{at} on main's {tip}")
-        except GitHubError:
+        except (GitHubError, ChainError):
             self._delete(branch)
             if made:
                 self._close(made["number"])
@@ -497,10 +514,13 @@ class Sets:
         return {"set": "formed", "pull": made["number"],
                 "members": [m.number for m in members], "tip": tip}
 
-    def _merge_each(self, branch: str, leader: int, wanted: list) -> tuple[list[Member], str]:
-        """The members, and the commit the last merge answered with."""
+    def _merge_each(self, branch: str, leader: int, wanted: list,
+                    tip: str) -> tuple[list[Member], str]:
+        """The members, and the commit the last merge answered with. Each merge must be made
+        of exactly the commit before it, `main`'s `tip` for the first, and its member's head.
+        Anything else is a ChainError, and no set is made."""
         members: list[Member] = []
-        at = ""
+        at = tip
         owner = self.repo.split("/")[0]
         for pull, _ in wanted:
             number, head = pull["number"], pull["head"]["sha"]
@@ -514,6 +534,8 @@ class Sets:
                     raise
                 made = {}
             if made.get("sha"):  # GitHub answers with nothing when there is nothing to merge
+                if [p.get("sha") for p in made.get("parents") or []] != [at, head]:
+                    raise ChainError(f"#{number}'s merge is not of {at} and {head}")
                 members.append(Member(number, head))
                 at = made["sha"]
             elif number == leader:
@@ -643,7 +665,8 @@ class Sets:
                 wanted.append((pull, self._candidate(pull).paths))
                 notes[member.number] = self._notes(member.number)
             return self._make(members[0].number, wanted, notes)
-        except GitHubError:
+        except (GitHubError, ChainError) as e:
+            print(f"merge-set: the first half was not made again: {_line(e)}", file=sys.stderr)
             return {"set": "none"}
 
     def _decide(self, members: list[Member]) -> dict[int, str]:
