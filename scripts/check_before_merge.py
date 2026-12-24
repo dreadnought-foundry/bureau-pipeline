@@ -54,7 +54,6 @@ from collections.abc import Callable
 from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import card_pr  # noqa: E402
 
 #: Keeps the card's pull request a draft until a person has checked it; only a person puts it on or takes it off, in Linear.
 LABEL = "check-before-merge"
@@ -210,6 +209,8 @@ def open_pulls(card: str, repo: str, run: Run | None = None) -> list[dict]:
 def own_branch(card: str, branch: str | None) -> bool:
     """Is this one of the card's own build branches? Red-Main Repair's, Dependabot's and
     the housekeeping branches are not, and none of this applies to them."""
+    import card_pr  # here, not above: `deliver_rescue.py`'s handoff imports this module
+
     return (branch or "").startswith("agent/") and card_pr.matches_card(branch, card)
 
 

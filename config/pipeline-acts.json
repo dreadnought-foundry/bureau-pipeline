@@ -2745,6 +2745,20 @@
       "why": "Act-shaped — the sweep marked a pull request ready and started the critic by itself — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first in agent-bureau (docs/pipeline-acts.md), which this card does not own. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act, and with no `@<head> (` so review_nudges_spent never counts it as a review spend. Named here so the debt is countable rather than invisible."
     },
     {
+      "file": "scripts/check_before_merge.py",
+      "anchor": "linear_ops.cmd_comment(card, waiting_note(number))",
+      "kind": "undeclared-act",
+      "means": "A card wearing `check-before-merge` has its pull request held as a draft until a person has checked it, and the card is told once per pull request under `check-before-merge-draft #<pr>`, whichever route made the draft: the build run, the rescue job, or the sweep. The comment says that marking the pull request ready for review releases it to review and merge (DRE-11687).",
+      "why": "Act-shaped — a hold, with a person as its next actor — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first in agent-bureau (docs/pipeline-acts.md), which this card does not own. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act. Named here so the debt is countable rather than invisible."
+    },
+    {
+      "file": "scripts/check_before_merge.py",
+      "anchor": "f\"🚨 {LABEL}: {why}. The merge gate is holding the pull request",
+      "kind": "not-an-act",
+      "means": "The build run or the rescue job could not read whether a card wears `check-before-merge`, or could not make its pull request a draft, and the card says which and that the merge gate is holding the pull request (DRE-11687).",
+      "why": "A REPORT of something that did not happen. The hold is the merge gate's own, posted on the pull request by its hold note, and the retry is the sweep's; this comment creates neither and hands the work to nobody new, so the three questions a trailer answers all read 'not applicable'. In a build run the same words are the red step's log."
+    },
+    {
       "file": "scripts/reconcile.py",
       "anchor": "f\"🔁 {VERIFY_NO_VERDICT_RERUN_KEY} @{head}: the Verify run {run_id} \"",
       "kind": "undeclared-act",
@@ -4049,20 +4063,6 @@
       "opener": "🔁 auto-start-replay:",
       "means": "The read-only replay of the automatic epic start over the CEO's past approvals posts its result on the parent epic, once per new fingerprint (DRE-9952).",
       "why": "A report, not an act: it moves no card, changes no label and hands no work to anyone. The CEO and the epic's proof read it, and nothing in the pipeline does. Its first line carries its own fingerprint, read back by the replay's own post, which is its idempotency key."
-    },
-    {
-      "file": "scripts/check_before_merge.py",
-      "anchor": "linear_ops.cmd_comment(card, waiting_note(number))",
-      "kind": "undeclared-act",
-      "means": "A card wearing `check-before-merge` has its pull request held as a draft until a person has checked it, and the card is told once per pull request under `check-before-merge-draft #<pr>`, whichever route made the draft: the build run, the rescue job, or the sweep. The comment says that marking the pull request ready for review releases it to review and merge (DRE-11687).",
-      "why": "Act-shaped — a hold, with a person as its next actor — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first in agent-bureau (docs/pipeline-acts.md), which this card does not own. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act. Named here so the debt is countable rather than invisible."
-    },
-    {
-      "file": "scripts/check_before_merge.py",
-      "anchor": "f\"🚨 {LABEL}: {why}. The merge gate is holding the pull request",
-      "kind": "not-an-act",
-      "means": "The build run or the rescue job could not read whether a card wears `check-before-merge`, or could not make its pull request a draft, and the card says which and that the merge gate is holding the pull request (DRE-11687).",
-      "why": "A REPORT of something that did not happen. The hold is the merge gate's own, posted on the pull request by its hold note, and the retry is the sweep's; this comment creates neither and hands the work to nobody new, so the three questions a trailer answers all read 'not applicable'. In a build run the same words are the red step's log."
     }
   ]
 }

@@ -232,6 +232,9 @@ def build_prompt(
         # same `Select model` arithmetic, so the prompt tells the truth here.
         "steps.model.outputs.turns": str(MAX_TURNS),
         "steps.model.outputs.decide_by": str(_decide_by(MAX_TURNS)),
+        # DRE-11687: the seeded card carries no `check_before_merge.LABEL`, so its
+        # builder is told nothing about a draft.
+        "steps.hands_on.outputs.prompt": "",
     }
 
     def replace(match):
