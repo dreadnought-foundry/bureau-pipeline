@@ -11,6 +11,8 @@ happens if it ever doesn't.
 """
 from __future__ import annotations
 
+import base64
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -589,3 +591,43 @@ def test_a_pull_request_someone_else_opened_on_the_sets_branch_is_left_alone(hub
     hub.pull(4, branch="bot/merge-set", waiting=False)
     assert form(hub, gate)["set"] == "none"
     assert hub.writes == []
+
+
+def test_a_move_github_will_not_allow_is_not_tried_with_a_set_again(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip] = GREEN
+    hub.broken.add("PATCH git/refs/heads/main")
+    answer = land(hub, gate, pull)
+    assert answer["set"] == "dropped" and answer["nudge"] == 9
+    assert form(hub, gate)["set"] == "none", "the same set would only be refused again"
+
+
+# ---------------------------------------------------------------------------
+# The command itself
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("answer, expected", [("clear", "formed"), ("declined", "none")])
+def test_the_command_asks_the_real_reader_what_github_may_merge(
+        hub, tmp_path, monkeypatch, capsys, answer, expected):
+    """Everything here is what the gate runs, but for the answers GitHub gives."""
+    head = hub.pull(9)
+    hub.pull(3)
+    changed = {"files": [{"filename": "design/a.svg", "status": "modified", "sha": "1" * 40}]}
+    other = {"files": [{"filename": "design/a.svg", "status": "modified", "sha": "2" * 40}]}
+
+    def read(path):
+        if "/contents/" in path:
+            if answer == "clear":
+                raise run.server_merge_check.NotFound(path)
+            text = '{"design_sources": ["design/"]}'
+            return {"encoding": "base64", "content": base64.b64encode(text.encode()).decode()}
+        return changed if path.split("/compare/")[1].startswith("main...") else other
+    monkeypatch.setattr(run.server_merge_check, "gh_read", read)
+    monkeypatch.setattr(run, "GitHub", lambda: hub)
+    declared = tmp_path / "merge-recheck.json"
+    declared.write_text(json.dumps(ON))
+    assert run.main(["form", "--repo", REPO, "--pr", "9", "--head", head, "--base", "main",
+                     "--qa-login", QA, "--declaration-file", str(declared)]) == 0
+    said = capsys.readouterr().out
+    assert f"set={expected}\n" in said, said
+    assert "no set was made" not in said, said
