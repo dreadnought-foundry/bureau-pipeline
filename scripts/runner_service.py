@@ -435,17 +435,29 @@ def bad_end(job: dict, annotations=None, log_text=None) -> str | None:
 _NOT_FAILED = frozenset({"success", "skipped", "neutral", canceled_check.CANCELLED})
 
 
+def _failed_for(job: dict, canceled: list) -> bool:
+    """Whether a job failed only because the canceled ones were: a summary job
+    waits on the jobs it sums up, so GitHub creates it once the last of them
+    has ended. A time that is missing or does not read answers no."""
+    created = canceled_check._finished({"completed_at": job.get("created_at")})
+    ended = [canceled_check._finished(other) for other in canceled]
+    return (job.get("conclusion") == "failure" and created is not None and bool(ended)
+            and all(end is not None and created >= end for end in ended))
+
+
 def never_ran(jobs) -> bool:
     """Whether an attempt's canceled jobs all ended before any got a runner,
     and no job in it failed (DRE-12430): GitHub leaves `runner_name` empty on
     a job canceled while queued. A job that failed or timed out was itself
-    re-run, so that attempt had its retry. False for no canceled job, no list,
+    re-run, so that attempt had its retry, unless it failed only because the
+    others were canceled (`_failed_for`). False for no canceled job, no list,
     or a record without the field — an attempt this cannot read counts as one
     that ran."""
     records = [job for job in jobs or () if isinstance(job, dict)]
     canceled = [job for job in records
                 if job.get("conclusion") == canceled_check.CANCELLED]
-    if any(job.get("conclusion") not in _NOT_FAILED for job in records):
+    if any(job.get("conclusion") not in _NOT_FAILED and not _failed_for(job, canceled)
+           for job in records):
         return False
     return bool(canceled) and all(
         "runner_name" in job and not str(job["runner_name"] or "").strip()

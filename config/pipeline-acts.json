@@ -434,7 +434,7 @@
       "tag": "canceled-check-rerun",
       "adopted": true,
       "kind": "recovery",
-      "means": "An approved pull request's head holds a workflow run with a canceled check in it, and no earlier attempt of that run was its retry: this is the first attempt, or in every earlier one the canceled jobs never got a runner and no job failed. So the sweep re-ran that run's failed and canceled jobs once instead of sending a fix agent — a canceled check has not failed, and a fix agent cannot fix a cancellation.",
+      "means": "An approved pull request's head holds a workflow run with a canceled check in it, and no earlier attempt of that run was its retry: this is the first attempt, or in every earlier one the canceled jobs never got a runner and no job failed of its own. So the sweep re-ran that run's failed and canceled jobs once instead of sending a fix agent — a canceled check has not failed, and a fix agent cannot fix a cancellation.",
       "state": "unchanged",
       "next_actor": "reconcile.py",
       "discharges": null,

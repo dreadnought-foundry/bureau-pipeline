@@ -67,7 +67,7 @@ WHAT HAPPENS TO AN UNKNOWN RUN (`decide`):
 A MOVED RUN (DRE-12430). A run whose jobs were canceled while still waiting
 for a runner, and started again on another service, is on attempt 2 and has
 failed at nothing. So an earlier attempt whose canceled jobs never got a
-runner, and where no job failed (`runner_service.never_ran`), does not count
+runner, and where no job failed of its own (`runner_service.never_ran`), does not count
 as the retry: with no re-run receipt for this head and run, and every earlier
 attempt one of those, the run is treated as attempt 1 is. An attempt whose
 jobs could not be read, or that canceled nothing, counts. The receipt is what stops a loop, however
