@@ -126,14 +126,16 @@ def test_a_landing_that_stopped_is_sent_to_be_finished(sets_on):
     assert fake.notes[0][1].startswith(f"🔁 regate @{SET} to finish a merge set:")
 
 
+# Each is made as its test runs: made as the file loads, it would age with the whole run.
 @pytest.mark.parametrize("one", [
-    landing(ago=2), a_set(age=60), landing(_note(f"{merge_set_run.OVER}{SET}")),
-    landing(*sends(1, ago=3)), landing(*sends(3, ago=30)),
-    a_set([_note(f"{merge_set_run.LANDING}{SET}", author="someone", at=minutes_ago(30))]),
+    lambda: landing(ago=2), lambda: a_set(age=60),
+    lambda: landing(_note(f"{merge_set_run.OVER}{SET}")),
+    lambda: landing(*sends(1, ago=3)), lambda: landing(*sends(3, ago=30)),
+    lambda: a_set([_note(f"{merge_set_run.LANDING}{SET}", author="someone", at=minutes_ago(30))]),
 ], ids=["still landing", "never landed", "finished", "just sent", "sent three times",
         "not the gate's word"])
 def test_no_other_set_is(sets_on, one):
-    assert _hand(SetFake(landed=[one], **RUNNING)).dispatched == []
+    assert _hand(SetFake(landed=[one()], **RUNNING)).dispatched == []
 
 
 def test_it_is_sent_again_when_the_first_did_not_finish_it(sets_on):

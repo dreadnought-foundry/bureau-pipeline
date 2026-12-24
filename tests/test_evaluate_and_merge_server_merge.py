@@ -505,7 +505,9 @@ class TheScriptTest(unittest.TestCase):
         """Ahead of the guard, a card moves only where the script finishes a member of a set
         whose commit `main` is already on (DRE-12939), and that block ends the run."""
         proceed = self.code_index(lambda ln: '[ "$REFRESH" = "proceed" ]' in ln)[0]
-        early = [i for i in self.code_index(lambda ln: "linear_ops.py advance" in ln) if i < proceed]
+        early = [i for i in self.code_index(
+            lambda ln: "linear_ops.py advance" in ln or ln.strip() == "set_member_moves_its_card")
+            if i < proceed]
         start = self.code_index(lambda ln: ln == 'if [ "$MERGE_SET_MODE" = finish ]; then')
         self.assertEqual(len(start), 1, start)
         end = self.code_index(lambda ln: ln == "fi", start[0])[0]
