@@ -382,6 +382,62 @@ def test_a_title_cannot_smuggle_a_slack_link(slack):
     assert "• Tap &lt;https://evil.example|here&gt; &amp; see." in _lines(text)
 
 
+HUGE = 200_000
+
+
+def _huge(**changes):
+    """A hand-off whose every fact is far too long, in the characters that
+    grow the most when they are escaped."""
+    many = "&" * HUGE
+    items = [{"title": many}] * 12
+    return {"product": many, "surface": many, "kind": "package", "tag": many,
+            "shipped": many, "items": items, "collected": True,
+            "summary": many, "page": "https://github.com/a/b/releases/tag/v1",
+            **changes}
+
+
+@pytest.mark.parametrize("changes", [
+    {}, {"summary": None}, {"kind": "mobile"},
+], ids=["its-own-summary", "no-summary", "phone"])
+def test_no_post_is_longer_than_slack_takes(changes):
+    report = {"publish": "update", "runtime_version": "&" * HUGE}
+    text = release_slack.message(_huge(**changes), report)
+    assert len(text) <= release_slack.MOST_POST <= 40_000
+    # Never cut inside an escaped character.
+    assert re.sub(r"&(amp|lt|gt);", "", text).count("&") == 0
+    assert "and 2 more" in _lines(text)
+
+
+def test_a_cut_post_keeps_its_link_to_the_page():
+    text = release_slack.message(_huge(), None)
+    assert ("Full summary: <https://github.com/a/b/releases/tag/v1>"
+            in _lines(text))
+
+
+def test_a_long_title_is_cut_and_an_ordinary_one_is_whole(slack):
+    most = release_slack.MOST_TITLE
+    _handoff(slack["temp"], items=[{"title": "a" * most}, {"title": "b" * (most + 1)}])
+    assert slack["run"]() == 0
+    lines = _lines(_text(slack))
+    assert f"• {'a' * most}" in lines
+    assert f"• {'b' * most}…" in lines
+
+
+def test_a_cut_summary_is_escaped_too():
+    text = release_slack.message(
+        _huge(summary="<!channel> & <https://evil.example|here> " + "x " * 2000), None)
+    assert _lines(text)[2].startswith(
+        "&lt;!channel&gt; &amp; &lt;https://evil.example|here&gt; x x")
+    assert "<!channel>" not in text
+
+
+def test_the_page_link_is_escaped():
+    text = release_slack.message(
+        _huge(page="https://example.com/?a=1&b=> <!channel>"), None)
+    assert ("Full summary: <https://example.com/?a=1&amp;b=&gt; &lt;!channel&gt;>"
+            in _lines(text))
+
+
 # ── 5. the summary line, second in every post (DRE-12132) ───────────────────
 
 PAUSE = {"kind": "new", "audience": "everyone", "body": "",
@@ -677,6 +733,67 @@ def test_a_refused_post_names_slacks_own_reason(slack, capsys):
     assert "410" in said[0], said[0]
     assert "channel_is_archived" in said[0], said[0]
     _no_address(out)
+
+
+@pytest.mark.parametrize("error", [
+    urllib.error.URLError("words the log must not repeat"),
+    ValueError("words the log must not repeat"),
+    RuntimeError("words the log must not repeat"),
+], ids=lambda error: type(error).__name__)
+def test_a_failed_post_prints_the_errors_type_and_nothing_else(slack, capsys,
+                                                               error):
+    _handoff(slack["temp"])
+    _report(slack["temp"], publish="build")
+    slack["behavior"]["raise"] = error
+    assert slack["run"]() == 0
+    assert capsys.readouterr().out == (
+        "release-slack: mobile deltasolv-mobile-v1.4.0 not posted: "
+        f"{type(error).__name__}\n")
+
+
+def test_an_error_outside_the_post_prints_its_type_and_nothing_else(
+        slack, capsys, monkeypatch):
+    def broken(path):
+        raise ValueError(f"words about {MOBILE_HOOK}")
+    _handoff(slack["temp"])
+    monkeypatch.setattr(release_slack, "read_report", broken)
+    assert slack["run"]() == 0
+    assert capsys.readouterr().out == (
+        "release-slack: mobile not posted: ValueError\n")
+
+
+def _refusal(slack, capsys, body, hook=MOBILE_HOOK):
+    """The one line a refusal with this body prints."""
+    _handoff(slack["temp"])
+    _report(slack["temp"], publish="build")
+    slack["behavior"]["raise"] = urllib.error.HTTPError(
+        hook, 403, "Forbidden", {}, io.BytesIO(body.encode("utf-8")))
+    environ = dict(slack["env"], **{MOBILE: hook})
+    assert slack["run"](environ=environ) == 0
+    (line,) = capsys.readouterr().out.splitlines()
+    return line
+
+
+@pytest.mark.parametrize("said", [
+    "https://hooks.slack.com/services/T0AAAA/B0BBBB/madeupvalue",
+    "/services/T0AAAA/B0BBBB/madeupvalue",
+    r"\/services\/T0AAAA\/B0BBBB\/madeupvalue",
+    "%2Fservices%2FT0AAAA%2FB0BBBB%2Fmadeupvalue",
+    "/SERVICES/t0aaaa/b0bbbb/MADEUPVALUE",
+    "madeupvalue",
+], ids=["whole", "path", "json", "encoded", "case", "last-part"])
+@pytest.mark.parametrize("pad", [0, 170], ids=["short", "at-the-cut"])
+def test_a_refusal_never_repeats_any_part_of_the_address(slack, capsys, said, pad):
+    hook = "https://hooks.slack.com/services/T0AAAA/B0BBBB/madeupvalue"
+    line = _refusal(slack, capsys, "x" * pad + f" no_team for {said} today", hook)
+    assert "HTTP 403: " in line and "no_team" in line, line
+    for part in ("T0AAAA", "B0BBBB", "madeup"):
+        assert part.lower() not in line.lower(), line
+
+
+def test_a_refusal_never_names_slacks_hooks_host(slack, capsys):
+    line = _refusal(slack, capsys, "no_team at hooks.slack.com")
+    assert "no_team at <slack>" in line
 
 
 def test_a_refused_post_keeps_its_line_to_one_short_reason(slack, capsys):

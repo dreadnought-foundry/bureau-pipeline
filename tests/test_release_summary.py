@@ -343,6 +343,18 @@ def test_a_page_github_refuses_is_one_line_and_the_post_still_goes(lap, verb,
     assert SUMMARY in lap["sent"][0]
 
 
+@pytest.mark.parametrize("page, verb", [(None, "create"), ("By hand.", "edit")])
+def test_a_page_write_github_refuses_is_said_and_never_called_done(capsys, page,
+                                                                   verb):
+    gh = FakeGh()
+    gh.page, gh.refuse = page, (verb,)
+    whats_new_release.write_page(repo=REPO, tag=TAG, text=SUMMARY, run=gh, env={})
+    (line,) = capsys.readouterr().out.splitlines()
+    assert "WARNING" in line and f"gh release {verb} {TAG} failed" in line
+    assert "502" in line
+    assert "is on the release page" not in line
+
+
 def test_a_page_write_that_raises_is_one_line(capsys):
     def run(argv, *, env=None):
         raise FileNotFoundError("gh")
