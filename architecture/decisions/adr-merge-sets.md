@@ -58,14 +58,36 @@ does not review it, because each member has its own review.
 ### Nothing merges that the gate would not merge alone
 
 Just before the move the gate runs its whole decision again for every member. Each must
-still answer `merge`, be open, and sit at the commit that was tested. The members are read
-from the branch's commits. Its description is for people, and is never read back.
+still answer `merge`, be open, and sit at the commit that was tested. No answer is not a
+yes. The members are read from the branch's commits. Its description is for people, and is
+never read back.
+
+Read last, after those decisions: every member's reviews, and the gate is asked again about
+one whose reviews changed; whether the leader still holds the merge slot; and where `main`
+is.
+
+Two more things must hold. The branch is at the commit the gate recorded when it made the
+set, in a comment on the set's pull request that nobody has edited. And every check that
+ran on a member also ran on the set. A skipped check did not run.
 
 ### A red set
 
 Three or four: the first half is tested again together, and the rest go alone at that
 commit. Two: both go alone. The note on each names the checks that failed and who it was
 tested with. A set whose checks run past 45 minutes is dropped, and its leader goes alone.
+
+### One member never holds up the others
+
+A pull request whose own checks are not green is not invited. One the gate would not merge
+with its set, or gives no answer on, goes alone at that commit. Every other member hears
+that its set was dropped, and three dropped sets at one commit send a pull request alone.
+
+### A landing that stops partway is finished
+
+The gate notes on the set's pull request that it is landing, then each member it has
+finished: the card told, the review follow-up filed, the branch removed. If the run stops,
+or GitHub is slow to mark a member as merged, the sweep sends the set back. The gate reads
+the members from the merges on `main` and finishes the rest, once each.
 
 ## What we turned down
 
@@ -81,7 +103,31 @@ tested with. A set whose checks run past 45 minutes is dropped, and its leader g
   Do not switch sets on in such a repo. Nobody loosens a protection to make sets work: a
   protected repo needs the set's own pull request merged the ordinary way, which is not
   built.
-- **Its CI must run on a draft pull request** from a `bot/` branch.
+- **Its merge gate file should pass `gate_minutes: 30`.** Deciding on four and finishing
+  four takes longer than one. Every other repo keeps the 10 minutes it had. A landing that
+  runs out of time is finished by the next run.
+- **Its CI must run on a draft pull request** from a `bot/` branch, every check that runs
+  on a card's pull request included. Where one is left out, sets are tested and dropped.
 - **GitHub must mark each member as merged** when `main` reaches its commit. The tests
   assume it. A trial in a sandbox repo has to show it before any repo switches sets on. A
   member GitHub did not mark keeps its branch and is named in the gate's log.
+
+## The trial, before any repo switches sets on
+
+In the sandbox repo, with nobody turning a protection off or adding an exception to one.
+
+1. The merge bot can make the branch, open the draft and move `main`.
+2. Every check that runs on a card's pull request runs on the set's draft.
+3. Each member shows as merged. Record how long that took, and that each has its own merge
+   commit on `main`. If one does not show as merged, the trial stops there.
+4. The four cards close once each, the release notes list all four, and the reviews that
+   follow a merge arrive.
+
+Then, on purpose:
+
+5. Stop the run just after `main` moves. The sweep finishes every member, once.
+6. Turn a member red while the set is tested. The others land.
+7. Reject a member while the set lands. Nothing lands with it.
+8. Merge something else while the set lands. The set is dropped and made again.
+9. Take the setting out while a set is tested. The set is dropped.
+10. Move the set's branch to a commit the gate did not record. The set is dropped.

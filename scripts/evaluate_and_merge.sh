@@ -649,8 +649,14 @@ merged() {
   fi
   MERGED_HOW="CI green + critic APPROVE"
   [ "$SKIPPED_REVIEW" = yes ] && MERGED_HOW="CI green, prelaunch: merged before the review"
-  [ -n "$CARD" ] && python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
-    "🔀 Auto-merged by qa-bot: $MERGED_HOW. PR: $PR_URL" || true
+  # A set's member finished again (DRE-12939): the run that stopped may have told its card.
+  if [ "${MERGE_SET_AGAIN:-}" = yes ] && [ -n "$CARD" ] && [[ "$(python3 .bureau-pipeline/scripts/linear_ops.py \
+      count-comments "$CARD" "🔀 Auto-merged by qa-bot: $MERGED_HOW. PR: $PR_URL" 2>/dev/null)" =~ ^[1-9] ]]; then
+    echo "$CARD was told already"
+  elif [ -n "$CARD" ]; then
+    python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
+      "🔀 Auto-merged by qa-bot: $MERGED_HOW. PR: $PR_URL" || true
+  fi
   if [ "$SKIPPED_REVIEW" = yes ]; then
     prelaunch_note || echo "the prelaunch merge note did not post — the merge stands"
     # Every merge that skipped the review, whatever this run's own read of
@@ -706,9 +712,12 @@ pr_field() {
 }
 BRANCH=$(pr_field headRefName)
 STATE=$(pr_field state)
-[ "$STATE" != "OPEN" ] && { echo "PR #$PR is $STATE — nothing to do"; exit 0; }
-# A set's own pull request (DRE-12939): landed or taken apart by merge_set_run.py, and
-# nothing below ever runs for it. A failure stops the step, and the sweep asks again.
+# A set's own pull request (DRE-12939) goes on when it is closed too: one that landed in
+# a run that stopped is finished by the same command.
+[ "$STATE" != "OPEN" ] && ! { [ "$BRANCH" = bot/merge-set ] && [ -z "$MERGE_SET_MODE" ]; } \
+  && { echo "PR #$PR is $STATE — nothing to do"; exit 0; }
+# It is landed or taken apart by merge_set_run.py, and nothing below ever runs for it. A
+# failure stops the step, and the sweep asks again.
 if [ "$BRANCH" = bot/merge-set ] && [ -z "$MERGE_SET_MODE" ]; then
   python3 .bureau-pipeline/scripts/merge_set_run.py land \
     --repo "$REPO_FULL" --pr "$PR" --base "$(pr_field baseRefName)" --qa-login "$QA_LOGIN" \

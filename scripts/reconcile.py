@@ -17146,6 +17146,10 @@ def _checks_finished(number: int, head: str) -> str | None:
     return _pt(last) if last else "an unrecorded time"
 
 
+#: How often, and how far apart, a set that landed is sent to be finished.
+SET_FINISH_SENDS, SET_FINISH_MINUTES = 3, 10
+
+
 def _send_set_back() -> str | None:
     """Where the repo switches sets on (DRE-12939) and the holder is being tested
     in one: send the set's own pull request to the gate once its checks finish,
@@ -17188,6 +17192,47 @@ def _send_set_back() -> str | None:
     return f"dispatched #{number} (the holder's set)"
 
 
+def _said_at(pr: dict, wanted, *openers: str) -> str:
+    """When the newest comment by an author `wanted` accepts opened with one of
+    `openers`, or ""."""
+    return max((c.get("createdAt") or "" for c in pr.get("comments") or []
+                if wanted(c) and merge_gate.first_line(c.get("body") or "").startswith(openers)),
+               default="")
+
+
+def _finish_landed_sets() -> None:
+    """Where the repo switches sets on (DRE-12939): send the gate a set that landed and
+    was not finished, because its run stopped or GitHub was slow to mark a member. The
+    gate reads what landed from the merges on `main` and finishes each member once. Sent
+    `SET_FINISH_SENDS` times at most, `SET_FINISH_MINUTES` apart."""
+    if merge_set.set_size(_merge_declaration()) < 2:
+        return
+    try:
+        sets = json.loads(gh_read(
+            "pr", "list", "--repo", REPO, "--state", "all", "--head", merge_set.BRANCH,
+            "--limit", "10", "--json", "number,headRefOid,comments") or "[]")
+        if not isinstance(sets, list):
+            raise ValueError(f"the listing is {type(sets).__name__}, not a list")
+        for pr in sets:
+            number, head = pr["number"], pr["headRefOid"]
+            landing = _said_at(pr, is_qa_bot_comment, merge_set_run.LANDING)
+            if not landing or _said_at(pr, is_qa_bot_comment, merge_set_run.OVER):
+                continue
+            opener = f"🔁 {REGATE_KEY} @{head} to finish a merge set:"
+            sent = sum(is_worker_pool_comment(c) and merge_gate.first_line(
+                c.get("body") or "").startswith(opener) for c in pr.get("comments") or [])
+            last = max(landing, _said_at(pr, is_worker_pool_comment, opener))
+            age = datetime.now(UTC) - datetime.fromisoformat(last.replace("Z", "+00:00"))
+            if sent >= SET_FINISH_SENDS or age < timedelta(minutes=SET_FINISH_MINUTES):
+                continue
+            if _nudge(gate_workflow(), number):
+                _post_pr_note(number, (
+                    f"{opener} it began to land and was not finished, so the merge gate looks "
+                    f"at it again, {sent + 1} of {SET_FINISH_SENDS} (DRE-12939)."))
+    except (ReconcileReadError, ValueError, KeyError, TypeError) as e:
+        print(f"merge-slot set: the sets that landed could not be read: {e}")
+
+
 def _send_holder_back(answer: dict) -> str:
     """The slot is held fresh: send the holder back to the gate once every
     gating check on its current head has finished, whatever the
@@ -17210,8 +17255,12 @@ def _send_holder_back(answer: dict) -> str:
         print(f"merge-slot holder: PR #{number} is not an open pull request "
               "on a branch the gate evaluates — not sent")
         return "none"
-    if _worker_line_opens(pr, _merge_slot_holder_opener(head),
-                          _regate_receipt_opener(head)):
+    openers = _merge_slot_holder_opener(head), _regate_receipt_opener(head)
+    # Its set ended after it was last sent (DRE-12939): it is due its own turn again.
+    set_ended = _said_at(pr, is_qa_bot_comment,
+                         merge_set_run.DROPPED + head, merge_set_run.ALONE + head)
+    if _worker_line_opens(pr, *openers) and not (
+            set_ended > _said_at(pr, is_worker_pool_comment, *openers)):
         return "none"  # sent back once already for this head
     when = _checks_finished(number, head)
     if when is None:
@@ -17247,6 +17296,7 @@ def hand_merge_slot() -> None:
         print("merge-slot: the current-main switch is off in this repo — the "
               "merge slot is not read")
         return
+    _finish_landed_sets()
     answer = merge_slot_holder()
     says = _merge_slot_says(answer)
     holder = answer.get("holder")

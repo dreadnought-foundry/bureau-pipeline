@@ -10,7 +10,11 @@ calls it at two points, and only where the repo switches sets on:
           test.
     land  The gate woke for a set's own pull request. Green moves `main` up to
           exactly the commit that was tested. Red tests the first half again.
-          Anything that changed since the test takes the set apart.
+          Anything that changed since the test takes the set apart. A set that
+          landed in a run that stopped too soon is finished here too.
+
+The set's own pull request keeps the record, in comments the gate writes and nobody
+has edited: the commit it made, that it is landing, and each member finished.
 
 Each prints `key=value` lines. `set=` is the answer:
 
@@ -33,6 +37,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess  # nosec B404
 import sys
 import time
@@ -54,6 +59,17 @@ from merge_set import Candidate, ChainError, Member  # noqa: E402
 LONGEST_MINUTES = 45
 #: The first line of the note that keeps a pull request out of sets at one commit.
 ALONE = "🧪 Merge gate: testing alone @"
+#: The first line of the note on each member of a set that was dropped, and how many of
+#: them at one commit send that pull request alone.
+DROPPED, MOST_DROPS = "🧪 Merge gate: its set was dropped @", 3
+#: The set's own record, on its own pull request: the commit the gate made, then that it
+#: is landing, then each member finished, then that nothing is left.
+MADE = "🧪 Merge gate: made this set @"
+LANDING = "🧪 Merge gate: landing this set @"
+FINISHED = "🧪 Merge gate: finished "
+OVER = "🧪 Merge gate: nothing is left to do for this set @"
+#: How often a member is asked about again because its reviews changed while others were.
+MOST_LOOKS = 3
 #: How often, and how long apart, GitHub is asked whether it marked the members merged.
 MARK_READS, MARK_SECONDS = 6, 5
 #: The folders `release/website_gate.py` reads in a product. Its check wants the
@@ -65,6 +81,10 @@ _STATUS = re.compile(r"\(HTTP (\d{3})\)")
 _NUMBER = re.compile(r"#([1-9][0-9]*)")
 _WHATS_NEW = re.compile(r"^What's new: (?!none\s*$).+$", re.MULTILINE)
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
+_RECORD = re.compile(r"([0-9a-f]{40}) on main's ([0-9a-f]{40})(?![0-9a-f])")
+_BEFORE_REVIEW = re.compile(r"^Merging before their review: (.+)$", re.MULTILINE)
+_SKIPPED = re.compile(r"""\bSKIPPED_REVIEW=["']?yes\b""")
+_CARD = re.compile(r"DRE-[0-9]+", re.IGNORECASE)
 
 
 class GitHubError(RuntimeError):
@@ -119,12 +139,15 @@ class GateScript:
     def __init__(self, script: str, scratch: str, repo: str, github: Any):
         self.script, self.scratch, self.repo, self.github = script, scratch, repo, github
 
-    def _run(self, mode: str, number: int) -> str:
+    def _facts(self, number: int) -> str:
+        return os.path.join(self.scratch, f"merge-set-facts-{number}.sh")
+
+    def _run(self, mode: str, number: int, **more: str) -> str:
         said = os.path.join(self.scratch, f"merge-set-{mode}-{number}.txt")
         if os.path.exists(said):
             os.unlink(said)
         env = {**os.environ, "PR": str(number), "MERGE_SET_MODE": mode, "MERGE_SET_SAYS": said,
-               "MERGE_SET_FACTS": os.path.join(self.scratch, f"merge-set-facts-{number}.sh")}
+               "MERGE_SET_FACTS": self._facts(number), **more}
         done = subprocess.run(  # nosec B603 B607
             ["bash", self.script], env=env, check=False, stdout=sys.stderr)
         if done.returncode != 0 or not os.path.exists(said):
@@ -135,8 +158,34 @@ class GateScript:
     def check(self, number: int) -> str:
         return self._run("check", number)
 
-    def finish(self, number: int) -> None:
-        self._run("finish", number)
+    def skipped(self, number: int) -> bool:
+        """Whether the decision `check` left was to merge it before its review."""
+        try:
+            with open(self._facts(number), encoding="utf-8") as fh:
+                return bool(_SKIPPED.search(fh.read()))
+        except OSError:
+            return False
+
+    def finish(self, number: int, facts: Optional[dict] = None) -> None:
+        """`facts` stands in for what `check` left, when that run is gone."""
+        if facts is None:
+            self._run("finish", number)
+            return
+        with open(self._facts(number), "w", encoding="utf-8") as fh:
+            fh.writelines(f"{k}={shlex.quote(v)}\n" for k, v in facts.items())
+        self._run("finish", number, MERGE_SET_AGAIN="yes")
+
+    def holds(self, number: int, head: str) -> bool:
+        """Whether this pull request holds the merge slot at this commit now."""
+        try:
+            record = merge_slot.read_slot(self.repo).record
+            if not record or not record["held"] or record["pr"] != number:
+                return False
+            return merge_slot.holds_at(record, number, head, merge_slot.first_parent_if_moved(
+                self.repo, record["head"], head))
+        except merge_slot.Unreadable as e:
+            print(f"merge-set: the merge slot was not read: {_line(e)}", file=sys.stderr)
+            return False
 
     def release(self, number: int) -> None:
         """The slot given back and the sweep woken, as after any merge. A wake that is
@@ -223,7 +272,43 @@ class Sets:
 
     @staticmethod
     def _goes_alone(notes: Sequence[dict], head: str) -> bool:
-        return any(merge_gate.opens_with_marker(c.get("body"), ALONE + head) for c in notes)
+        """It was told so at this commit, or its sets there were dropped too often."""
+        def told(opener: str) -> int:
+            return sum(merge_gate.opens_with_marker(c.get("body"), opener + head) for c in notes)
+        return told(ALONE) > 0 or told(DROPPED) >= MOST_DROPS
+
+    def _record(self, number: int) -> list:
+        """What the gate wrote on a set's own pull request, and nobody has edited."""
+        return [c for c in self._notes(number)
+                if c.get("created_at") and c.get("updated_at") == c["created_at"]]
+
+    @staticmethod
+    def _recorded(record: Sequence[dict], opener: str) -> Optional[tuple[str, str, str]]:
+        """The newest `opener` line: the set's commit, the `main` it was made on, and the
+        whole note."""
+        for note in sorted(record, key=lambda c: c["id"], reverse=True):
+            line = merge_gate.first_line(note.get("body"))
+            found = _RECORD.fullmatch(line.removeprefix(opener)) if line.startswith(opener) else None
+            if found:
+                return found.group(1), found.group(2), note["body"]
+        return None
+
+    def _members_of(self, made: Optional[tuple]) -> list[Member]:
+        """The members of the set the gate made, or none when they can't be read."""
+        try:
+            return self._chain(made[0], made[1]) if made else []
+        except (GitHubError, ChainError):
+            return []
+
+    def _on_main(self, sha: str, main: str) -> bool:
+        return self._get(f"compare/{sha}...{main}").get("status") in ("ahead", "identical")
+
+    def _reviews(self, number: int) -> list:
+        """The newest review and the newest verification, to see whether either changed."""
+        notes = self._notes(number)
+        found = [merge_gate.latest_verdict_record(notes, self.qa, marker)
+                 for marker in (merge_gate.CRITIC_MARKER, merge_gate.VERIFIER_MARKER)]
+        return [(c["id"], c.get("body")) if c else None for c in found]
 
     def _approver(self, notes: Sequence[dict], head: str) -> str:
         """Who approved it, and at which commit when that was an earlier one."""
@@ -262,6 +347,20 @@ class Sets:
         self._send("POST", f"issues/{member.number}/comments", {"body": (
             f"{ALONE}{member.head}\n\n{why} The merge gate tests this one on its own when "
             "its turn comes. A new commit may share a set again.")})
+
+    def _tell(self, members: Sequence[Member], why: str) -> None:
+        """Each one hears that its set was dropped. The notes also count how often. One that
+        does not post never stops the run."""
+        for member in members:
+            try:
+                self._send("POST", f"issues/{member.number}/comments", {"body": (
+                    f"{DROPPED}{member.head}\n\nThis pull request was being tested with others "
+                    f"and nothing merged: {why}. It keeps its place in line.")})
+            except GitHubError as e:
+                print(f"merge-set: #{member.number} was not told: {_line(e)}", file=sys.stderr)
+
+    def _write(self, number: int, body: str) -> None:
+        self._send("POST", f"issues/{number}/comments", {"body": body})
 
     # -- form --------------------------------------------------------------
 
@@ -317,7 +416,10 @@ class Sets:
                 return members
             for one in members:
                 if one.number not in asked:
-                    asked[one.number] = self.clear(one.number, one.head)
+                    # The gate has just read the leader's checks. The others' may have been
+                    # started again, or gone red, since their waiting notes.
+                    asked[one.number] = self.clear(one.number, one.head) and (
+                        one is lead or self._checks(one.head)[0] == "green")
             if not asked[lead.number]:
                 return [lead]
             refused = {n for n, good in asked.items() if not good}
@@ -339,7 +441,12 @@ class Sets:
             return {"set": "none", "reason": f"#{pull['number']} holds {merge_set.BRANCH}, "
                     "and the merge gate did not open it"}
         if not self._still_good(pull, Member(leader, head)):
+            record = self._record(pull["number"])
+            made, landing = self._recorded(record, MADE), self._recorded(record, LANDING)
+            landed = landing is not None and self._on_main(landing[0], self._tip())
             self._take_apart(pull)
+            if not landed:  # a landed one is finished when the sweep sends it to the gate
+                self._tell(self._members_of(made), "it was no longer current")
             return None
         if not self._late(pull):
             return {"set": "testing", "pull": pull["number"]}
@@ -368,8 +475,9 @@ class Sets:
             return {"set": "none", "reason": f"nothing that waits may share with #{leader}"}
         tip, branch = self._tip(), merge_set.BRANCH
         self._send("POST", "git/refs", {"ref": f"refs/heads/{branch}", "sha": tip})
+        made: dict = {}
         try:
-            members = self._merge_each(branch, leader, wanted)
+            members, at = self._merge_each(branch, leader, wanted)
             if len(members) < 2:
                 self._delete(branch)
                 return {"set": "none", "reason": "GitHub could not merge them together"}
@@ -379,14 +487,20 @@ class Sets:
             made = self._send("POST", "pulls", {
                 "title": f"Merge set: {named}", "head": branch, "base": self.base,
                 "body": body, "draft": True})
+            # The commit is the one the merge itself answered with. Only it may land.
+            self._write(made["number"], f"{MADE}{at} on main's {tip}")
         except GitHubError:
             self._delete(branch)
+            if made:
+                self._close(made["number"])
             raise
         return {"set": "formed", "pull": made["number"],
                 "members": [m.number for m in members], "tip": tip}
 
-    def _merge_each(self, branch: str, leader: int, wanted: list) -> list[Member]:
+    def _merge_each(self, branch: str, leader: int, wanted: list) -> tuple[list[Member], str]:
+        """The members, and the commit the last merge answered with."""
         members: list[Member] = []
+        at = ""
         owner = self.repo.split("/")[0]
         for pull, _ in wanted:
             number, head = pull["number"], pull["head"]["sha"]
@@ -401,9 +515,10 @@ class Sets:
                 made = {}
             if made.get("sha"):  # GitHub answers with nothing when there is nothing to merge
                 members.append(Member(number, head))
+                at = made["sha"]
             elif number == leader:
-                return []
-        return members
+                return [], ""
+        return members, at
 
     @staticmethod
     def _visitors(members: list[Member], wanted: list) -> str:
@@ -421,44 +536,77 @@ class Sets:
     def land(self, number: int) -> dict:
         try:
             pull = self._get(f"pulls/{number}")
-            if pull.get("state") != "open" or not self._ours(pull):
+            if not self._ours(pull):
+                return {"set": "none", "reason": f"#{number} is not a set"}
+            record = self._record(number)
+            landing = self._recorded(record, LANDING)
+            if landing and self._on_main(landing[0], self._tip()):
+                return self._finish_again(pull, record, landing)
+            if pull.get("state") != "open":
+                if landing and not self._is_over(record, landing[0]):
+                    self._write(number, f"{OVER}{landing[0]}\n\nIt never landed.")
                 return {"set": "none", "reason": f"#{number} is not an open set"}
-            return self._land(pull)
+            return self._land(pull, self._recorded(record, MADE))
         except GitHubError as e:
             return {"set": "waiting", "reason": _line(e)}
 
-    def _drop(self, pull: dict, reason: str) -> dict:
+    def _drop(self, pull: dict, reason: str, tell: Sequence[Member] = ()) -> dict:
         """The set taken apart, and its leader sent back to the gate. The leader is read
         from the title, which anyone may edit: it picks who is asked about next, and
-        never what may merge."""
+        never what may merge. `tell` is every member with no other note about it."""
         self._take_apart(pull)
+        self._tell(tell, reason)
         first = _NUMBER.search(pull.get("title") or "")
         answer = {"set": "dropped", "reason": reason}
         return {**answer, "nudge": int(first.group(1))} if first else answer
 
-    def _land(self, pull: dict) -> dict:
+    def _land(self, pull: dict, made: Optional[tuple]) -> dict:
         if self.size < 2:
-            return self._drop(pull, "sets are switched off in this repo")
+            return self._drop(pull, "sets are switched off in this repo", self._members_of(made))
         tip, main = pull["head"]["sha"], self._tip()
+        if made is None or made[0] != tip:
+            return self._drop(pull, "its branch is not at the commit the merge gate recorded",
+                              self._members_of(made))
         try:
             members = self._chain(tip, main)
         except ChainError as e:
-            return self._drop(pull, f"it is no longer {self.base} and its members: {_line(e)}")
+            return self._drop(pull, f"it is no longer {self.base} and its members: {_line(e)}",
+                              self._members_of(made))
         state, red = self._checks(tip)
         if state == "waiting":
             if self._late(pull):
                 self._go_alone(members[0], self._too_long())
-                return self._drop(pull, self._too_long())
+                return self._drop(pull, self._too_long().rstrip("."), members[1:])
             return {"set": "waiting", "reason": "its checks have not all finished"}
         if state == "red":
             return self._split(pull, members, red)
+        missed = self._not_run(tip, members)
+        if missed:
+            # A smaller set would leave the same ones out, so none is tried.
+            named = ", ".join(f"`{_line(n).replace('`', '')}`" for n in missed)
+            for one in members:
+                self._go_alone(one, f"Its set's own checks left out {named}.")
+            return self._drop(pull, f"its checks left out {', '.join(missed)}")
         return self._move(pull, members, main)
+
+    def _reports(self, sha: str) -> tuple[list, list]:
+        return (self._all(f"commits/{sha}/check-runs", "check_runs"),
+                self._all(f"actions/runs?head_sha={sha}", "workflow_runs"))
+
+    def _not_run(self, tip: str, members: list[Member]) -> list:
+        """The checks that ran on a member and did not run on the set. A skipped one did
+        not run."""
+        def ran(sha: str) -> set:
+            counted, _ = merge_gate.gating_check_runs(*self._reports(sha))
+            return {c.get("name") or "a check" for c in counted
+                    if c.get("status") == "completed" and c.get("conclusion") != "skipped"}
+        wanted: set = set().union(*(ran(m.head) for m in members))
+        return sorted(wanted - ran(tip))
 
     def _checks(self, sha: str) -> tuple[str, list]:
         """`green`, `red` with the names that failed, or `waiting`. Green is the gate's own
         reading (`merge_gate.precheck`). Red waits for every check, so the note names all."""
-        checks = self._all(f"commits/{sha}/check-runs", "check_runs")
-        runs = self._all(f"actions/runs?head_sha={sha}", "workflow_runs")
+        checks, runs = self._reports(sha)
         if merge_gate.precheck(checks, runs) is None:
             return "green", []
         counted, _ = merge_gate.gating_check_runs(checks, runs)
@@ -481,6 +629,7 @@ class Sets:
             made = self._again(again)
             if made["set"] == "formed":
                 return {**answer, "members": made["members"], "pull": made["pull"]}
+            self._tell(again, "its first half could not be tested again")
         return {**answer, "nudge": members[0].number}
 
     def _again(self, members: list[Member]) -> dict:
@@ -497,47 +646,118 @@ class Sets:
         except GitHubError:
             return {"set": "none"}
 
-    def _move(self, pull: dict, members: list[Member], tested_on: str) -> dict:
-        """`main` to the tested commit. The gate's decision on each comes first, because it
-        is slow. What GitHub says of each, and where `main` is, are read last."""
+    def _decide(self, members: list[Member]) -> dict[int, str]:
+        """The gate's decision on each member, slow because it is the whole gate. Asking
+        stops at the first that may not merge."""
         decided: dict[int, str] = {}
         for member in members:
             decided[member.number] = self.gate.check(member.number)
             if decided[member.number] != "merge":
                 break
+        return decided
+
+    def _still_agreed(self, members: list[Member], seen: dict, decided: dict) -> bool:
+        """Every member's reviews read again. The gate is asked again about one whose
+        reviews changed since it answered, until a whole look finds no change."""
+        for _ in range(MOST_LOOKS):
+            changed = False
+            for member in members:
+                now = self._reviews(member.number)
+                if now != seen[member.number]:
+                    changed, seen[member.number] = True, now
+                    decided[member.number] = self.gate.check(member.number)
+                    if decided[member.number] != "merge":
+                        return True  # landing_refusal names it
+            if not changed:
+                return True
+        return False
+
+    def _move(self, pull: dict, members: list[Member], tested_on: str) -> dict:
+        """`main` to the tested commit. The gate's decision on each comes first, because it
+        is slow. The reviews, what GitHub says of each, whose turn it is and where `main`
+        is are read last."""
+        number, tip = pull["number"], pull["head"]["sha"]
+        seen = {m.number: self._reviews(m.number) for m in members}
+        decided = self._decide(members)
+        agreed, landing = True, len(decided) == len(members) and set(decided.values()) == {"merge"}
+        if landing:
+            early = ", ".join(f"#{m.number}" for m in members if self.gate.skipped(m.number))
+            self._write(number, f"{LANDING}{tip} on main's {tested_on}\n\n"
+                        f"Merging before their review: {early or 'none'}")
+            agreed = self._still_agreed(members, seen, decided)
         live = {}
         for member in members:
             now = self._get(f"pulls/{member.number}")
             live[member.number] = {
                 "state": now["state"], "draft": now["draft"], "head": now["head"]["sha"],
                 "base": now["base"]["ref"], "decision": decided.get(member.number)}
-        why = merge_set.landing_refusal(
+        lead = members[0]
+        why = "" if agreed else "its members' reviews keep changing"
+        if not why and landing and not self.gate.holds(lead.number, lead.head):
+            why = f"#{lead.number} no longer holds the merge slot"
+        why = why or merge_set.landing_refusal(
             members, live, size=self.size, tested_on=tested_on, main_now=self._tip(),
             base_ref=self.base)
         if why:
             # Asked again it would answer the same, and the next set would be tested for
-            # nothing. The leader needs no note: its own turn at the gate says why.
-            for member in members[1:]:
-                if (decided.get(member.number) or "merge") != "merge" \
-                        and live[member.number]["head"] == member.head:
-                    self._go_alone(member, "The merge gate would not merge it with its set.")
-            return self._drop(pull, why)
-        tip = pull["head"]["sha"]
+            # nothing. The leader needs no note for an answer: its own turn at the gate says
+            # why. With no answer its turn would only bring it back here.
+            alone = [m for m in members if m.number in decided and decided[m.number] != "merge"
+                     and live[m.number]["head"] == m.head
+                     and (m is not lead or not decided[m.number])]
+            if landing:
+                self._write(number, f"{OVER}{tip}\n\nIt did not land.")
+            for member in alone:
+                self._go_alone(member, "The merge gate would not merge it with its set."
+                               if decided[member.number] else
+                               "The merge gate gave no answer on it when its set was ready to land.")
+            return self._drop(pull, why, [m for m in members if m not in alone])
         try:
             self._send("PATCH", f"git/refs/heads/{self.base}", {"sha": tip, "force": False})
         except GitHubError as e:
             # An error can hide a move that was made. Only `main` itself says.
             at = self._tip()
-            if at == tested_on:  # `main` never moved, so the same set would be refused again
-                self._go_alone(members[0], "GitHub would not move main to its tested set.")
-            if at != tip:
-                return self._drop(pull, f"GitHub refused the move: {_line(e)}")
-        return self._finish(pull, members)
+            refused = at == tested_on
+            if refused:  # `main` never moved, so the same set would be refused again
+                self._go_alone(lead, "GitHub would not move main to its tested set.")
+            if refused or not self._on_main(tip, at):
+                return self._drop(pull, f"GitHub refused the move: {_line(e)}",
+                                  members[1:] if refused else members)
+        return self._finish(pull, members, tip)
 
-    def _finish(self, pull: dict, members: list[Member]) -> dict:
-        """`main` has moved, so nothing here may fail the run."""
-        self.gate.release(members[0].number)
-        left = [m.number for m in members] + [pull["number"]]
+    def _finish_again(self, pull: dict, record: list, landing: tuple) -> dict:
+        """A set that landed, in a run that stopped before every member was finished, or
+        before GitHub marked them all. Its members are read from the merges on `main`."""
+        tip, tested_on, note = landing
+        if self._is_over(record, tip):
+            return {"set": "none", "reason": f"#{pull['number']} landed and is finished"}
+        try:
+            members = self._chain(tip, tested_on)
+        except ChainError as e:
+            return {"set": "none", "reason": f"what landed was not read: {_line(e)}"}
+        done = {m.number for m in members if any(merge_gate.opens_with_marker(
+            c.get("body"), self._finished(m.number, tip)) for c in record)}
+        early = _BEFORE_REVIEW.search(note)
+        skipped = {int(n) for n in _NUMBER.findall(early.group(1))} if early else set()
+        return self._finish(pull, members, tip, done=done, skipped=skipped)
+
+    @staticmethod
+    def _finished(number: int, tip: str) -> str:
+        return f"{FINISHED}#{number} of this set @{tip}"
+
+    @staticmethod
+    def _is_over(record: Sequence[dict], tip: str) -> bool:
+        return any(merge_gate.opens_with_marker(c.get("body"), OVER + tip) for c in record)
+
+    def _finish(self, pull: dict, members: list[Member], tip: str,
+                done: Optional[set] = None, skipped: Optional[set] = None) -> dict:
+        """`main` has moved, so nothing here may fail the run. `done` and `skipped` come
+        with a set an earlier run landed: the members it finished, and those that merged
+        before their review."""
+        again, done = done is not None, done or set()
+        if not done:
+            self.gate.release(members[0].number)
+        left = [m.number for m in members if m.number not in done] + [pull["number"]]
         for read in range(MARK_READS):
             if read:
                 self.pause(MARK_SECONDS)
@@ -545,18 +765,44 @@ class Sets:
             if not left:
                 break
         for member in members:
-            if member.number not in left:
-                self.gate.finish(member.number)
+            if member.number not in done and member.number not in left:
+                self._finish_one(pull["number"], member, tip, skipped if again else None)
+        unmarked = [m.number for m in members if m.number in left]
         try:
+            if not unmarked:
+                self._write(pull["number"], f"{OVER}{tip}\n\nEvery member is finished.")
             if pull["number"] in left:
                 self._close(pull["number"])
-            self._delete(pull["head"]["ref"])
+            self._delete_at(pull["head"]["ref"], tip)
         except GitHubError as e:
-            print(f"merge-set: the set's branch was not removed: {_line(e)}", file=sys.stderr)
-        answer = {"set": "landed", "sha": pull["head"]["sha"],
-                  "members": [m.number for m in members]}
-        unmarked = [m.number for m in members if m.number in left]
+            print(f"merge-set: the set was not cleared away: {_line(e)}", file=sys.stderr)
+        answer = {"set": "landed", "sha": tip, "members": [m.number for m in members]}
         return {**answer, "unmarked": unmarked} if unmarked else answer
+
+    def _finish_one(self, number: int, member: Member, tip: str, skipped: Optional[set]) -> None:
+        """What follows a merge, for one member, and the line that says it was done."""
+        try:
+            facts = None
+            if skipped is not None:
+                pull = self._get(f"pulls/{member.number}")
+                card = _CARD.search(pull["head"]["ref"])
+                facts = {"SHA": member.head, "BRANCH": pull["head"]["ref"], "BASE": self.base,
+                         "CARD": card.group(0).upper() if card else "",
+                         "PR_URL": pull.get("html_url") or "",
+                         "SKIPPED_REVIEW": "yes" if member.number in skipped else "no",
+                         # The stage mark is under .github/, which never shares a set.
+                         "STAGE_CHANGE": "no"}
+            self.gate.finish(member.number, facts)
+            self._write(number, self._finished(member.number, tip))
+        except GitHubError as e:
+            print(f"merge-set: #{member.number} was not all finished: {_line(e)}", file=sys.stderr)
+
+    def _delete_at(self, branch: str, tip: str) -> None:
+        """The branch, only while it is this set's: the slot has gone back, so the next
+        holder may have made its own by now."""
+        refs = self._get(f"git/matching-refs/heads/{branch}")
+        if any(r["ref"] == f"refs/heads/{branch}" and r["object"]["sha"] == tip for r in refs):
+            self._delete(branch)
 
     def _merged(self, number: int) -> bool:
         try:
