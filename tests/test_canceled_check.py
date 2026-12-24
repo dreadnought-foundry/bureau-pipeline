@@ -1246,9 +1246,10 @@ def test_the_held_receipt_names_everything_and_the_bound():
         f"🛑 {canceled_check.AGAIN_TAG} @{fx['head_sha']} run {RUN_ID} held:")
     for part in (SHARD, "bureau-studio-light-1", "mac-studio", "`ci`",
                  '["self-hosted", "mac-studio"]', "15 minutes", "operator",
-                 "9:05 PM PT"):
+                 "9:05 PM PT",
+                 # After six hours the sweep stops, the 15 minutes notwithstanding.
+                 "6 hours", "2:50 AM PT"):
         assert part in body, part
-    assert "hours" not in body
     assert canceled_check.said([body], canceled_check.AGAIN_TAG, fx["head_sha"], RUN_ID) is False
 
 
@@ -1530,6 +1531,11 @@ def test_the_gate_says_a_hold_is_ours_only_when_every_held_job_is(runners, colum
     (_waiting() + [{"conclusion": "cancelled", "runner_name": "bureau-mini-light-1"}], False),
     ([{"conclusion": "cancelled"}], False),       # the record does not say
     (_waiting("failure"), False),                 # nothing was canceled
+    # A job that ran and ended badly beside one canceled in line: the re-run of
+    # that attempt was the retry.
+    *((_waiting() + [{"conclusion": bad, "runner_name": "bureau-mini-light-1"}], False)
+      for bad in ("failure", "timed_out", "startup_failure", None)),
+    (_waiting() + [{"conclusion": "skipped"}, {"conclusion": "neutral"}], True),
     ([], False), (None, False), (["x"], False),
 ])
 def test_never_ran_reads_the_canceled_jobs_runners(jobs, answer):
@@ -1572,6 +1578,25 @@ def test_an_earlier_attempt_that_ran_or_cannot_be_read_counts(jobs):
     sweep = GateSweep(ci=ON_RUNS_ON, attempt=2, jobs=jobs).run()
     assert sweep.reruns == [] and len(sweep.posted) == 1
     assert _act(sweep.posted[0][1]) == canceled_check.AGAIN_ACT
+
+
+def test_a_run_re_run_after_a_job_failed_is_never_re_run_a_second_time():
+    """Attempt 1: one job failed on a Mac and another was canceled in line. The
+    medic re-ran it. Attempt 2 is canceled, so a person is told."""
+    failed = {"id": 9003, "name": "backend", "conclusion": "failure",
+              "runner_name": "bureau-mini-light-1", "runner_id": 4}
+    sweep = GateSweep(ci=ON_RUNS_ON, attempt=2,
+                      jobs={1: _waiting() + [failed], 2: _jobs()}).run()
+    assert sweep.reruns == [] and len(sweep.posted) == 1
+    assert _act(sweep.posted[0][1]) == canceled_check.AGAIN_ACT
+
+
+def test_the_acts_entry_for_a_re_run_names_the_later_attempt_too():
+    root = Path(__file__).resolve().parents[1]
+    acts = json.loads((root / "config" / "pipeline-acts.json").read_text(encoding="utf-8"))
+    [entry] = [act for act in acts["acts"] if act["name"] == canceled_check.RERUN_ACT]
+    assert "on its first attempt, so" not in entry["means"]
+    assert "never got a runner" in entry["means"] and "DRE-12430" in entry["why"]
 
 
 def test_an_attempt_read_only_in_part_counts(monkeypatch):
