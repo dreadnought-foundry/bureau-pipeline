@@ -1,0 +1,604 @@
+{
+ "one-at-a-time": {
+  "free, three open and two waiting": {
+   "calls": [
+    [
+     "<python>",
+     "merge_slot.py",
+     "holder",
+     "--repo",
+     "dreadnought-foundry/agent-bureau"
+    ],
+    [
+     "gh",
+     "pr",
+     "list",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--state",
+     "open",
+     "--limit",
+     "1000",
+     "--json",
+     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments"
+    ],
+    [
+     "gh",
+     "api",
+     "repos/dreadnought-foundry/agent-bureau/git/ref/heads/main"
+    ],
+    [
+     "gh",
+     "workflow",
+     "run",
+     "merge-gate.yml",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "-f",
+     "pr_number=245"
+    ],
+    [
+     "gh",
+     "pr",
+     "comment",
+     "245",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--body",
+     "🔁 regate @1111111111111111111111111111111111111111 for the merge slot at main cccccccccccccccccccccccccccccccccccccccc: PR #245 sent back to the merge gate — the merge slot is free, and this pull request has waited for it since 2026-12-19 10:00 PT, so the gate evaluates it again (DRE-10713)."
+    ]
+   ],
+   "said": [
+    "merge-slot hand-off: PR #245 @11111111 sent back to the merge gate — the merge slot is free, and it has waited since 2026-12-19 10:00 PT",
+    "merge-slot: holder=none, 2 waiting, dispatched #245"
+   ],
+   "dispatched": [
+    245
+   ]
+  },
+  "free, a repair waiting": {
+   "calls": [
+    [
+     "<python>",
+     "merge_slot.py",
+     "holder",
+     "--repo",
+     "dreadnought-foundry/agent-bureau"
+    ],
+    [
+     "gh",
+     "pr",
+     "list",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--state",
+     "open",
+     "--limit",
+     "1000",
+     "--json",
+     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments"
+    ],
+    [
+     "gh",
+     "api",
+     "repos/dreadnought-foundry/agent-bureau/git/ref/heads/main"
+    ],
+    [
+     "gh",
+     "workflow",
+     "run",
+     "merge-gate.yml",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "-f",
+     "pr_number=250"
+    ],
+    [
+     "gh",
+     "pr",
+     "comment",
+     "250",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--body",
+     "🔁 regate @5555555555555555555555555555555555555555 for the merge slot at main cccccccccccccccccccccccccccccccccccccccc: PR #250 sent back to the merge gate — the merge slot is free, and this pull request has waited for it since 2026-12-19 10:20 PT, so the gate evaluates it again (DRE-10713)."
+    ]
+   ],
+   "said": [
+    "merge-slot hand-off: PR #250 @55555555 sent back to the merge gate — the merge slot is free, and it has waited since 2026-12-19 10:20 PT",
+    "merge-slot: holder=none, 3 waiting, dispatched #250"
+   ],
+   "dispatched": [
+    250
+   ]
+  },
+  "free, the first already sent": {
+   "calls": [
+    [
+     "<python>",
+     "merge_slot.py",
+     "holder",
+     "--repo",
+     "dreadnought-foundry/agent-bureau"
+    ],
+    [
+     "gh",
+     "pr",
+     "list",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--state",
+     "open",
+     "--limit",
+     "1000",
+     "--json",
+     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments"
+    ],
+    [
+     "gh",
+     "api",
+     "repos/dreadnought-foundry/agent-bureau/git/ref/heads/main"
+    ],
+    [
+     "gh",
+     "workflow",
+     "run",
+     "merge-gate.yml",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "-f",
+     "pr_number=246"
+    ],
+    [
+     "gh",
+     "pr",
+     "comment",
+     "246",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--body",
+     "🔁 regate @2222222222222222222222222222222222222222 for the merge slot at main cccccccccccccccccccccccccccccccccccccccc: PR #246 sent back to the merge gate — the merge slot is free, and this pull request has waited for it since 2026-12-19 10:05 PT, so the gate evaluates it again (DRE-10713)."
+    ]
+   ],
+   "said": [
+    "merge-slot hand-off: PR #246 @22222222 sent back to the merge gate — the merge slot is free, and it has waited since 2026-12-19 10:05 PT",
+    "merge-slot: holder=none, 2 waiting, dispatched #246"
+   ],
+   "dispatched": [
+    246
+   ]
+  },
+  "free, nobody waiting": {
+   "calls": [
+    [
+     "<python>",
+     "merge_slot.py",
+     "holder",
+     "--repo",
+     "dreadnought-foundry/agent-bureau"
+    ],
+    [
+     "gh",
+     "pr",
+     "list",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--state",
+     "open",
+     "--limit",
+     "1000",
+     "--json",
+     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments"
+    ]
+   ],
+   "said": [
+    "merge-slot: holder=none, 0 waiting, none"
+   ],
+   "dispatched": []
+  },
+  "held fresh, checks finished green": {
+   "calls": [
+    [
+     "<python>",
+     "merge_slot.py",
+     "holder",
+     "--repo",
+     "dreadnought-foundry/agent-bureau"
+    ],
+    [
+     "gh",
+     "pr",
+     "view",
+     "301",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--json",
+     "number,state,isDraft,headRefName,headRefOid,comments"
+    ],
+    [
+     "gh",
+     "api",
+     "--paginate",
+     "--slurp",
+     "repos/dreadnought-foundry/agent-bureau/commits/7777777777777777777777777777777777777777/check-runs?per_page=100"
+    ],
+    [
+     "gh",
+     "api",
+     "repos/dreadnought-foundry/agent-bureau/actions/runs?head_sha=7777777777777777777777777777777777777777&per_page=100"
+    ],
+    [
+     "gh",
+     "workflow",
+     "run",
+     "merge-gate.yml",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "-f",
+     "pr_number=301"
+    ],
+    [
+     "gh",
+     "pr",
+     "comment",
+     "301",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--body",
+     "🔁 regate @7777777777777777777777777777777777777777 for the merge slot holder: PR #301 holds the merge slot and every gating check on this head finished at 2026-12-19 11:10 PT, so the merge gate evaluates it again (DRE-10713)."
+    ]
+   ],
+   "said": [
+    "merge-slot holder: PR #301 @77777777 sent back to the merge gate — its checks on this head finished at 2026-12-19 11:10 PT",
+    "merge-slot: holder=#301 fresh, waiting not counted, dispatched #301 (the holder)"
+   ],
+   "dispatched": [
+    301
+   ]
+  },
+  "held fresh, checks finished red": {
+   "calls": [
+    [
+     "<python>",
+     "merge_slot.py",
+     "holder",
+     "--repo",
+     "dreadnought-foundry/agent-bureau"
+    ],
+    [
+     "gh",
+     "pr",
+     "view",
+     "301",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--json",
+     "number,state,isDraft,headRefName,headRefOid,comments"
+    ],
+    [
+     "gh",
+     "api",
+     "--paginate",
+     "--slurp",
+     "repos/dreadnought-foundry/agent-bureau/commits/7777777777777777777777777777777777777777/check-runs?per_page=100"
+    ],
+    [
+     "gh",
+     "api",
+     "repos/dreadnought-foundry/agent-bureau/actions/runs?head_sha=7777777777777777777777777777777777777777&per_page=100"
+    ],
+    [
+     "gh",
+     "workflow",
+     "run",
+     "merge-gate.yml",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "-f",
+     "pr_number=301"
+    ],
+    [
+     "gh",
+     "pr",
+     "comment",
+     "301",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--body",
+     "🔁 regate @7777777777777777777777777777777777777777 for the merge slot holder: PR #301 holds the merge slot and every gating check on this head finished at 2026-12-19 11:10 PT, so the merge gate evaluates it again (DRE-10713)."
+    ]
+   ],
+   "said": [
+    "merge-slot holder: PR #301 @77777777 sent back to the merge gate — its checks on this head finished at 2026-12-19 11:10 PT",
+    "merge-slot: holder=#301 fresh, waiting not counted, dispatched #301 (the holder)"
+   ],
+   "dispatched": [
+    301
+   ]
+  },
+  "held fresh, checks running": {
+   "calls": [
+    [
+     "<python>",
+     "merge_slot.py",
+     "holder",
+     "--repo",
+     "dreadnought-foundry/agent-bureau"
+    ],
+    [
+     "gh",
+     "pr",
+     "view",
+     "301",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--json",
+     "number,state,isDraft,headRefName,headRefOid,comments"
+    ],
+    [
+     "gh",
+     "api",
+     "--paginate",
+     "--slurp",
+     "repos/dreadnought-foundry/agent-bureau/commits/7777777777777777777777777777777777777777/check-runs?per_page=100"
+    ],
+    [
+     "gh",
+     "api",
+     "repos/dreadnought-foundry/agent-bureau/actions/runs?head_sha=7777777777777777777777777777777777777777&per_page=100"
+    ]
+   ],
+   "said": [
+    "merge-slot: holder=#301 fresh, waiting not counted, none"
+   ],
+   "dispatched": []
+  },
+  "held fresh, nothing reported yet": {
+   "calls": [
+    [
+     "<python>",
+     "merge_slot.py",
+     "holder",
+     "--repo",
+     "dreadnought-foundry/agent-bureau"
+    ],
+    [
+     "gh",
+     "pr",
+     "view",
+     "301",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--json",
+     "number,state,isDraft,headRefName,headRefOid,comments"
+    ],
+    [
+     "gh",
+     "api",
+     "--paginate",
+     "--slurp",
+     "repos/dreadnought-foundry/agent-bureau/commits/7777777777777777777777777777777777777777/check-runs?per_page=100"
+    ],
+    [
+     "gh",
+     "api",
+     "repos/dreadnought-foundry/agent-bureau/actions/runs?head_sha=7777777777777777777777777777777777777777&per_page=100"
+    ]
+   ],
+   "said": [
+    "merge-slot: holder=#301 fresh, waiting not counted, none"
+   ],
+   "dispatched": []
+  },
+  "held fresh, already sent back": {
+   "calls": [
+    [
+     "<python>",
+     "merge_slot.py",
+     "holder",
+     "--repo",
+     "dreadnought-foundry/agent-bureau"
+    ],
+    [
+     "gh",
+     "pr",
+     "view",
+     "301",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--json",
+     "number,state,isDraft,headRefName,headRefOid,comments"
+    ]
+   ],
+   "said": [
+    "merge-slot: holder=#301 fresh, waiting not counted, none"
+   ],
+   "dispatched": []
+  },
+  "stale": {
+   "calls": [
+    [
+     "<python>",
+     "merge_slot.py",
+     "holder",
+     "--repo",
+     "dreadnought-foundry/agent-bureau"
+    ],
+    [
+     "gh",
+     "pr",
+     "list",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--state",
+     "open",
+     "--limit",
+     "1000",
+     "--json",
+     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments"
+    ],
+    [
+     "gh",
+     "api",
+     "repos/dreadnought-foundry/agent-bureau/git/ref/heads/main"
+    ],
+    [
+     "gh",
+     "workflow",
+     "run",
+     "merge-gate.yml",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "-f",
+     "pr_number=245"
+    ],
+    [
+     "gh",
+     "pr",
+     "comment",
+     "245",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--body",
+     "🔁 regate @1111111111111111111111111111111111111111 for the merge slot at main cccccccccccccccccccccccccccccccccccccccc: PR #245 sent back to the merge gate — the merge slot's holder #301 is stale (holder-merged), and this pull request has waited for it since 2026-12-19 10:00 PT, so the gate evaluates it again (DRE-10713)."
+    ]
+   ],
+   "said": [
+    "merge-slot hand-off: PR #245 @11111111 sent back to the merge gate — the merge slot's holder #301 is stale (holder-merged), and it has waited since 2026-12-19 10:00 PT",
+    "merge-slot: holder=#301 stale (holder-merged), 2 waiting, dispatched #245"
+   ],
+   "dispatched": [
+    245
+   ]
+  },
+  "stale, nobody waiting": {
+   "calls": [
+    [
+     "<python>",
+     "merge_slot.py",
+     "holder",
+     "--repo",
+     "dreadnought-foundry/agent-bureau"
+    ],
+    [
+     "gh",
+     "pr",
+     "list",
+     "--repo",
+     "dreadnought-foundry/agent-bureau",
+     "--state",
+     "open",
+     "--limit",
+     "1000",
+     "--json",
+     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments"
+    ]
+   ],
+   "said": [
+    "merge-slot: holder=#301 stale (holder-merged), 0 waiting, none"
+   ],
+   "dispatched": []
+  },
+  "unreadable": {
+   "calls": [
+    [
+     "<python>",
+     "merge_slot.py",
+     "holder",
+     "--repo",
+     "dreadnought-foundry/agent-bureau"
+    ]
+   ],
+   "said": [
+    "merge-slot: holder=unreadable, waiting not counted, none — the slot could not be read; nothing is dispatched this pass"
+   ],
+   "dispatched": []
+  }
+ },
+ "no-slot": {
+  "free, three open and two waiting": {
+   "calls": [],
+   "said": [
+    "merge-slot: the current-main switch is off in this repo — the merge slot is not read"
+   ],
+   "dispatched": []
+  },
+  "free, a repair waiting": {
+   "calls": [],
+   "said": [
+    "merge-slot: the current-main switch is off in this repo — the merge slot is not read"
+   ],
+   "dispatched": []
+  },
+  "free, the first already sent": {
+   "calls": [],
+   "said": [
+    "merge-slot: the current-main switch is off in this repo — the merge slot is not read"
+   ],
+   "dispatched": []
+  },
+  "free, nobody waiting": {
+   "calls": [],
+   "said": [
+    "merge-slot: the current-main switch is off in this repo — the merge slot is not read"
+   ],
+   "dispatched": []
+  },
+  "held fresh, checks finished green": {
+   "calls": [],
+   "said": [
+    "merge-slot: the current-main switch is off in this repo — the merge slot is not read"
+   ],
+   "dispatched": []
+  },
+  "held fresh, checks finished red": {
+   "calls": [],
+   "said": [
+    "merge-slot: the current-main switch is off in this repo — the merge slot is not read"
+   ],
+   "dispatched": []
+  },
+  "held fresh, checks running": {
+   "calls": [],
+   "said": [
+    "merge-slot: the current-main switch is off in this repo — the merge slot is not read"
+   ],
+   "dispatched": []
+  },
+  "held fresh, nothing reported yet": {
+   "calls": [],
+   "said": [
+    "merge-slot: the current-main switch is off in this repo — the merge slot is not read"
+   ],
+   "dispatched": []
+  },
+  "held fresh, already sent back": {
+   "calls": [],
+   "said": [
+    "merge-slot: the current-main switch is off in this repo — the merge slot is not read"
+   ],
+   "dispatched": []
+  },
+  "stale": {
+   "calls": [],
+   "said": [
+    "merge-slot: the current-main switch is off in this repo — the merge slot is not read"
+   ],
+   "dispatched": []
+  },
+  "stale, nobody waiting": {
+   "calls": [],
+   "said": [
+    "merge-slot: the current-main switch is off in this repo — the merge slot is not read"
+   ],
+   "dispatched": []
+  },
+  "unreadable": {
+   "calls": [],
+   "said": [
+    "merge-slot: the current-main switch is off in this repo — the merge slot is not read"
+   ],
+   "dispatched": []
+  }
+ }
+}

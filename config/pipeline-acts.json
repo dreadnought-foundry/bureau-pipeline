@@ -2704,6 +2704,20 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "so the merge gate looks at it again (DRE-12939).",
+      "kind": "undeclared-act",
+      "means": "Where a repo switches merge sets on, the sweep sends a set's own pull request to the merge gate once its checks finish, or once it has been tested for too long (DRE-12939). Its first line, `🔁 regate @<head> for the merge set:`, is the once-per-head key `_worker_line_opens` reads.",
+      "why": "Act-shaped — the sweep dispatched the gate by itself — and the registry has no row for it, as for the regate receipt above. A new act must reach the console's receipts.py:ACTS BEFORE the pipeline declares it (DRE-3091), which is a change in another repo."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "it began to land and was not finished",
+      "kind": "undeclared-act",
+      "means": "Where a repo switches merge sets on, the sweep sends a set that landed and was not finished back to the merge gate, three times at most and ten minutes apart (DRE-12939). Its first line, `🔁 regate @<head> to finish a merge set:`, is what `_finish_landed_sets` counts.",
+      "why": "Act-shaped — the sweep dispatched the gate by itself — and the registry has no row for it, as for the regate receipt above. A new act must reach the console's receipts.py:ACTS BEFORE the pipeline declares it (DRE-3091), which is a change in another repo."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "linear_ops.cmd_comment(ident, epic_growth.closing_comment(",
       "kind": "undeclared-act",
       "means": "The sweep closes a growth question the CEO answered (DRE-6414): on his signed `re-approve` or `split`, the question card about an epic grown past the size he approved is moved to Done under one comment, `✅ epic-growth-question: re-approved at <M> cards on <PT time>`, or `split asked at <M> cards on <PT time> — amendment filed on <epic>`. Read back off the card's own thread before it is posted, so a pass that stopped part-way posts no second one.",

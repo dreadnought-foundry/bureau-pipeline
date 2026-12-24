@@ -219,6 +219,8 @@ import merge_gate  # noqa: E402
 # DRE-10713: the merge slot's pure readers (the waiting note's head) and the
 # current-main switch's one reading, so the sweep hands the slot on in a repo
 # that tests one pull request at a time against `main`.
+import merge_set  # noqa: E402
+import merge_set_run  # noqa: E402
 import merge_slot  # noqa: E402
 import order_sensitive_refresh  # noqa: E402
 # DRE-3236: ONE reading of "what did this merge touch" — the merged card's
@@ -16957,20 +16959,24 @@ MERGE_SLOT_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 _MERGE_SLOT_FINISHED = "completed"
 
 
+def _merge_declaration():
+    """The repo's `.github/bureau/merge-recheck.json`, as the wiring reads it."""
+    try:
+        with open(MERGE_RECHECK_DECLARATION, encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return order_sensitive_refresh.NO_DECLARATION
+    except (OSError, ValueError):
+        return order_sensitive_refresh.UNREADABLE
+
+
 def current_main_on() -> bool:
     """Whether this repo switches the current-main rule on: its checkout's
     `.github/bureau/merge-recheck.json` holds `"require_current_main": true`
     (`order_sensitive_refresh.current_main_on`, the wiring's own reading).
     Absent, `false`, a value that is not a boolean, or a file that cannot be
     read are all off — and off reads no slot at all."""
-    try:
-        with open(MERGE_RECHECK_DECLARATION, encoding="utf-8") as fh:
-            declaration = json.load(fh)
-    except FileNotFoundError:
-        declaration = order_sensitive_refresh.NO_DECLARATION
-    except (OSError, ValueError):
-        declaration = order_sensitive_refresh.UNREADABLE
-    return order_sensitive_refresh.current_main_on(declaration) is True
+    return order_sensitive_refresh.current_main_on(_merge_declaration()) is True
 
 
 def merge_slot_holder() -> dict:
@@ -17118,6 +17124,120 @@ def _hand_off(answer: dict) -> tuple[int | None, str]:
     return len(waiters), "none"
 
 
+def _checks_finished(number: int, head: str) -> str | None:
+    """When every gating check on `head` had finished, in words, whatever the
+    conclusions. None while one runs, before any has reported, and when they
+    could not be read."""
+    checks = _head_check_runs(head)
+    runs = _head_workflow_runs(head) if checks is not None else None
+    if checks is None or runs is None:
+        print(f"merge-slot holder: PR #{number} — the checks at {head[:8]} "
+              "could not be read; not sent on an unread head")
+        return None
+    counted, _ignored = merge_gate.gating_check_runs(checks, runs)
+    if not counted:
+        return None  # nothing has reported on this head yet
+    if any(c.get("status") != _MERGE_SLOT_FINISHED for c in counted) or any(
+            r.get("status") != _MERGE_SLOT_FINISHED for r in runs):
+        return None  # still running; the next pass looks again
+    finished = [c.get("completed_at") for c in counted if c.get("completed_at")]
+    last = max(finished, key=lambda at: datetime.fromisoformat(
+        at.replace("Z", "+00:00"))) if finished else None
+    return _pt(last) if last else "an unrecorded time"
+
+
+#: How often, and how far apart, a set that landed is sent to be finished.
+SET_FINISH_SENDS, SET_FINISH_MINUTES = 3, 10
+
+
+def _merge_sets(state: str, most: int, fields: str) -> list[dict]:
+    """The merge bot's own pull requests from this repository's `bot/merge-set`,
+    newest first. A fork may have a branch of that name, and `--head` lists its
+    pull request too, so `most` leaves room for others among them. `gh pr list`
+    spells an App author `app/<slug>`, which no person's login can be."""
+    listed = json.loads(gh_read(
+        "pr", "list", "--repo", REPO, "--state", state, "--head", merge_set.BRANCH,
+        "--limit", str(most), "--json", f"{fields},author,isCrossRepository") or "[]")
+    if not isinstance(listed, list):
+        raise ValueError(f"the listing is {type(listed).__name__}, not a list")
+    return [pr for pr in listed if pr["isCrossRepository"] is False
+            and (pr["author"] or {}).get("login") == f"app/{QA_BOT_LOGIN}"]
+
+
+def _send_set_back() -> str | None:
+    """Where the repo switches sets on (DRE-12939) and the holder is being tested
+    in one: send the set's own pull request to the gate once its checks finish,
+    and once more when it has run past its time, which the gate then drops. None
+    when there is no set, and the holder is looked at as before."""
+    if merge_set.set_size(_merge_declaration()) < 2:
+        return None
+    try:
+        sets = _merge_sets("open", 100, "number,headRefOid,createdAt,comments")
+        if not sets:
+            return None
+        pr = sets[0]
+        number, head = pr["number"], pr["headRefOid"]
+        made = datetime.fromisoformat(pr["createdAt"].replace("Z", "+00:00"))
+    except (ReconcileReadError, ValueError, KeyError, TypeError) as e:
+        print(f"merge-slot set: the set could not be read, so nothing is sent: {e}")
+        return "none"
+    minutes = (datetime.now(UTC) - made).total_seconds() / 60
+    if minutes > merge_set_run.LONGEST_MINUTES:
+        opener = f"🔁 {REGATE_KEY} @{head} for a merge set past its time:"
+        why = f"it has been tested for more than {merge_set_run.LONGEST_MINUTES} minutes"
+    else:
+        opener = f"🔁 {REGATE_KEY} @{head} for the merge set:"
+        why = ""
+    if _worker_line_opens(pr, opener):
+        return "none"  # sent once already
+    if not why:
+        when = _checks_finished(number, head)
+        if when is None:
+            return "none"
+        why = f"every gating check on it finished at {when}"
+    print(f"merge-slot set: PR #{number} @{head[:8]} sent to the merge gate — {why}")
+    if not _nudge(gate_workflow(), number):
+        return f"none — the dispatch for set #{number} failed"
+    _post_pr_note(number, f"{opener} {why}, so the merge gate looks at it again (DRE-12939).")
+    return f"dispatched #{number} (the holder's set)"
+
+
+def _said_at(pr: dict, wanted, *openers: str) -> str:
+    """When the newest comment by an author `wanted` accepts opened with one of
+    `openers`, or ""."""
+    return max((c.get("createdAt") or "" for c in pr.get("comments") or []
+                if wanted(c) and merge_gate.first_line(c.get("body") or "").startswith(openers)),
+               default="")
+
+
+def _finish_landed_sets() -> None:
+    """Where the repo switches sets on (DRE-12939): send the gate a set that landed and
+    was not finished, because its run stopped or GitHub was slow to mark a member. The
+    gate reads what landed from the merges on `main` and finishes each member once. Sent
+    `SET_FINISH_SENDS` times at most, `SET_FINISH_MINUTES` apart."""
+    if merge_set.set_size(_merge_declaration()) < 2:
+        return
+    try:
+        for pr in _merge_sets("all", 50, "number,headRefOid,comments"):
+            number, head = pr["number"], pr["headRefOid"]
+            landing = _said_at(pr, is_qa_bot_comment, merge_set_run.LANDING)
+            if not landing or _said_at(pr, is_qa_bot_comment, merge_set_run.OVER):
+                continue
+            opener = f"🔁 {REGATE_KEY} @{head} to finish a merge set:"
+            sent = sum(is_worker_pool_comment(c) and merge_gate.first_line(
+                c.get("body") or "").startswith(opener) for c in pr.get("comments") or [])
+            last = max(landing, _said_at(pr, is_worker_pool_comment, opener))
+            age = datetime.now(UTC) - datetime.fromisoformat(last.replace("Z", "+00:00"))
+            if sent >= SET_FINISH_SENDS or age < timedelta(minutes=SET_FINISH_MINUTES):
+                continue
+            if _nudge(gate_workflow(), number):
+                _post_pr_note(number, (
+                    f"{opener} it began to land and was not finished, so the merge gate looks "
+                    f"at it again, {sent + 1} of {SET_FINISH_SENDS} (DRE-12939)."))
+    except (ReconcileReadError, ValueError, KeyError, TypeError) as e:
+        print(f"merge-slot set: the sets that landed could not be read: {e}")
+
+
 def _send_holder_back(answer: dict) -> str:
     """The slot is held fresh: send the holder back to the gate once every
     gating check on its current head has finished, whatever the
@@ -17140,25 +17260,16 @@ def _send_holder_back(answer: dict) -> str:
         print(f"merge-slot holder: PR #{number} is not an open pull request "
               "on a branch the gate evaluates — not sent")
         return "none"
-    if _worker_line_opens(pr, _merge_slot_holder_opener(head),
-                          _regate_receipt_opener(head)):
+    openers = _merge_slot_holder_opener(head), _regate_receipt_opener(head)
+    # Its set ended after it was last sent (DRE-12939): it is due its own turn again.
+    set_ended = _said_at(pr, is_qa_bot_comment,
+                         merge_set_run.DROPPED + head, merge_set_run.ALONE + head)
+    if _worker_line_opens(pr, *openers) and not (
+            set_ended > _said_at(pr, is_worker_pool_comment, *openers)):
         return "none"  # sent back once already for this head
-    checks = _head_check_runs(head)
-    runs = _head_workflow_runs(head) if checks is not None else None
-    if checks is None or runs is None:
-        print(f"merge-slot holder: PR #{number} — the checks at {head[:8]} "
-              "could not be read; not sent on an unread head")
+    when = _checks_finished(number, head)
+    if when is None:
         return "none"
-    counted, _ignored = merge_gate.gating_check_runs(checks, runs)
-    if not counted:
-        return "none"  # nothing has reported on this head yet
-    if any(c.get("status") != _MERGE_SLOT_FINISHED for c in counted) or any(
-            r.get("status") != _MERGE_SLOT_FINISHED for r in runs):
-        return "none"  # still running; the next pass looks again
-    finished = [c.get("completed_at") for c in counted if c.get("completed_at")]
-    last = max(finished, key=lambda at: datetime.fromisoformat(
-        at.replace("Z", "+00:00"))) if finished else None
-    when = _pt(last) if last else "an unrecorded time"
     print(f"merge-slot holder: PR #{number} @{head[:8]} sent back to the merge "
           f"gate — its checks on this head finished at {when}")
     if not _nudge(gate_workflow(), number):
@@ -17190,6 +17301,7 @@ def hand_merge_slot() -> None:
         print("merge-slot: the current-main switch is off in this repo — the "
               "merge slot is not read")
         return
+    _finish_landed_sets()
     answer = merge_slot_holder()
     says = _merge_slot_says(answer)
     holder = answer.get("holder")
@@ -17202,7 +17314,8 @@ def hand_merge_slot() -> None:
               "holder is stale could not be read; nothing is dispatched this pass")
         return
     if holder != "none" and not answer.get("stale"):
-        print(f"merge-slot: {says}, waiting not counted, {_send_holder_back(answer)}")
+        print(f"merge-slot: {says}, waiting not counted, "
+              f"{_send_set_back() or _send_holder_back(answer)}")
         return
     waiting, dispatched = _hand_off(answer)
     count = "waiting not counted" if waiting is None else f"{waiting} waiting"

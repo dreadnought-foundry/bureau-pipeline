@@ -85,6 +85,10 @@ TRUSTED = {"agent/", "repair/", "dependabot/", "bot/standards-sync",
 #: onboarding family (DRE-8658). The step re-checks its suffix as a slug, and
 #: the sweep owns it already through the `bot/onboard` entry's prefix match.
 GATE_TRUSTED = TRUSTED | {"bot/onboard-"}
+#: The event filter alone also names a merge set's own branch (DRE-12939), so its finished
+#: checks wake the gate. It is on neither branch list: the script lands it or takes it apart
+#: before the `case`, and nothing merges it as a pull request of the pipeline's own.
+SET_BRANCH = "bot/merge-set"
 
 #: The historical records the card names, never edited. Each one may keep
 #: naming the retired branch and the retired files, and nothing else may.
@@ -212,7 +216,7 @@ def test_the_merge_script_case_is_exactly_the_trusted_list():
 def test_the_gates_event_filter_names_only_the_literal_bot_branches():
     condition = _doc("merge-gate.yml")["jobs"]["evaluate"]["if"]
     assert set(re.findall(r"head_branch == '([^']+)'", condition)) == {
-        "bot/standards-sync", "bot/onboard", "bot/test-durations"}
+        "bot/standards-sync", "bot/onboard", "bot/test-durations", SET_BRANCH}
 
 
 def test_the_gates_event_filter_prefixes_add_only_the_onboarding_family():
@@ -222,7 +226,13 @@ def test_the_gates_event_filter_prefixes_add_only_the_onboarding_family():
         r"startsWith\(github\.event\.workflow_run\.head_branch, '([^']+)'\)",
         condition)) == {"agent/", "repair/", "dependabot/", "bot/onboard-"}
     assert (set(re.findall(r"head_branch == '([^']+)'", condition))
-            | {"agent/", "repair/", "dependabot/", "bot/onboard-"}) == GATE_TRUSTED
+            | {"agent/", "repair/", "dependabot/", "bot/onboard-"}) == GATE_TRUSTED | {SET_BRANCH}
+
+
+def test_a_merge_sets_branch_is_on_no_list_that_merges_a_branch():
+    assert not _admits(_gate_pattern(), SET_BRANCH)
+    assert not _admits(_script_pattern(), SET_BRANCH)
+    assert not reconcile.pipeline_owns(SET_BRANCH)
 
 
 def test_the_sweeps_trusted_list_is_exactly_the_trusted_list():

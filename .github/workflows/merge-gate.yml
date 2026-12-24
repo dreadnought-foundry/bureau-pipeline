@@ -138,6 +138,14 @@ on:
           and not actually pinned (DRE-2026).
         type: string
         required: true
+      gate_minutes:
+        description: >-
+          The longest one evaluation may run. A repo that switches merge sets on
+          passes 30 (DRE-12939): a set is four decisions and four merges
+          finished. Every other repo leaves it out and keeps 10.
+        type: number
+        required: false
+        default: 10
     secrets:
       ANTHROPIC_API_KEY:
         required: false
@@ -355,6 +363,7 @@ jobs:
          github.event.workflow_run.head_branch == 'bot/standards-sync' ||
          github.event.workflow_run.head_branch == 'bot/onboard' ||
          startsWith(github.event.workflow_run.head_branch, 'bot/onboard-') ||
+         github.event.workflow_run.head_branch == 'bot/merge-set' ||
          github.event.workflow_run.head_branch == 'bot/test-durations') &&
         ((needs.resolve.result == 'skipped' &&
           github.event.workflow_run.pull_requests[0].number) ||
@@ -362,7 +371,7 @@ jobs:
           needs.resolve.outputs.pr != ''))))
     # LIGHT, same as `resolve` above (DRE-10979).
     runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
-    timeout-minutes: 10
+    timeout-minutes: ${{ inputs.gate_minutes }}
     # One group per PR, whatever woke the gate — the CI leg, the verdict
     # leg, and a dispatch all land here (DRE-2508). The key is the PR NUMBER
     # from whichever place this event carries it: the lookup's answer when

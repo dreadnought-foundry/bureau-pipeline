@@ -494,11 +494,29 @@ class TheScriptTest(unittest.TestCase):
 
     def test_the_guard_comes_after_proceed_and_before_the_advance_and_the_merge(self):
         proceed = self.code_index(lambda ln: '[ "$REFRESH" = "proceed" ]' in ln)[0]
-        advance = self.code_index(lambda ln: "linear_ops.py advance" in ln)[0]
+        # The merge's own advance: the one before it finishes a member of a set (DRE-12939).
+        advance = self.code_index(lambda ln: "linear_ops.py advance" in ln, proceed)[0]
         merge = self.code_index(lambda ln: "gh pr merge" in ln)[0]
         between = [g for g in self.guard_calls() if proceed < g < advance]
         self.assertEqual(len(between), 1, self.guard_calls())
         self.assertLess(advance, merge)
+
+    def test_the_only_other_card_move_finishes_a_set_that_has_landed(self):
+        """Ahead of the guard, a card moves only where the script finishes a member of a set
+        whose commit `main` is already on (DRE-12939), and that block ends the run."""
+        proceed = self.code_index(lambda ln: '[ "$REFRESH" = "proceed" ]' in ln)[0]
+        early = [i for i in self.code_index(
+            lambda ln: "linear_ops.py advance" in ln or ln.strip() == "set_member_moves_its_card")
+            if i < proceed]
+        start = self.code_index(lambda ln: ln == 'if [ "$MERGE_SET_MODE" = finish ]; then')
+        self.assertEqual(len(start), 1, start)
+        end = self.code_index(lambda ln: ln == "fi", start[0])[0]
+        self.assertEqual(len(early), 1, early)
+        self.assertTrue(start[0] < early[0] < end, (start, early, end))
+        self.assertEqual(self.code[end - 1].strip(), "merged")
+        opens = self.code_index(lambda ln: ln.startswith("merged() {"))[0]
+        closes = self.code_index(lambda ln: ln == "}", opens)[0]
+        self.assertEqual(self.code[closes - 1].strip(), "exit 0")
 
     def test_the_guard_dispatches_exactly_as_the_conflict_arm_does(self):
         """The same stub per repo (self-agent-fix.yml here, DRE-2056), the
