@@ -37,7 +37,9 @@ SCRIPT = ROOT / "scripts" / "evaluate_and_merge.sh"
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+import check_before_merge  # noqa: E402
 import step_shell  # noqa: E402
+import test_merge_gate_prelaunch as gate_world  # noqa: E402
 from test_merge_gate_draft_scenario import (  # noqa: E402
     BRANCH, DRAFT_REFUSAL, GH_STUB, HEAD, HUMAN_MARK, PR, QA_LOGIN, REPO,
     WORKER_LOGIN,
@@ -230,6 +232,94 @@ class TheFileRunsAsAFileTest(unittest.TestCase):
     def test_it_leaves_one_note_on_the_pull_request(self):
         notes = [c["body"] for c in self.comments if HUMAN_MARK in c["body"]]
         self.assertEqual(len(notes), 1, self.comments)
+
+
+class ACardMarkedForACheckBeforeMergeTest(unittest.TestCase):
+    """DRE-11687: the script, by path, on a pull request the gate decided to merge.
+    The card's label and who marked the pull request ready are what differ."""
+
+    LIVE, PRELAUNCH = {}, {"main": gate_world.PRELAUNCH_TEXT}
+
+    def gate(self, *, ready=(), labels=check_before_merge.LABEL, release=None, seed=None,
+             env=None, **more):
+        release = self.LIVE if release is None else release
+        fx = {**gate_world.fixture(release=release), "ready_marks": ready, **more}
+        if seed is None:
+            seed = () if release is self.PRELAUNCH else (gate_world.APPROVE_HEAD,)
+        return gate_world.run_gate(fx, seed=seed, env={"CARD_LABELS": labels, **(env or {})})
+
+    def held(self, gate):
+        self.assertEqual(gate.proc.returncode, 0, gate.explain())
+        self.assertEqual(gate.decision(), "hold", gate.explain())
+        self.assertEqual(gate.merges, [], gate.explain())
+        [note] = gate.notes("⏸️ Merge gate: declined @")
+        first = note["body"].splitlines()[0]
+        for words in (check_before_merge.LABEL, "draft", "mark it ready", "take the label off"):
+            self.assertIn(words, first)
+
+    def merged(self, gate):
+        self.assertEqual(gate.decision(), "merge", gate.explain())
+        self.assertEqual(len(gate.merges), 1, gate.explain())
+
+    def test_one_nobody_has_checked_is_held_in_either_stage(self):
+        for stage, release in (("live", self.LIVE), ("prelaunch", self.PRELAUNCH)):
+            for how, ready in (("never a draft", ()), ("marked ready by a bot", ("Bot",))):
+                with self.subTest(stage=stage, how=how):
+                    self.held(self.gate(ready=ready, release=release))
+
+    def test_one_a_person_marked_ready_merges_in_either_stage(self):
+        for release in (self.LIVE, self.PRELAUNCH):
+            with self.subTest(release=release):
+                self.merged(self.gate(ready=("Bot", "User"), release=release))
+
+    def test_label_off_merges_and_asks_nothing_of_the_timeline(self):
+        for release in (self.LIVE, self.PRELAUNCH):
+            with self.subTest(release=release):
+                gate = self.gate(labels="agent:engineer", release=release)
+                self.merged(gate)
+                self.assertFalse([c for c in gate.calls if "READY_FOR_REVIEW_EVENT" in str(c)])
+
+    def test_an_unreadable_label_or_timeline_waits_and_the_log_says_why(self):
+        for more, why in (({"labels": "unreadable"}, "labels could not be read"),
+                          ({"ready_marks": "unreadable"}, "could not be read from GitHub")):
+            for release in (self.LIVE, self.PRELAUNCH):
+                with self.subTest(why=why, release=release):
+                    gate = self.gate(release=release, **more)
+                    self.assertEqual(gate.proc.returncode, 0, gate.explain())
+                    self.assertEqual(gate.decision(), "wait", gate.explain())
+                    self.assertIn(why, gate.proc.stdout)
+                    self.assertEqual(gate.merges, [], gate.explain())
+                    self.assertEqual(gate.notes("⏸️"), [])
+
+    def test_a_question_that_crashes_waits(self):
+        gate = self.gate(ready=("User",), labels="crash")
+        self.assertEqual(gate.decision(), "wait", gate.explain())
+        self.assertEqual(gate.merges, [], gate.explain())
+
+    def test_a_merge_set_is_answered_the_same(self):
+        """`merge_set_run.py` asks this script about each member with
+        MERGE_SET_MODE=check, and lands only a set whose every answer is `merge`."""
+        for ready, answer in (((), "hold"), (("Bot",), "hold"), (("User",), "merge")):
+            with self.subTest(ready=ready), tempfile.TemporaryDirectory() as td:
+                says = Path(td) / "says"
+                gate = self.gate(ready=ready, env={
+                    "MERGE_SET_MODE": "check", "MERGE_SET_SAYS": str(says),
+                    "MERGE_SET_FACTS": str(Path(td) / "facts")})
+                self.assertEqual(says.read_text().strip(), answer, gate.explain())
+                self.assertEqual(gate.merges, [])
+
+    def test_a_branch_that_is_no_cards_build_is_not_asked_about(self):
+        for branch in ("repair/DRE-10719-red-main", "bot/standards-sync"):
+            with self.subTest(branch=branch):
+                fx = gate_world.fixture(release=self.LIVE, headRefName=branch)
+                gate = gate_world.run_gate(fx, seed=(gate_world.APPROVE_HEAD,),
+                                           env={"CARD_LABELS": check_before_merge.LABEL})
+                self.merged(gate)
+
+    def test_the_header_says_so(self):
+        what, history = "\n".join(header()).split("Incident history", 1)
+        self.assertIn("check_before_merge.py gate", what)
+        self.assertRegex(history, r"DRE-11687(?!\d)")
 
 
 if __name__ == "__main__":

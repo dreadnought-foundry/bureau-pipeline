@@ -48,6 +48,7 @@ SCRIPT = ROOT / "scripts" / "evaluate_and_merge.sh"
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from gate_card_labels import answers_labels  # noqa: E402
 import merge_gate  # noqa: E402
 from test_check_runs_read_is_whole import pages, runs_143  # noqa: E402
 
@@ -278,11 +279,11 @@ class Run:
 
 # A stand-in for linear_ops.py that logs every card write and touches no
 # network, for the runs whose branch names a card (DRE-6195).
-LINEAR_STUB = r'''#!/usr/bin/env python3
+LINEAR_STUB = answers_labels(r'''#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["LINEAR_LOG"], "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\n")
-'''
+''')
 
 
 def _shadow_pipeline(td: Path) -> None:

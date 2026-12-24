@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.setdefault("LINEAR_API_KEY", "test-key")
 
+import check_before_merge  # noqa: E402
 import deliver_rescue  # noqa: E402
 
 CARD = "DRE-6833"
@@ -72,6 +73,22 @@ if argv[:2] == ["pr", "list"]:
     print(json.dumps(rows))
 elif argv[:2] == ["pr", "create"]:
     print(fx.get("created", ""))
+elif argv[:2] == ["api", "graphql"]:
+    # Who marked it ready (DRE-11687): the fixture's actor types, newest last.
+    if fx.get("timeline_fails"):
+        sys.stderr.write("HTTP 502\\n")
+        sys.exit(1)
+    print(json.dumps({"data": {"repository": {"pullRequest": {
+        "state": "OPEN", "isDraft": fx.get("draft", False), "timelineItems": {"nodes": [
+            {"actor": {"__typename": t, "login": "x"}} for t in fx.get("ready", [])[-1:]]}}}}}))
+elif argv[:2] == ["pr", "ready"]:
+    if fx.get("undo_fails"):
+        sys.stderr.write("HTTP 403: refused\\n")
+        sys.exit(1)
+    fx["draft"] = "--undo" in argv
+    json.dump(fx, open(os.environ["GH_FIXTURE"], "w", encoding="utf-8"))
+elif argv[:2] == ["pr", "view"]:
+    print(json.dumps({"isDraft": fx.get("draft", False)}))
 sys.exit(0)
 '''
 
@@ -213,10 +230,13 @@ class _Rescue:
         self.git("checkout", "-q", AGENT_BRANCH)
         return tip
 
-    def answer(self, rows, *, fail: bool = False, filler: int = 0):
+    def answer(self, rows, *, fail: bool = False, filler: int = 0, **more):
         self.fixture.write_text(json.dumps(
             {"fail": fail, "rows": rows, "filler": filler,
-             "created": NEW_PR_URL}))
+             "created": NEW_PR_URL, **more}))
+
+    def is_draft(self) -> bool:
+        return json.loads(self.fixture.read_text()).get("draft", False)
 
     def gh_calls(self) -> list[list[str]]:
         return [json.loads(line) for line in self.gh_log.read_text().splitlines()]
@@ -239,6 +259,10 @@ class _BuildRunCase(unittest.TestCase):
         self.r = _Rescue(self.td)
         self.posted: list[str] = []
         self.calls: list[list[str]] = []
+        #: The card's label (DRE-11687): True, False, or the error a read raises.
+        self.labeled: object = False
+        self.told: list[tuple] = []
+        self.failures: list[str] = []
         env = mock.patch.dict(os.environ, {
             "PATH": f"{self.r.bin}{os.pathsep}{os.environ['PATH']}",
             "GH_LOG": str(self.r.gh_log), "GH_FIXTURE": str(self.r.fixture),
@@ -259,6 +283,20 @@ class _BuildRunCase(unittest.TestCase):
             patcher = mock.patch.object(deliver_rescue, target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        for target, value in (
+            ("read_label", self.read_label),
+            ("announce", lambda card, number: self.told.append((card, str(number)))),
+            ("report_failure", lambda card, why: self.failures.append(why)),
+        ):
+            patcher = mock.patch.object(check_before_merge, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def read_label(self, card):
+        self.assertEqual(card, CARD)
+        if isinstance(self.labeled, Exception):
+            raise self.labeled
+        return self.labeled
 
     def apply(self) -> int:
         return deliver_rescue.main([
@@ -556,6 +594,109 @@ class AClosedPullRequestIsNotAlreadyUp(_BuildRunCase):
 
     def test_closed(self):
         self._not_open("CLOSED")
+
+
+# --------------------------------------------------------------------------
+# 5. a card marked `check-before-merge` (DRE-11687)
+# --------------------------------------------------------------------------
+class ACardMarkedForACheckBeforeMerge(_BuildRunCase):
+    UNREAD = check_before_merge.Unreadable("Linear said 502")
+
+    def test_a_labeled_cards_pull_request_opens_as_a_draft(self):
+        self.labeled = True
+        self.assertEqual(self.apply(), 0, self.calls)
+        self.assertIn("--draft", self.r.pr_creates()[0])
+        self.assertEqual(self.told, [(CARD, "998")])
+
+    def test_an_unreadable_label_opens_a_draft(self):
+        self.labeled = self.UNREAD
+        self.assertEqual(self.apply(), 0, self.calls)
+        self.assertIn("--draft", self.r.pr_creates()[0])
+        # Not told it waits for a check: nobody knows that it does.
+        self.assertEqual(self.told, [])
+
+    def test_an_unlabeled_cards_opens_ready(self):
+        self.assertEqual(self.apply(), 0, self.calls)
+        self.assertNotIn("--draft", self.r.pr_creates()[0])
+        self.assertEqual((self.told, self.failures), ([], []))
+
+
+class ALabeledCardsOpenPullRequest(_BuildRunCase):
+    """Found with the work on it, added to, or the rescued delivery's own from an
+    earlier run: ready and unchecked, it is made a draft in each."""
+
+    def setUp(self):
+        super().setUp()
+        self.labeled = True
+
+    def _carries(self, branch=AGENT_BRANCH, **more):
+        self.r.push_the_same_work_under_new_shas(branch)
+        self.r.answer([_row(OPEN_PR, branch)], **more)
+
+    def _lacks(self, **more):
+        self.r.push_other_work(AGENT_BRANCH)
+        self.r.answer([_row(OPEN_PR, AGENT_BRANCH)], **more)
+
+    def _own(self, **more):
+        self.r.answer([_row(OPEN_PR, deliver_rescue.delivery_branch(CARD))], **more)
+
+    def test_ready_and_unchecked_is_made_a_draft(self):
+        for lay_out in (self._carries, self._lacks, self._own):
+            for ready in ([], ["Bot"]):
+                with self.subTest(lay_out=lay_out.__name__, ready=ready):
+                    self.setUp()
+                    getattr(self, lay_out.__name__)(ready=ready)
+                    self.assertEqual(self.apply(), 0, self.calls)
+                    self.assertTrue(self.r.is_draft())
+                    self.assertEqual(self.told, [(CARD, str(OPEN_PR))])
+                    self.assertEqual(self.r.pr_creates(), [])
+
+    def test_one_a_person_marked_ready_is_left_alone(self):
+        for lay_out in (self._carries, self._lacks, self._own):
+            with self.subTest(lay_out=lay_out.__name__):
+                self.setUp()
+                getattr(self, lay_out.__name__)(ready=["Bot", "User"])
+                self.assertEqual(self.apply(), 0, self.calls)
+                self.assertFalse(self.r.is_draft())
+                self.assertEqual(self.told, [])
+
+    def test_an_unlabeled_or_unreadable_cards_is_left_alone(self):
+        """Unreadable opens nothing here, so it changes nothing: the merge gate waits
+        on the label by itself."""
+        for labeled in (False, ACardMarkedForACheckBeforeMerge.UNREAD):
+            with self.subTest(labeled=labeled):
+                self.setUp()
+                self.labeled = labeled
+                self._carries()
+                self.assertEqual(self.apply(), 0, self.calls)
+                self.assertFalse(self.r.is_draft())
+                self.assertEqual(self.told, [])
+
+    def test_a_repair_branch_is_not_the_cards_build(self):
+        self._carries(branch=f"repair/{CARD}-red-main")
+        self.assertEqual(self.apply(), 0, self.calls)
+        self.assertFalse(self.r.is_draft())
+
+    def test_a_draft_that_could_not_be_made_is_said_and_the_delivery_stands(self):
+        for more in ({"undo_fails": True}, {"timeline_fails": True}):
+            with self.subTest(more=more):
+                self.setUp()
+                self._lacks(**more)
+                self.assertEqual(self.apply(), 0, self.calls)
+                self.assertEqual(len(self.failures), 1)
+                self.assertIn(f"#{OPEN_PR}", self.failures[0])
+                self.receipt()
+
+    def test_a_fix_runs_replay_onto_it_does_the_same(self):
+        """A fix run's patch lands on the pull request it was fixing."""
+        before = self.r.push_other_work(AGENT_BRANCH)
+        self.r.answer([_row(OPEN_PR, AGENT_BRANCH)])
+        (self.r.patch.parent / f"rescue-{CARD}.target.json").write_text(json.dumps(
+            {"card": CARD, "branch": AGENT_BRANCH, "head": self.r.head,
+             "remote_head": before}))
+        self.assertEqual(self.apply(), 0, self.calls)
+        self.assertTrue(self.r.is_draft())
+        self.assertEqual(self.told, [(CARD, str(OPEN_PR))])
 
 
 if __name__ == "__main__":
