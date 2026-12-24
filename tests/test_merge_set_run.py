@@ -32,6 +32,16 @@ GREEN = [{"name": "CI", "status": "completed", "conclusion": "success"}]
 RED = [{"name": "CI", "status": "completed", "conclusion": "failure"},
        {"name": "Lint", "status": "completed", "conclusion": "success"}]
 RUNNING = [{"name": "CI", "status": "in_progress", "conclusion": None}]
+#: The two checks GitHub has on a card's pull request and never on a set, as the sandbox's own
+#: pull requests show them. The critic's is posted by the worker App, outside any workflow run.
+#: The Verifier's is a job that runs on `agent/` branches only.
+REVIEWED = {"name": "QA critic review", "status": "completed", "conclusion": "success",
+            "app": {"slug": "agent-bureau-bot"}, "check_suite": {"id": 7000}}
+VERIFIED = {"name": "call / verify", "status": "completed", "conclusion": "success",
+            "app": {"slug": "github-actions"}, "check_suite": {"id": 7001}}
+VERIFY_RUN = {"id": 1, "check_suite_id": 7001, "path": ".github/workflows/verify.yml",
+              "event": "pull_request", "status": "completed", "conclusion": "success"}
+MEMBER = [*GREEN, REVIEWED, VERIFIED]
 
 
 class Hub:
@@ -41,7 +51,7 @@ class Hub:
         self.count = 0
         self.commits, self.refs, self.pulls = {}, {}, {}
         self.files, self.notes, self.checks = {}, {}, {}
-        self.runs: list | None = []
+        self.runs: list | None = [VERIFY_RUN]
         self.conflicts, self.broken, self.writes = set(), set(), []
         self.unmarked: set = set()
         self.edited: dict = {}  # a comment's id, and when it was edited
@@ -65,7 +75,7 @@ class Hub:
             "head": {"sha": head, "ref": branch, "repo": {"full_name": REPO}},
             "base": {"ref": "main"}}
         self.files[number] = [{"filename": p} for p in (paths or (f"src/{number}.py",))]
-        self.notes[number], self.checks[head] = [], GREEN
+        self.notes[number], self.checks[head] = [], MEMBER
         if waiting:
             self.say(number, merge_slot.waiting_note(head, 1))
         return head
@@ -673,6 +683,21 @@ def test_a_review_that_arrives_while_the_set_lands_is_heard(hub, gate):
     assert len(hub.said(3, run.ALONE)) == 1
 
 
+def test_a_failed_verification_that_arrives_then_is_heard_too(hub, gate):
+    pull, tip = formed(hub, gate, 3, 7)
+    start, ask = hub.refs["main"], gate.check
+    hub.checks[tip] = GREEN
+
+    def check(number):
+        if number == 7:
+            hub.say(3, f"🧪 QA Verifier — VERDICT: FAIL @{hub.pulls[3]['head']['sha']}")
+            gate.answers[3] = "hold"
+        return ask(number)
+    gate.check = check
+    nothing_landed(hub, pull, land(hub, gate, pull), start)
+    assert gate.checked == [9, 3, 7, 3]
+
+
 def test_an_approval_that_arrives_then_changes_nothing(hub, gate):
     pull, tip = formed(hub, gate, 3)
     hub.checks[tip], ask = GREEN, gate.check
@@ -726,6 +751,42 @@ def test_a_check_the_set_left_out_sends_its_members_alone(hub, gate, on_the_set)
     nothing_landed(hub, pull, answer, start)
     assert "Lint" in answer["reason"]
     assert form(hub, gate)["set"] == "none"
+
+
+@pytest.mark.parametrize("on_the_set", [GREEN, [*GREEN, {**VERIFIED, "conclusion": "skipped"}]])
+def test_a_members_own_review_and_verification_are_not_asked_of_the_set(hub, gate, on_the_set):
+    """The gate reads both on each member. Neither ever runs on a set."""
+    pull, tip = formed(hub, gate, 3)
+    assert {c["name"] for c in hub.checks[hub.pulls[3]["head"]["sha"]]} == {
+        "CI", "QA critic review", "call / verify"}
+    hub.checks[tip] = on_the_set
+    assert land(hub, gate, pull)["set"] == "landed"
+    assert gate.checked == [9, 3], "each member's own were read, by the gate's own decision"
+
+
+ANOTHER = {**VERIFY_RUN, "id": 2, "check_suite_id": 7002, "path": ".github/workflows/ci.yml"}
+
+
+@pytest.mark.parametrize("like", [
+    {**REVIEWED, "app": {"slug": "github-actions"}},
+    {**REVIEWED, "app": {"slug": "agent-bureau-bot-2"}},
+    {**REVIEWED, "app": None},
+    {**REVIEWED, "name": "QA critic review 2"},
+    {**VERIFIED, "app": {"slug": "agent-bureau-bot"}},
+    {**VERIFIED, "check_suite": {"id": 7002}},
+    {**VERIFIED, "check_suite": None},
+    {**VERIFIED, "name": "call / verify more"},
+], ids=["a job of that name", "another App", "no App", "another name", "the wrong App",
+        "another workflow", "no workflow", "another job"])
+def test_a_check_that_only_looks_like_one_of_the_two_still_counts(hub, gate, like):
+    pull, tip = formed(hub, gate, 3)
+    start = hub.refs["main"]
+    hub.runs = [VERIFY_RUN, ANOTHER]
+    hub.checks[hub.pulls[3]["head"]["sha"]] = [*GREEN, like]
+    hub.checks[tip] = GREEN
+    answer = land(hub, gate, pull)
+    nothing_landed(hub, pull, answer, start)
+    assert like["name"] in answer["reason"]
 
 
 def test_a_check_skipped_on_both_is_no_matter(hub, gate):

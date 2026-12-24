@@ -434,18 +434,42 @@ class GitHub:
         return [c for c in self.now["commits"]
                 if self.contains(sha, c) and not self.contains(other, c)]
 
+    def own_checks(self, sha):
+        """The two checks a card's pull request has and a set never does. The critic posts one
+        itself, outside any workflow run, on the commit its verdict names. The Verifier's job
+        runs on `agent/` branches, and is skipped on any other."""
+        pull = next((p for n, p in self.now["pulls"].items() if self.head(n) == sha), None)
+        if pull is None or not self.now["runs"].get(sha):
+            return []
+        cards = pull["branch"].startswith("agent/")
+        found = [{"id": 1000, "name": "call / verify", "status": "completed",
+                  "conclusion": "success" if cards else "skipped", "head_sha": sha,
+                  "completed_at": self.clock, "app": {"slug": "github-actions"},
+                  "check_suite": {"id": 1000}}]
+        said = [c["body"].splitlines()[0] for c in pull["comments"]
+                if c["body"].startswith("🔎 QA Critic — VERDICT: ") and f"@{sha}" in c["body"]]
+        if said:
+            found.append({**found[0], "id": 1001, "name": "QA critic review",
+                          "conclusion": "success" if "APPROVE" in said[-1] else "failure",
+                          "app": {"slug": "agent-bureau-bot"}, "check_suite": {"id": 1001}})
+        return found
+
     def check_runs(self, given, sha):
         sha = self.now["branches"].get(sha, sha)
         runs = [{"id": i, "name": "Test", "status": "completed", "conclusion": ended,
                  "head_sha": sha, "completed_at": self.clock, "app": {"slug": "ci"},
                  "check_suite": {"id": i}}
-                for i, ended in enumerate(self.now["runs"].get(sha, []), 1)]
+                for i, ended in enumerate(self.now["runs"].get(sha, []), 1)] + self.own_checks(sha)
         return {"total_count": len(runs), "check_runs": a_page(runs, given)}
 
     def workflow_runs(self, given):
         runs = [{"id": i, "check_suite_id": i, "status": "completed", "conclusion": ended,
                  "event": "pull_request", "created_at": self.clock, "path": ".github/workflows/ci.yml"}
                 for i, ended in enumerate(self.now["runs"].get(given["head_sha"], []), 1)]
+        runs += [{"id": c["id"], "check_suite_id": c["id"], "status": "completed",
+                  "conclusion": c["conclusion"], "event": "pull_request", "created_at": self.clock,
+                  "path": ".github/workflows/verify.yml"}
+                 for c in self.own_checks(given["head_sha"]) if c["name"] == "call / verify"]
         return {"total_count": len(runs), "workflow_runs": a_page(runs, given)}
 
     def wake(self, given):

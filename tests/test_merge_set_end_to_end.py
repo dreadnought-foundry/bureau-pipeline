@@ -37,6 +37,10 @@ def reject(head):
     return f"🔎 QA Critic — VERDICT: REQUEST_CHANGES @{head}"
 
 
+def fail_verification(head):
+    return f"🧪 QA Verifier — VERDICT: FAIL @{head}"
+
+
 class Repo(World):
     """The gate's own test repo, with its `gh` answered from one world for every pull request."""
 
@@ -234,6 +238,23 @@ class RealGateTest(unittest.TestCase):
     def test_a_reviewer_rejects_a_member_while_the_set_is_tested(self):
         repo = self.four_waiting()
         repo.do("say", 4, reject(repo.github.head(4)))
+        self.nothing_lands_and_the_next_set_leaves_it_out(repo, 4)
+
+    def test_a_members_review_is_gone_when_the_set_lands(self):
+        """Its review check is gone with it, and the set never had one to compare. Only the
+        gate's own read of the member's review stops this."""
+        repo = self.four_waiting()
+        world = repo.github
+        said = world.pull(4)["comments"]
+        said[:] = [c for c in said if not c["body"].startswith("🔎 QA Critic")]
+        world.save()
+        self.nothing_lands_and_the_next_set_leaves_it_out(repo, 4)
+
+    def test_a_members_verification_fails_while_the_set_is_tested(self):
+        """The Verifier's job is green when its verdict is FAIL, so only the gate's own read of
+        the verdict stops this."""
+        repo = self.four_waiting()
+        repo.do("say", 4, fail_verification(repo.github.head(4)))
         self.nothing_lands_and_the_next_set_leaves_it_out(repo, 4)
 
     def test_a_members_own_checks_go_red_while_the_set_is_tested(self):
