@@ -17842,10 +17842,52 @@ def _nothing_to_fix_before_red(comment: dict, red_since: datetime | None) -> boo
     return posted.tzinfo is not None and posted < red_since
 
 
-def dependabot_receipt_count(pr: dict) -> int:
+def dependabot_receipt_count(pr: dict, since: str = "") -> int:
     """The DEPENDABOT_RECEIPT_CAP's per-sha count (DRE-2071) — see
-    _worker_receipt_count for the counting discipline."""
-    return _worker_receipt_count(pr, DEPENDABOT_DISPATCH_TAG)
+    _worker_receipt_count for the counting discipline. Receipts posted before
+    `since` (`_marked_ready_at`) are not counted (DRE-13327); one whose time
+    is missing is."""
+    return _worker_receipt_count(
+        pr, DEPENDABOT_DISPATCH_TAG,
+        by=lambda c: is_worker_bot_comment(c)
+        and not (c.get("createdAt") and c["createdAt"] < since))
+
+
+#: When a pull request was last taken out of draft.
+_READY_TIMELINE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT], last: 1) {
+        nodes { ... on ReadyForReviewEvent { createdAt } }
+      }
+    }
+  }
+}
+"""
+
+
+def _marked_ready_at(number: int) -> str:
+    """When the pull request was last marked ready for review, or "" when it
+    never was (DRE-13327). ISO-8601 UTC, the comments' own clock, so the two
+    compare as text. Raises ReconcileReadError when the answer cannot be read:
+    "never" would charge a ready head for the receipts it earned as a draft."""
+    owner, _, name = REPO.partition("/")
+    out = gh_read("api", "graphql", "-f", f"query={_READY_TIMELINE_QUERY}",
+                  "-f", f"owner={owner}", "-f", f"name={name}",
+                  "-F", f"number={number}")
+    try:
+        data = json.loads(out or "{}")
+        if data.get("errors"):
+            raise ReconcileReadError(f"PR #{number}'s ready-mark read answered errors")
+        nodes = data["data"]["repository"]["pullRequest"]["timelineItems"]["nodes"]
+        at = nodes[-1]["createdAt"] if len(nodes) else ""
+        if not isinstance(at, str):
+            raise TypeError(f"createdAt is {type(at).__name__}, not text")
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise ReconcileReadError(
+            f"PR #{number}'s ready mark answered an unreadable shape ({e})") from e
+    return at
 
 
 def _review_dispatch_in_flight() -> bool:
@@ -17947,8 +17989,11 @@ def review_dependabot_prs() -> None:
     skipped: dependabot rebases its own conflicts, which re-arms the new
     head. DRAFTS are skipped (DRE-13327), before their receipts are counted:
     the reviewer skips a draft by design, so a missing verdict on one is not
-    a crash. A missing flag reads as not a draft, as in qa-review.yml, and a
-    draft marked ready is dispatched from the next sweep."""
+    a crash. A missing flag reads as not a draft, as in qa-review.yml. A
+    draft marked ready keeps its head, so only the receipts posted since it
+    was last marked ready count: it starts with a fresh budget. When that
+    time cannot be read the PR waits for the next sweep, and the failed read
+    is recorded."""
     prs = json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         "--json", "number,headRefName,headRefOid,baseRefName,author,"
@@ -17985,6 +18030,17 @@ def review_dependabot_prs() -> None:
                 "has a dispatch receipt and a workflow_dispatch review run "
                 "is still in flight — waiting, never double-dispatching"
             )
+            continue
+        try:
+            receipts = dependabot_receipt_count(pr, _marked_ready_at(pr["number"]))
+        except ReconcileReadError as e:
+            _read_failures.append(f"dependabot: PR #{pr['number']} ready mark: {e}")
+            print(f"ERROR: {_read_failures[-1]}", file=sys.stderr)
+            continue
+        if receipts == 0:
+            print(f"dependabot: PR #{pr['number']} was marked ready after its "
+                  "dispatch receipts — they no longer count")
+            eligible.append(pr)
             continue
         if receipts >= DEPENDABOT_RECEIPT_CAP:
             err = (
