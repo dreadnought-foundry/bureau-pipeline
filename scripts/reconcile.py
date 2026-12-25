@@ -17945,16 +17945,23 @@ def review_dependabot_prs() -> None:
     (verdict, or receipt with its run unresolved) consume no slot, and the
     deferred tail is reported, never silently dropped. DIRTY PRs are
     skipped: dependabot rebases its own conflicts, which re-arms the new
-    head."""
+    head. DRAFTS are skipped (DRE-13327), before their receipts are counted:
+    the reviewer skips a draft by design, so a missing verdict on one is not
+    a crash. A missing flag reads as not a draft, as in qa-review.yml, and a
+    draft marked ready is dispatched from the next sweep."""
     prs = json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         "--json", "number,headRefName,headRefOid,baseRefName,author,"
-        "mergeStateStatus,comments",
+        "mergeStateStatus,isDraft,comments",
     ) or "[]")
     eligible = []
     in_flight = None  # lazy — fetched once, only when a receipt needs its outcome
     for pr in prs:
         if not is_dependabot_pr(pr):
+            continue
+        if pr.get("isDraft"):
+            print(f"dependabot: PR #{pr['number']} skipped as a draft — the "
+                  "reviewer reviews no draft")
             continue
         if pr.get("mergeStateStatus") == "DIRTY":
             print(f"dependabot: PR #{pr['number']} is DIRTY — dependabot's own "
