@@ -13,7 +13,9 @@ Checks (card must carry **Repo:** atlas, any owner-prefix form):
   In Review   stale >2h: PR merged -> Done; verdict bound to the current
               head (DRE-1990) -> merge-gate; verdict missing OR stale/
               unbound -> re-trigger qa-review; no PR -> requeued,
-              capped by the shared dead-run cap (DRE-2034)
+              capped by the shared dead-run cap (DRE-2034), unless a
+              person's account closed the PR and its branch is kept: the
+              card stays and is told once (DRE-13094)
 
 The old start lane retires (DRE-7129): `drain_retiring_lanes` moves every
 card still in it to In Progress, except an epic, which
@@ -265,6 +267,7 @@ import epic_cap  # noqa: E402
 # count, an epic's initiative and its mandate, each read and printed, never acted on.
 import admission  # noqa: E402
 import auto_start  # noqa: E402
+import base_deleted_note  # noqa: E402 — DRE-13094: ONE window for a close its deleted base caused
 # DRE-10075: the automatic start's switch; live, the admission limit also
 # governs the cap's answers and the start from the line.
 import auto_start_switch  # noqa: E402
@@ -523,6 +526,11 @@ REVIEW_NUDGE_CAP_RERUN_KEY = "review-nudge-cap-rerun"
 # `unconverted` row of config/pipeline-acts.json until the console gives it
 # one), and with no `@<head> (` so review_nudges_spent never counts it.
 ORPHAN_DRAFT_READY_KEY = "orphan-draft-ready"
+# A person's account closed the card's pull request without merging it and its
+# branch is kept, so the card stays in the review lane instead of being
+# requeued as a dead run (DRE-13094). Said once per pull request, under
+# `closed-on-purpose #<pr>`. Spelled `_KEY`, not `_TAG`, for the reason above.
+CLOSED_ON_PURPOSE_KEY = "closed-on-purpose"
 #: The Verify stub whose runs the cap reads at the head (DRE-9191).
 VERIFY_WORKFLOW = "verify.yml"
 #: A Verify run that ended with no verdict is re-run once per head, long
@@ -7215,6 +7223,107 @@ def pick_up_orphan_draft(card: dict, pr: dict) -> bool:
     print(f"orphan-draft: {ident} PR #{number} marked ready; critic "
           f"{'started' if started else 'NOT started'}")
     return True
+
+
+#: Whether the head branch still exists, and the newest closes and base
+#: deletions, in one read. `last`, because only the newest close is judged.
+_CLOSE_TIMELINE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRef { name }
+      timelineItems(itemTypes: [BASE_REF_DELETED_EVENT, CLOSED_EVENT], last: 100) {
+        nodes {
+          __typename
+          ... on BaseRefDeletedEvent { createdAt }
+          ... on ClosedEvent { createdAt actor { __typename login } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+class CloseRecord(NamedTuple):
+    """GitHub's own record of a pull request's newest close (DRE-13094)."""
+
+    branch_kept: bool
+    base_deleted: bool
+    by_person: bool
+
+    @property
+    def on_purpose(self) -> bool:
+        return self.branch_kept and not self.base_deleted and self.by_person
+
+
+def _close_record(number: int) -> CloseRecord:
+    """How pull request `number` was last closed, read once off its timeline.
+
+    `by_person` is the closing actor's `__typename`, `User` or not: a bot's
+    account, and an actor GitHub no longer names, are not a person.
+    `base_deleted` is `base_deleted_note`'s rule: a base deletion at or up to
+    `WINDOW_SECONDS` before the newest close caused it, whoever deleted the
+    base. Raises ReconcileReadError when the answer cannot be read whole."""
+    owner, _, name = REPO.partition("/")
+    out = gh_read("api", "graphql", "-f", f"query={_CLOSE_TIMELINE_QUERY}",
+                  "-f", f"owner={owner}", "-f", f"name={name}",
+                  "-F", f"number={number}")
+    try:
+        data = json.loads(out or "{}")
+        if data.get("errors"):
+            raise ReconcileReadError(f"PR #{number}'s timeline read answered errors")
+        pull = data["data"]["repository"]["pullRequest"]
+        branch_kept = pull["headRef"] is not None
+        closes, deletions = [], []
+        for node in pull["timelineItems"]["nodes"]:
+            at = datetime.fromisoformat(node["createdAt"].replace("Z", "+00:00"))
+            if node["__typename"] == "ClosedEvent":
+                closes.append((at, (node["actor"] or {}).get("__typename")))
+            else:
+                deletions.append(at)
+        if not closes:
+            raise ReconcileReadError(f"PR #{number} is closed with no close on its timeline")
+        closed_at, actor_type = max(closes, key=lambda close: close[0])
+        window = timedelta(seconds=base_deleted_note.WINDOW_SECONDS)
+        base_deleted = any(closed_at - window <= at <= closed_at for at in deletions)
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise ReconcileReadError(
+            f"PR #{number}'s timeline answered an unreadable shape ({e!r})") from e
+    return CloseRecord(branch_kept, base_deleted, actor_type == "User")
+
+
+def closed_on_purpose(pr: dict | None) -> bool:
+    """Did a person choose to close this pull request and keep its work
+    (DRE-13094)? Asked only of one that is closed and not merged. Raises
+    ReconcileReadError when its timeline cannot be read."""
+    if pr is None or card_pr.pr_state(pr) != "CLOSED":
+        return False
+    return _close_record(pr["number"]).on_purpose
+
+
+def say_closed_on_purpose(card: dict, pr: dict) -> None:
+    """Tell the card, once per pull request, that it waits in the review lane
+    and how to go on. The hold is the lane itself: no label and no stamp."""
+    ident, number = card["identifier"], pr["number"]
+    # The space after the number keeps #62's line from being read as #629's.
+    opening = f"🧹 Reconcile: {CLOSED_ON_PURPOSE_KEY} #{number} "
+    print(f"{CLOSED_ON_PURPOSE_KEY} #{number}: {ident} stays in {REVIEW_LANE} — "
+          "a person's account closed its pull request and the branch is kept")
+    if linear_ops.count_comments(ident, opening):
+        return
+    linear_ops.cmd_comment(
+        ident,
+        f"🧹 Reconcile: {CLOSED_ON_PURPOSE_KEY} #{number} — a person's GitHub "
+        f"account closed pull request #{number} without merging it, so this card "
+        f"is not sent back to be rebuilt. Its branch `{pr.get('headRefName')}` is "
+        f"kept, and the card stays in {REVIEW_LANE}.\n\n"
+        "To go on, do one of these:\n"
+        f"- Reopen the pull request, and it is reviewed as usual: "
+        f"https://github.com/{REPO}/pull/{number}\n"
+        "- Move this card to Planning, and it gets a fresh routing verdict and "
+        "is built again from there.",
+    )
 
 
 def review_nudge_draft_standing(card: dict, head: str) -> bool:
@@ -23949,6 +24058,22 @@ def main(
                             f"{STALE_MINUTES[REVIEW_LANE] // 60}h; review re-triggered.",
                         )
             elif state == REVIEW_LANE and not is_open:
+                # A PULL REQUEST A PERSON CLOSED IS NOT A DEAD RUN (DRE-13094).
+                # Ahead of the count, so the planner hand-off at the cap is
+                # skipped with the requeue.
+                try:
+                    on_purpose = closed_on_purpose(pr)
+                except ReconcileReadError as e:
+                    # Unread is not "nobody chose it": act on nothing for this
+                    # card, sweep the rest, exit red (DRE-2034's rule).
+                    _read_failures.append(
+                        f"{ident} who closed PR #{pr['number']}: {e}")
+                    print(f"{CLOSED_ON_PURPOSE_KEY}: {ident} is left in {REVIEW_LANE} "
+                          f"— who closed PR #{pr['number']} could not be read ({e})")
+                    continue
+                if on_purpose:
+                    say_closed_on_purpose(card, pr)
+                    continue
                 # Capped like the In Progress dead-run path (DRE-1403 mechanics,
                 # same shared DEAD_TAG counter): uncapped, a card whose PR keeps
                 # reading as gone laps the review lane → Todo → In Progress → the

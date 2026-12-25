@@ -2746,6 +2746,13 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "f\"🧹 Reconcile: {CLOSED_ON_PURPOSE_KEY} #{number} — a person's GitHub \"",
+      "kind": "undeclared-act",
+      "means": "A review-lane card whose newest pull request was closed without merging by a person's GitHub account, with its head branch kept and no deleted base behind the close, stays in In Review instead of being requeued as a dead run; the card says so once per pull request under `closed-on-purpose #<pr>`, naming the pull request, the kept branch and the two ways on: reopen it, or move the card to Planning (DRE-13094). A close by a bot's account or by one GitHub no longer names, one a deleted base branch caused, and one whose head branch is gone are requeued as before.",
+      "why": "Act-shaped — the sweep holds a card it would otherwise have requeued — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first in agent-bureau (docs/pipeline-acts.md), which this card does not own. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act. Named here so the debt is countable rather than invisible."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "f\"🔁 {VERIFY_NO_VERDICT_RERUN_KEY} @{head}: the Verify run {run_id} \"",
       "kind": "undeclared-act",
       "means": "A Verify run that ended with no verdict — failed, timed out or canceled, with no Verifier verdict bound to the head — is re-run once per head with `gh run rerun <id> --failed`, after the medic's two retries and, when it died on a GitHub rate limit, an hour after its newest attempt ended, and the pull request says so under `verify-no-verdict-rerun @<head>`, naming the run, the cause and when the attempt ended, instead of waiting hours for the merge-gate nudge cap or a person (DRE-9529).",
