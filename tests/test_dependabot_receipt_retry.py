@@ -29,7 +29,9 @@ FIX UNDER TEST — the receipt becomes OUTCOME-AWARE:
      risk cancelling a live review on an API blip).
   5. A verdict bound to the current head settles the PR exactly as today.
   6. A DRAFT is left alone (DRE-13327): the reviewer skips drafts by design,
-     so a dispatch on one can only ever read as a crash.
+     so a dispatch on one can only ever read as a crash. Receipts posted
+     before the pull request was last marked ready do not count either:
+     marking it ready does not move the head they are bound to.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/ -v
 """
@@ -87,9 +89,10 @@ def _verdict(sha):
     }
 
 
-def _receipt(sha=SHA, author="agent-bureau-bot"):
+def _receipt(sha=SHA, author="agent-bureau-bot", at=None):
     """The sweep's own once-per-sha dispatch receipt (worker-bot authored)."""
     return {
+        **({"createdAt": at} if at else {}),
         "author": {"login": author},
         "body": f"🔁 {TAG} @{sha}: critic dispatched via workflow_dispatch (DRE-2047)",
     }
@@ -98,7 +101,8 @@ def _receipt(sha=SHA, author="agent-bureau-bot"):
 def _run_factory(state):
     """subprocess.run stub covering exactly the gh calls this backstop makes:
     pr list (the scan), run list (the dispatched run's outcome), workflow run
-    (the dispatch), pr comment (the receipt)."""
+    (the dispatch), pr comment (the receipt), api graphql (when the pull
+    request was last marked ready)."""
 
     def fake_run(argv, **kwargs):
         assert argv[0] == "gh", f"unexpected call: {argv}"
@@ -116,6 +120,13 @@ def _run_factory(state):
             return SimpleNamespace(
                 returncode=0, stdout=json.dumps(state["runs"]), stderr=""
             )
+        if argv[1] == "api" and argv[2] == "graphql":
+            state["timeline_calls"].append(argv)
+            if state["timeline"] is None:
+                return SimpleNamespace(returncode=1, stdout="", stderr="HTTP 502")
+            return SimpleNamespace(
+                returncode=0, stdout=json.dumps(state["timeline"]), stderr=""
+            )
         if argv[1] == "workflow" and argv[2] == "run":
             state["dispatches"].append(argv)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -127,13 +138,21 @@ def _run_factory(state):
     return fake_run
 
 
-def _sweep(prs, runs=(), runs_rc=0):
+def _timeline(*ready_at):
+    """GitHub's answer to "when was this pull request last marked ready"."""
+    return {"data": {"repository": {"pullRequest": {"timelineItems": {
+        "nodes": [{"createdAt": at} for at in ready_at]}}}}}
+
+
+def _sweep(prs, runs=(), runs_rc=0, timeline=_timeline()):
     state = {
         "prs": prs,
         "runs": list(runs),
         "runs_rc": runs_rc,
         "pr_list_calls": [],
         "run_list_calls": [],
+        "timeline": timeline,
+        "timeline_calls": [],
         "dispatches": [],
         "receipts": [],
     }
@@ -384,6 +403,85 @@ def test_ready_pr_at_the_cap_still_records_the_crash():
 def test_missing_draft_flag_reads_as_not_a_draft(extra):
     state = _sweep([{**_pr(), **extra}])
     assert _dispatched_numbers(state) == [93]
+
+
+# --------------------------------------------------------------------------
+# A draft marked ready starts with a clean count (DRE-13327): marking it
+# ready does not move the head, so its draft-era receipts are still bound
+# --------------------------------------------------------------------------
+DRAFT_ERA, READY_AT, SINCE_READY = (
+    "2026-12-25T01:00:00Z", "2026-12-25T02:00:00Z", "2026-12-25T03:00:00Z")
+DONE = [{"status": "completed"}]
+
+
+@pytest.mark.parametrize("receipts", [1, 2, 3])
+def test_draft_marked_ready_on_the_same_head_is_dispatched(receipts, capsys):
+    """Foundry #511 and #514: two receipts earned as a draft, then marked
+    ready. The next sweep reviews it as a first dispatch, not as a crash."""
+    comments = [_receipt(at=DRAFT_ERA)] * receipts
+    draft = _sweep([_draft(comments=comments)], runs=DONE)
+    assert draft["dispatches"] == [] and not reconcile._write_failures
+
+    ready = _sweep([_draft(is_draft=False, comments=comments)],
+                   runs=DONE, timeline=_timeline(READY_AT))
+    assert _dispatched_numbers(ready) == [93]
+    assert len(ready["receipts"]) == 1
+    assert not reconcile._write_failures
+    assert "crashed" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("since_ready, dispatched, failures", [
+    (1, [93], 0), (2, [], 1)])
+def test_receipts_since_ready_still_bound_the_retries(
+        since_ready, dispatched, failures):
+    """Leaving draft clears the draft's receipts only: a reviewer that crashes
+    on the ready head still gets one retry, then fails loudly."""
+    comments = [_receipt(at=DRAFT_ERA)] * 2 + [_receipt(at=SINCE_READY)] * since_ready
+    state = _sweep([_draft(is_draft=False, comments=comments)],
+                   runs=DONE, timeline=_timeline(READY_AT))
+    assert _dispatched_numbers(state) == dispatched
+    assert len(reconcile._write_failures) == failures
+
+
+def test_a_receipt_with_no_time_still_counts():
+    """What cannot be placed before the ready mark is not forgiven."""
+    state = _sweep([_draft(is_draft=False, comments=[_receipt(), _receipt()])],
+                   runs=DONE, timeline=_timeline(READY_AT))
+    assert state["dispatches"] == []
+    assert len(reconcile._write_failures) == 1
+
+
+@pytest.mark.parametrize("timeline", [
+    None,
+    {"errors": [{"message": "x"}], "data": None},
+    {"data": {"repository": {"pullRequest": None}}},
+    {"data": {"repository": {"pullRequest": {"timelineItems": {"nodes": None}}}}},
+    _timeline(None),
+])
+def test_unreadable_ready_time_skips_only_that_pr(timeline):
+    """Unread is neither a crash nor a clean count: no dispatch, no "fix the
+    reviewer", the failed read recorded, and the other pull requests go on."""
+    state = _sweep(
+        [_pr(comments=[_receipt(at=DRAFT_ERA)] * 2), _pr(number=94)],
+        runs=DONE, timeline=timeline)
+    assert _dispatched_numbers(state) == [94]
+    assert not reconcile._write_failures
+    assert len(reconcile._read_failures) == 1
+    assert "#93" in reconcile._read_failures[0]
+
+
+def test_ready_time_is_asked_only_when_receipts_need_it():
+    """One request, for the newest ready mark of the one pull request whose
+    receipts are being judged; none for a fresh or in-flight head."""
+    fresh = _sweep([_pr()])
+    waiting = _sweep([_pr(comments=[_receipt()])], runs=[{"status": "queued"}])
+    assert fresh["timeline_calls"] == waiting["timeline_calls"] == []
+    judged = _sweep([_pr(comments=[_receipt()])], runs=DONE)
+    assert len(judged["timeline_calls"]) == 1
+    argv = judged["timeline_calls"][0]
+    assert "number=93" in argv
+    query = next(a for a in argv if a.startswith("query="))
+    assert "READY_FOR_REVIEW_EVENT" in query and "last: 1" in query
 
 
 if __name__ == "__main__":
