@@ -28,6 +28,8 @@ FIX UNDER TEST — the receipt becomes OUTCOME-AWARE:
   4. An unreadable run listing reads as IN FLIGHT (fail closed — never
      risk cancelling a live review on an API blip).
   5. A verdict bound to the current head settles the PR exactly as today.
+  6. A DRAFT is left alone (DRE-13327): the reviewer skips drafts by design,
+     so a dispatch on one can only ever read as a crash.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/ -v
 """
@@ -101,6 +103,7 @@ def _run_factory(state):
     def fake_run(argv, **kwargs):
         assert argv[0] == "gh", f"unexpected call: {argv}"
         if argv[1] == "pr" and argv[2] == "list":
+            state["pr_list_calls"].append(argv)
             return SimpleNamespace(
                 returncode=0, stdout=json.dumps(state["prs"]), stderr=""
             )
@@ -129,6 +132,7 @@ def _sweep(prs, runs=(), runs_rc=0):
         "prs": prs,
         "runs": list(runs),
         "runs_rc": runs_rc,
+        "pr_list_calls": [],
         "run_list_calls": [],
         "dispatches": [],
         "receipts": [],
@@ -312,6 +316,74 @@ def test_retries_share_the_per_sweep_cap_oldest_first():
         "crashed-receipt retries and fresh heads share the per-sweep cap, "
         f"oldest first — got {_dispatched_numbers(state)}"
     )
+
+
+# --------------------------------------------------------------------------
+# Drafts are left alone (DRE-13327)
+# --------------------------------------------------------------------------
+def _draft(is_draft=True, **kwargs):
+    return {**_pr(**kwargs), "isDraft": is_draft}
+
+
+@pytest.mark.parametrize("receipts", [0, 1, 2])
+def test_draft_is_never_dispatched_or_recorded_as_a_crash(receipts, capsys):
+    """The reviewer skips drafts by design, so no verdict on a draft is not a
+    crash. Foundry #511 and #514 sat at two receipts and kept the sweep red:
+    the draft check must come before the receipts are counted."""
+    state = _sweep(
+        [_draft(comments=[_receipt()] * receipts)],
+        runs=[{"status": "completed"}],
+    )
+    assert state["dispatches"] == []
+    assert state["receipts"] == []
+    assert not reconcile._write_failures
+    assert state["run_list_calls"] == [], "a draft has no review to resolve"
+    out, err = capsys.readouterr()
+    lines = [line for line in out.splitlines() if "#93" in line]
+    assert len(lines) == 1 and "draft" in lines[0], (
+        f"exactly one log line names the PR and says draft, got {lines}"
+    )
+    assert "ERROR" not in err
+
+
+def test_draft_consumes_no_dispatch_slot():
+    """Older drafts must not use up the per-sweep pacing quota."""
+    cap = reconcile.DEPENDABOT_DISPATCH_CAP
+    drafts = [_draft(number=n) for n in range(1, cap + 1)]
+    state = _sweep([*drafts, _draft(is_draft=False, number=200)])
+    assert _dispatched_numbers(state) == [200]
+
+
+def test_sweep_listing_asks_for_is_draft():
+    """GitHub returns only the fields asked for: without `isDraft` in the
+    listing the draft check would pass on these fixtures and never live."""
+    state = _sweep([])
+    assert len(state["pr_list_calls"]) == 1, "one listing, no second request"
+    argv = state["pr_list_calls"][0]
+    assert "isDraft" in argv[argv.index("--json") + 1].split(",")
+
+
+def test_ready_pr_is_dispatched_as_today():
+    state = _sweep([_draft(is_draft=False)])
+    assert _dispatched_numbers(state) == [93]
+    assert len(state["receipts"]) == 1
+    assert not reconcile._write_failures
+
+
+def test_ready_pr_at_the_cap_still_records_the_crash():
+    state = _sweep(
+        [_draft(is_draft=False, comments=[_receipt(), _receipt()])],
+        runs=[{"status": "completed"}],
+    )
+    assert state["dispatches"] == []
+    assert len(reconcile._write_failures) == 1
+    assert "#93" in reconcile._write_failures[0]
+
+
+@pytest.mark.parametrize("extra", [{}, {"isDraft": None}])
+def test_missing_draft_flag_reads_as_not_a_draft(extra):
+    state = _sweep([{**_pr(), **extra}])
+    assert _dispatched_numbers(state) == [93]
 
 
 if __name__ == "__main__":
