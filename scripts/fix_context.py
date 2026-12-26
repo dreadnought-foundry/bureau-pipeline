@@ -482,6 +482,21 @@ def _unread_notices(comments, answer: dict, worker_login: str) -> list:
             if _is_worker(c, worker_login) and mark in first_line(c.get("body"))]
 
 
+def never_read(said) -> bool:
+    """Has the loop said its last note about an answer it could not read, with
+    no newer answer since? `said` is the thread as (the loop's own?, body), so
+    a listing's comments and a thread's are read the same way."""
+    said = list(said)
+    seen: dict = {}
+    for i, (ours, body) in enumerate(said):
+        m = ours and re.search(rf"{UNREAD_TAG} \(comment (\d+)\)", first_line(body))
+        if m:
+            seen.setdefault(m[1], []).append(i)
+    last = max((at[-1] for at in seen.values() if len(at) >= UNREAD_RUNS), default=None)
+    return last is not None and not any(
+        is_decision_body(body) for ours, body in said[last + 1:] if not ours)
+
+
 def unread_runs_spent(comments, answer: dict, worker_login: str) -> bool:
     return len(_unread_notices(comments, answer, worker_login)) >= UNREAD_RUNS
 

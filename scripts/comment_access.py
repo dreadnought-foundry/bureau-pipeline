@@ -148,14 +148,20 @@ def main(argv=None) -> int:
     def waiting():
         return args.unread and fix_context.unread_decision(
             fix_context.flatten_pages(payload), args.worker_login)
+
+    def say(answer):
+        # The last note is the last: the sweeps start no run after it.
+        if not fix_context.unread_runs_spent(
+                fix_context.flatten_pages(payload), answer, args.worker_login):
+            _say_unread(answer, args.repo, args.pr)
     code, answer = 0, waiting()
     if answer and args.unread == "stop":
-        _say_unread(answer, args.repo, args.pr)
+        say(answer)
         print("comment access: an answer is waiting and could not be read, so this "
               "run stops before any work. The answer still stands.")
         code, answer = 3, None
     while answer:
-        _say_unread(answer, args.repo, args.pr)
+        say(answer)
         payload, answer = _without(payload, answer), None
         answer = waiting()
     with open(args.thread, "w", encoding="utf-8") as fh:
