@@ -519,6 +519,8 @@ read_thread() {
   python3 .bureau-pipeline/scripts/gh_read_retry.py --out "$TMPD/thread.json" \
     gh api --paginate --slurp \
     "repos/${REPO}/issues/$PR/comments?per_page=100"
+  python3 .bureau-pipeline/scripts/comment_access.py --thread "$TMPD/thread.json" \
+    --repo "$REPO" --stop-if-unread "$WORKER_LOGIN"
 }
 RECORD_NOTE=""
 if [ "$IS_RECORD" = "true" ]; then
@@ -817,7 +819,7 @@ first = fc.first_line(body)
 parents = re.search(r"carries the head of open pull requests? ((?:#\d+(?:, )?)+)", first)
 answer = "unknown" if first.startswith(prefix + " could not read") else ("stacked:" + ",".join(sorted(re.findall(r"\d+", parents.group(1)), key=int)) if parents else "")
 newer = comments[notes[-1] + 1:] if notes else []
-print(str(bool(notes) and bool(at) and at.group(1) == sys.argv[2] and answer == sys.argv[3] and not any(fc._is_human(c) and fc.is_decision_body(c.get("body")) for c in newer)).lower())' \
+print(str(bool(notes) and bool(at) and at.group(1) == sys.argv[2] and answer == sys.argv[3] and not fc.answered(newer)).lower())' \
       "$TMPD/thread.json" "$HEAD_SHA" "$ANSWER")
     if [ "$STANDING" = "true" ]; then
       echo "conflict round not started, already said at $SHA8 with the same answer ($ANSWER) — this run posts nothing (DRE-10760)" \
@@ -888,7 +890,7 @@ prefix = fc.BLOCKER_PREFIX + " " + sys.argv[2]
 holds = [i for i, c in enumerate(comments) if (c.get("user") or {}).get("type") == "Bot" and fc.first_line(c.get("body")).startswith(prefix)]
 at = re.search(r"^Held at commit ([0-9a-f]{40})\.", comments[holds[-1]].get("body") or "", re.M) if holds else None
 newer = comments[holds[-1] + 1:] if holds else []
-print(str(bool(at) and at.group(1) == sys.argv[3] and not any(fc._is_human(c) and fc.is_decision_body(c.get("body")) for c in newer)).lower())' \
+print(str(bool(at) and at.group(1) == sys.argv[3] and not fc.answered(newer)).lower())' \
   "$TMPD/thread.json" "$HOLD_WORDS" "$HEAD_SHA")
 if [ "$STANDING" = "true" ]; then
   echo "hold already standing: the $HOLD_WORDS hold on #$PR was posted at $SHA8 and no Operator decision is newer — this run posts nothing (DRE-7506)" \

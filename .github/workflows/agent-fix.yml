@@ -501,6 +501,8 @@ jobs:
             "repos/${{ github.repository }}/issues/$PR/comments?per_page=100" \
             > "$TMPD/decision-thread.json" 2>/dev/null \
             || echo '[]' > "$TMPD/decision-thread.json"
+          python3 .bureau-pipeline/scripts/comment_access.py \
+            --thread "$TMPD/decision-thread.json" --repo "${{ github.repository }}"
           # Stdout only — the CLI prints a verdict word and a reason slug from
           # a fixed vocabulary and never echoes a comment body (DRE-1996).
           REPORT=$(python3 .bureau-pipeline/scripts/fix_context.py \
@@ -1663,6 +1665,9 @@ jobs:
             "repos/${{ github.repository }}/issues/${{ steps.pr.outputs.number }}/comments?per_page=100" \
             > /tmp/fix-thread-comments.json 2>/dev/null \
             || echo '[]' > /tmp/fix-thread-comments.json
+          python3 .bureau-pipeline/scripts/comment_access.py \
+            --thread /tmp/fix-thread-comments.json --repo "${{ github.repository }}" \
+            --stop-if-unread "$WORKER_LOGIN"
           python3 .bureau-pipeline/scripts/fix_context.py \
             --comments-file /tmp/fix-thread-comments.json \
             --worker-login "$WORKER_LOGIN" \

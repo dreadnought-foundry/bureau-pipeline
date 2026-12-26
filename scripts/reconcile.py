@@ -163,6 +163,7 @@ import bureau_read  # noqa: E402 — the read door: the board from our database 
 import bug_level  # noqa: E402
 import canceled_check  # noqa: E402 — DRE-3072: a canceled check is re-run once, never sent a fix agent
 import card_pr  # noqa: E402 — ONE source for "does this card have a PR?" (DRE-2316)
+import comment_access  # noqa: E402 — whether a decision's writer is a member of the project
 import console_receipt  # noqa: E402 — an unchecked receipt is not a refused one (DRE-4153)
 # DRE-2687: ONE source for the critic's own alert tag — the aged-Intake
 # escalation carries the reason the critic already stated, and must read the
@@ -17523,7 +17524,9 @@ def _pr_thread(pr_number: int) -> list:
     raw = _gh_as_reader("api", "--paginate", "--slurp",
                         f"repos/{REPO}/issues/{pr_number}/comments?per_page=100")
     try:
-        return fix_context.flatten_pages(json.loads(raw or "[]"))
+        return comment_access.annotate(
+            fix_context.flatten_pages(json.loads(raw or "[]")),
+            comment_access.reader(REPO, _gh_as_reader))
     except (ValueError, json.JSONDecodeError) as e:
         print(f"restart sweep: unreadable thread on PR #{pr_number}: {e}")
         return []
@@ -17621,6 +17624,29 @@ def _report_decision_near_miss(pr: dict, thread: list) -> None:
     _post_pr_note(pr["number"], fix_context.near_miss_notice(near))
 
 
+def _say_answer_not_read(pr: dict, answer: dict) -> None:
+    """Say once on the card that an answer has not been read, and leave the
+    card where it is. Never on the pull request: a worker comment there would
+    read as the loop moving on the answer (`fix_context.decision_consumed`)."""
+    card = branch_card(pr.get("headRefName") or "")
+    if not card:
+        return
+    mark = f"(comment {answer.get('id')})"
+    try:
+        if any(mark in (b or "") for b in linear_ops.comment_bodies(card)):
+            return
+        linear_ops.cmd_comment(card, (
+            f"⏳ An answer on PR #{pr['number']} has not been read {mark}. GitHub "
+            "did not say whether its writer can write to this project, so nothing "
+            "has started and this card stays in your queue. The sweep reads it "
+            "again on its own."
+        ))
+    except Exception as e:  # noqa: BLE001 — any Linear/transport error
+        err = f"telling {card} that an answer was not read failed: {e}"
+        _write_failures.append(err)
+        print(f"ERROR: {err}", file=sys.stderr)
+
+
 def restart_answered_blockers() -> None:
     """DRE-2409: re-dispatch the fix agent for a held PR whose latest fix-loop
     blocker now carries an operator decision after it.
@@ -17628,7 +17654,7 @@ def restart_answered_blockers() -> None:
     The decision is read by fix_context — the SAME predicate the fix agent's
     own thread render uses, so "the sweep saw an answer" and "the fixer sees
     an answer" can never disagree. Everything that grants the answer its
-    authority is unchanged: a non-bot human author, on a PR the loop has
+    authority is read there: a member of the project, on a PR the loop has
     escalated, newer than the critic verdict that escalation is about
     (DRE-3412 — the 🛑 receipt lands seconds to minutes after the verdict an
     operator reads, and anchoring on the receipt discarded every answer
@@ -17675,7 +17701,11 @@ def restart_answered_blockers() -> None:
         thread = _pr_thread(pr["number"])
         decision = fix_context.operator_decision(thread, WORKER_REST_LOGIN)
         if decision is None:
-            _report_decision_near_miss(pr, thread)
+            unread = fix_context.unread_decision(thread, WORKER_REST_LOGIN)
+            if unread is None:
+                _report_decision_near_miss(pr, thread)
+            elif not fix_context.decision_consumed(thread, unread, WORKER_REST_LOGIN):
+                _say_answer_not_read(pr, unread)
             continue
         # Consumed? Any worker-bot comment newer than the decision means the
         # loop already moved on it — this sweep's receipt, a fix attempt, a

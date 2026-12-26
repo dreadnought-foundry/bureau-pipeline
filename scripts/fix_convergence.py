@@ -492,14 +492,6 @@ def is_no_progress(c: dict, sha8: str, worker_login: str) -> bool:
     return _login(c) == worker_login and NO_PROGRESS in body and sha8 in body
 
 
-def is_person_decision(c: dict) -> bool:
-    """An operator decision BY A PERSON: GitHub's own user.type, never a login
-    (fix_context's rule, read through it), and the phrase leading the first
-    line (fix_context.is_decision_body — the reading the comment-triggered
-    start and the restart sweep use)."""
-    return fix_context._is_human(c) and fix_context.is_decision_body(c.get("body"))
-
-
 class Halt:
     """The halt answer for one commit, at one moment."""
 
@@ -523,10 +515,12 @@ def halt(comments, sha8: str, worker_login: str) -> Halt:
     for i, c in enumerate(comments):
         if is_halt(c, sha8, worker_login):
             newest_halt = i
+    # A member's decision, by fix_context's rule: the reading the
+    # comment-triggered start and the restart sweep use.
     decision = -1
-    for i in range(newest_halt + 1, len(comments)):
-        if is_person_decision(comments[i]):
-            decision = i
+    answer = fix_context.newest_answer(comments[newest_halt + 1:])
+    if answer is not None and fix_context.from_member(answer):
+        decision = next(i for i, c in enumerate(comments) if c is answer)
     noprog = sum(1 for c in comments if is_no_progress(c, sha8, worker_login))
     if decision >= 0:
         since = sum(1 for c in comments[decision + 1:]

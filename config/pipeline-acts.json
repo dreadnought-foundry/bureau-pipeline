@@ -2112,6 +2112,13 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "has not been read {mark}",
+      "kind": "not-an-act",
+      "means": "An answer on a held pull request was not read, because GitHub did not say whether its writer can write to the project. The card says so once and stays where it is.",
+      "why": "A REPORT about a read that failed, not something the pipeline did. It moves no lane, adds or removes no label and dispatches nobody, and the sweep reads the answer again on its own. It must never look like the loop moving on the answer, so it goes on the card and never on the pull request."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "held_verdict.reask_notice(pr[\"headRefOid\"], how, hold)",
       "kind": "undeclared-act",
       "means": "The evidence gate held the critic's verdict on this head — it named a finding and gave no evidence for it — so the sweep re-ran the review once, told why the last one was held, and says so as a hold, never as a crashed review (DRE-9230).",

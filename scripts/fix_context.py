@@ -94,7 +94,8 @@ BLOCKER_PREFIX = "🛑"
 # / DRE-2199, 2026-08-11; agent-bureau #2034 / DRE-2399, 2026-08-12; two
 # people, two hand dispatches). The strictness bought nothing: authorship
 # (non-bot human) and ordering (newer than the verdict the escalation is
-# about, DRE-3412) carry all the authority, and both are unchanged.
+# about, DRE-3412) carry all the authority. Authorship is `from_member`: a
+# decision comes from a member of the project.
 #
 # What is tolerated: leading whitespace and markdown emphasis/heading/list
 # markers, any case, and the rest of the sentence continuing on that same
@@ -286,6 +287,41 @@ def _is_human(c: dict) -> bool:
     return bool(user) and user.get("type") != "Bot"
 
 
+#: A decision comes from a member of the project: one GitHub calls an owner,
+#: member or collaborator, or one it says can write to the project. Never
+#: "contributor" alone. `ACCESS` is `comment_access.py`'s answer, set on the
+#: comment before it is read here.
+MEMBER_WORDS = ("OWNER", "MEMBER", "COLLABORATOR")
+ACCESS = "project_access"
+ACCESS_WORDS = ("admin", "write", "read", "none")
+
+
+def from_member(c: dict) -> Optional[bool]:
+    """Is the comment's writer a member of the project? None: not read."""
+    if not _is_human(c):
+        return False
+    if c.get("author_association") in MEMBER_WORDS:
+        return True
+    access = c.get(ACCESS)
+    return access in ("admin", "write") if access in ACCESS_WORDS else None
+
+
+def newest_answer(comments) -> Optional[dict]:
+    """The newest comment that reads as a decision and was not refused: a
+    member's, or one whose writer was not read. An answer nobody could read
+    is never passed over for an older one it may have changed."""
+    for c in reversed(comments):
+        if is_decision_body(c.get("body")) and from_member(c) is not False:
+            return c
+    return None
+
+
+def answered(comments) -> bool:
+    """Is a member's decision the newest answer in `comments`?"""
+    c = newest_answer(comments)
+    return c is not None and from_member(c) is True
+
+
 def prior_blockers(comments, worker_login: str) -> list:
     """The fix loop's own memory: worker-bot-authored comments whose first
     line OPENS with 🛑 (anchored — quoted/prose mentions select nothing)."""
@@ -401,11 +437,15 @@ def operator_decision(comments, worker_login: str) -> Optional[dict]:
     the window reads as one — a decision older than the verdict the
     escalation is about answered an EARLIER round, and the loop has been told
     something new since."""
-    decision = None
-    for c in _humans_in_the_decision_window(comments, worker_login):
-        if is_decision_body(c.get("body")):
-            decision = c
-    return decision
+    decision = newest_answer(_humans_in_the_decision_window(comments, worker_login))
+    return decision if decision and from_member(decision) else None
+
+
+def unread_decision(comments, worker_login: str) -> Optional[dict]:
+    """The newest answer in the window when its writer was not read: nothing
+    starts on it, and it is still waiting."""
+    decision = newest_answer(_humans_in_the_decision_window(comments, worker_login))
+    return decision if decision and from_member(decision) is None else None
 
 
 def is_noop_notice(c: dict, worker_login: str) -> bool:
@@ -548,11 +588,13 @@ SKIP_BEFORE_VERDICT = "older-than-latest-verdict"
 SKIP_MENTION_ONLY = "mention-only"
 SKIP_CONSUMED = "decision-consumed"
 SKIP_NO_DECISION = "no-decision"
+SKIP_NOT_A_MEMBER = "not-a-member"
+SKIP_ACCESS_UNREAD = "access-not-read"
 
 TRIGGER_REASONS = {
     TRIGGER_STANDING: (
         "an operator decision is standing and unconsumed — it is newer than "
-        "the latest blocker, a person wrote it, and the loop has not acted "
+        "the latest blocker, a member wrote it, and the loop has not acted "
         "on it yet."
     ),
 }
@@ -580,6 +622,14 @@ SKIP_REASONS = {
         "the standing decision was already acted on — a worker-bot comment "
         "is newer than it, so this answer has had its one restart."
     ),
+    SKIP_NOT_A_MEMBER: (
+        "a decision comes from a member of the project, and the writer of "
+        "this one is not."
+    ),
+    SKIP_ACCESS_UNREAD: (
+        "the writer's access to the project could not be read, so nothing "
+        "starts; the answer stands and the sweep reads it again."
+    ),
     SKIP_NO_DECISION: (
         "no operator decision follows the latest blocker; this comment is "
         "ordinary PR conversation."
@@ -594,6 +644,10 @@ def _skip_reason(comments, worker_login: str) -> str:
         return SKIP_NO_BLOCKER
     at = _decision_window_start(comments, worker_login)
     after = comments[at + 1:]
+    if unread_decision(comments, worker_login):
+        return SKIP_ACCESS_UNREAD
+    if any(is_decision_body(c.get("body")) and _is_human(c) for c in after):
+        return SKIP_NOT_A_MEMBER
     if any(is_decision_body(c.get("body")) and not _is_human(c) for c in after):
         return SKIP_BOT_AUTHOR
     if any(
