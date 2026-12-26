@@ -1467,7 +1467,8 @@ def _standing_any_bot(tmp: Path, comments, head=HEAD, base=BASE) -> str:
 
 
 def _typed(body, login, kind):
-    return {"user": {"login": login, "type": kind}, "body": body}
+    return {"user": {"login": login, "type": kind}, "body": body,
+            "author_association": "MEMBER" if kind == "User" else "NONE"}
 
 
 def test_standing_any_bot_reads_a_stop_from_every_pool_slot(tmp_path):

@@ -67,6 +67,7 @@ def thread() -> list:
 def comment(login: str, body: str, kind: str = "User") -> dict:
     return {
         "user": {"login": login, "type": kind},
+        "author_association": "MEMBER" if kind == "User" else "NONE",
         "body": body,
         "created_at": "2026-09-08T23:30:00Z",
     }

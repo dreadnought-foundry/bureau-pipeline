@@ -345,7 +345,8 @@ def test_blocker_shape(name):
 
 def comment(login, body, created):
     """A GitHub issue comment as the REST API returns it."""
-    return {"user": {"login": login,
+    return {"author_association": "NONE" if login.endswith("[bot]") else "MEMBER",
+            "user": {"login": login,
                      "type": "Bot" if login.endswith("[bot]") else "User"},
             "body": body, "created_at": created}
 

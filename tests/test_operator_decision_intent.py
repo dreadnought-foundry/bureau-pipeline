@@ -72,7 +72,9 @@ def comment(login, body, created="2026-08-12T00:00:00Z"):
             "login": login,
             "type": "Bot" if login.endswith("[bot]") else "User",
         }
-    return {"user": user, "body": body, "created_at": created}
+    ours = login is not None and not login.endswith("[bot]")
+    return {"user": user, "body": body, "created_at": created,
+            "author_association": "MEMBER" if ours else "NONE"}
 
 
 def after_blocker(*bodies, login="sid-ceo"):

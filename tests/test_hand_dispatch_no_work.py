@@ -86,6 +86,7 @@ def rest(login, body):
     """A comment in REST shape (user.login / user.type) — what fix_context
     parses and what both the sweep and the fix job fetch."""
     return {
+        "author_association": "NONE" if login.endswith("[bot]") else "MEMBER",
         "user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"},
         "body": body,
         "created_at": "2026-08-29T15:27:14Z",

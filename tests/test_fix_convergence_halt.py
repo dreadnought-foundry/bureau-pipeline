@@ -80,7 +80,8 @@ def bot(login: str, body: str) -> dict:
 
 
 def person(body: str, login: str = "smeed652") -> dict:
-    return {"user": {"login": login, "type": "User"}, "body": body}
+    return {"user": {"login": login, "type": "User"},
+            "author_association": "MEMBER", "body": body}
 
 
 DECISION = "**Operator decision** — the approach is right; take one more run."

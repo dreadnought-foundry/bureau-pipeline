@@ -58,6 +58,7 @@ def rest(login, body):
     """A comment in REST shape (user.login / user.type) — the shape
     fix_context parses, and the shape the sweep fetches."""
     return {
+        "author_association": "NONE" if login.endswith("[bot]") else "MEMBER",
         "user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"},
         "body": body,
         "created_at": "2026-08-12T00:00:00Z",

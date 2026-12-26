@@ -112,6 +112,7 @@ def as_rest(c: dict) -> dict:
     return {
         "user": {"login": f"{login}[bot]" if bot else login,
                  "type": "Bot" if bot else "User"},
+        "author_association": "NONE" if bot else "MEMBER",
         "body": c["body"],
         "created_at": c["createdAt"],
     }
