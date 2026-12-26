@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -265,6 +266,34 @@ class UsedOnlyOnceReadTest(unittest.TestCase):
         self.assertFalse(fix_context.unread_runs_spent(t, t[1], WORKER))
 
 
+class NoMoreStartsTest(unittest.TestCase):
+    """After the last note no sweep starts another run, until there is an
+    answer that note was not about. Every sweep asks this one gate."""
+
+    @staticmethod
+    def listed(login, body):
+        return {"author": {"login": login}, "body": body}
+
+    def blocked(self, *comments):
+        pr = {"number": 7, "headRefName": "agent/DRE-2409-x", "comments": list(comments)}
+        with mock.patch.object(reconcile, "card_parked_for_human", return_value=False), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return reconcile.fix_dispatch_blocked(pr)
+
+    def test_the_gate(self):
+        note = self.listed("agent-bureau-bot", fix_context.unread_notice({"id": 2}))
+        other = self.listed("agent-bureau-bot", fix_context.unread_notice({"id": 3}))
+        spent = [note] * fix_context.UNREAD_RUNS
+        self.assertFalse(self.blocked())
+        self.assertFalse(self.blocked(*spent[1:]))
+        self.assertFalse(self.blocked(*spent[1:], other), "each answer has its own count")
+        self.assertTrue(self.blocked(*spent))
+        self.assertTrue(self.blocked(*spent, self.listed("passer-by", "any news?")))
+        self.assertFalse(self.blocked(*spent, self.listed("helper", ANSWER)))
+        copied = self.listed("passer-by", note["body"])
+        self.assertFalse(self.blocked(*[copied] * fix_context.UNREAD_RUNS))
+
+
 class ContextTest(unittest.TestCase):
 
     def test_a_refused_answer_is_not_shown_to_the_agent(self):
@@ -287,7 +316,7 @@ class ContextTest(unittest.TestCase):
 class SweepTest(unittest.TestCase):
     """The sweep that restarts a held pull request on its answer."""
 
-    def sweep(self, thread, access=ACCESS, told=(), down=False):
+    def sweep(self, thread, access=ACCESS, told=(), down=False, state="BLOCKED"):
         self.dispatched, self.notes = [], []
         self.linear = mock.MagicMock()
         self.linear.comment_bodies.return_value = list(told)
@@ -299,7 +328,7 @@ class SweepTest(unittest.TestCase):
                 return "[]"
             if args[:2] == ("pr", "list"):
                 return json.dumps([{"number": 7, "headRefName": "agent/DRE-2409-x",
-                                    "mergeStateStatus": "BLOCKED"}])
+                                    "mergeStateStatus": state}])
             joined = " ".join(args)
             m = re.search(r"collaborators/([^/]+)/permission", joined)
             if m:
@@ -378,6 +407,46 @@ class SweepTest(unittest.TestCase):
         self.sweep(thread, told=[note])
         self.linear.cmd_comment.assert_not_called()
         self.linear.cmd_advance.assert_not_called()
+
+    def test_the_last_try_is_said_even_while_it_still_cannot_be_read(self):
+        """A conflicted pull request whose card was never parked: the conflict
+        sweep's runs left the notes, and the lookup keeps failing."""
+        note = hold(fix_context.unread_notice(says("unreadable", "NONE")))
+        thread = [hold(), says("unreadable", "NONE"), *[note] * fix_context.UNREAD_RUNS]
+        self.sweep(thread, state="DIRTY")
+        self.assertIn("answer again", self.linear.cmd_comment.call_args[0][1])
+        self.linear.cmd_advance.assert_called_once()
+
+    def test_a_run_that_ended_without_a_word_is_said_on_the_card(self):
+        """The note itself could not be posted: the restart's receipt is the
+        last the loop said, and no run is going."""
+        def restart(minutes):
+            at = datetime.now(timezone.utc) - timedelta(minutes=minutes)
+            return {**hold(f"🔓 {reconcile.DECISION_RESTART_TAG}: picked up."),
+                    "created_at": at.strftime("%Y-%m-%dT%H:%M:%SZ")}
+        looked_up_one = says("owner-as-less", "CONTRIBUTOR")
+        wait = reconcile.UNREAD_RUN_MINUTES
+        for name, answer, after, told in (
+                ("ended", looked_up_one, [restart(wait + 5)], True),
+                ("just started", looked_up_one, [restart(wait - 5)], False),
+                ("it spoke", looked_up_one, [restart(wait + 5), hold("🔧 Fix attempt 6")], False),
+                ("never looked up", says("helper", "MEMBER"), [restart(wait + 5)], False)):
+            with self.subTest(name):
+                self.sweep([hold(), answer, *after])
+                self.assertEqual(self.dispatched, [])
+                self.assertEqual(self.linear.cmd_comment.called, told)
+                self.assertEqual(self.linear.cmd_advance.called, told)
+                if told:
+                    note = self.linear.cmd_comment.call_args[0][1]
+                    self.assertIn("answer again", note)
+                    self.sweep([hold(), answer, *after], told=[note])
+                    self.linear.cmd_comment.assert_not_called()
+
+    def test_a_conflicted_one_waits_for_its_own_sweep(self):
+        old = {**hold(f"🔓 {reconcile.DECISION_RESTART_TAG}: picked up."),
+               "created_at": "2026-12-01T00:00:00Z"}
+        self.sweep([hold(), says("owner-as-less", "CONTRIBUTOR"), old], state="DIRTY")
+        self.linear.cmd_comment.assert_not_called()
 
     def test_a_newer_unread_answer_over_a_members_asks_to_answer_again(self):
         self.sweep([hold(), says("helper", "COLLABORATOR"),
@@ -471,6 +540,15 @@ class LookupTest(unittest.TestCase):
         # Outside the window it answers nothing, so it stops nothing.
         self.run_cli([[says("owner-as-less", "NONE")]], self.REFUSES, *self.STOP)
         self.assertEqual(self.wrote, "")
+
+    def test_the_last_note_is_the_last(self):
+        note = hold(fix_context.unread_notice(says("unreadable", "NONE")))
+        waiting = [hold(), says("unreadable", "NONE")]
+        for before, posts in ((fix_context.UNREAD_RUNS - 1, True),
+                              (fix_context.UNREAD_RUNS, False)):
+            with self.subTest(notes=before):
+                self.run_cli([[*waiting, *[note] * before]], self.REFUSES, *self.STOP, code=3)
+                self.assertEqual(fix_context.UNREAD_TAG in self.wrote, posts)
 
     def test_a_run_already_going_keeps_to_the_answer_it_read(self):
         raw, _ = self.run_cli(
