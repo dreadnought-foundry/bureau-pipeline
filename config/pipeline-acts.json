@@ -2118,6 +2118,13 @@
       "why": "A REPORT about a read that failed, not something the pipeline did. It moves no lane, adds or removes no label and dispatches nobody, and the sweep reads the answer again on its own. It must never look like the loop moving on the answer, so it goes on the card and never on the pull request."
     },
     {
+      "file": "scripts/comment_access.py",
+      "anchor": "fix_context.unread_notice(answer)",
+      "kind": "not-an-act",
+      "means": "A fix run could not read whether an answer's writer is a member of the project, so it did not use the answer and says so on the pull request.",
+      "why": "A REPORT that the run did nothing with the answer, like the no-work notice. It moves no lane, adds or removes no label and dispatches nobody. Its body is written by scripts/fix_context.py, which owns the answer-not-read tag and reads it back, so the answer is not counted as used."
+    },
+    {
       "file": "scripts/reconcile.py",
       "anchor": "held_verdict.reask_notice(pr[\"headRefOid\"], how, hold)",
       "kind": "undeclared-act",

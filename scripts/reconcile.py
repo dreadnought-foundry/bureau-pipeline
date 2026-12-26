@@ -17624,23 +17624,30 @@ def _report_decision_near_miss(pr: dict, thread: list) -> None:
     _post_pr_note(pr["number"], fix_context.near_miss_notice(near))
 
 
-def _say_answer_not_read(pr: dict, answer: dict) -> None:
+def _say_answer_not_read(pr: dict, answer: dict, again: bool = False) -> None:
     """Say once on the card that an answer has not been read, and leave the
-    card where it is. Never on the pull request: a worker comment there would
+    card where it is. `again` asks for the answer again: either no fix run
+    could read it, and the card goes back to the operator's queue, or it is
+    newer than a member's and stands in its way. Never on the pull request: a worker comment there would
     read as the loop moving on the answer (`fix_context.decision_consumed`)."""
     card = branch_card(pr.get("headRefName") or "")
     if not card:
         return
-    mark = f"(comment {answer.get('id')})"
+    spent = again and fix_context.from_member(answer)
+    mark = f"(comment {answer.get('id')}{', last try' if spent else ''})"
+    then = ("Please answer again on the pull request to go on." if again else
+            "The sweep reads it again on its own.")
     try:
         if any(mark in (b or "") for b in linear_ops.comment_bodies(card)):
             return
         linear_ops.cmd_comment(card, (
             f"⏳ An answer on PR #{pr['number']} has not been read {mark}. GitHub "
             "did not say whether its writer can write to this project, so nothing "
-            "has started and this card stays in your queue. The sweep reads it "
-            "again on its own."
+            f"has started and this card {'is back' if spent else 'stays'} in your "
+            f"queue. {then}"
         ))
+        if spent:
+            linear_ops.cmd_advance(card, PARKED_STATE, REVIEW_LANE)
     except Exception as e:  # noqa: BLE001 — any Linear/transport error
         err = f"telling {card} that an answer was not read failed: {e}"
         _write_failures.append(err)
@@ -17705,7 +17712,9 @@ def restart_answered_blockers() -> None:
             if unread is None:
                 _report_decision_near_miss(pr, thread)
             elif not fix_context.decision_consumed(thread, unread, WORKER_REST_LOGIN):
-                _say_answer_not_read(pr, unread)
+                older = [c for c in thread if c is not unread]
+                _say_answer_not_read(pr, unread, again=fix_context.operator_decision(
+                    older, WORKER_REST_LOGIN) is not None)
             continue
         # Consumed? Any worker-bot comment newer than the decision means the
         # loop already moved on it — this sweep's receipt, a fix attempt, a
@@ -17715,6 +17724,8 @@ def restart_answered_blockers() -> None:
         # gate read one rule: a dispatch that did nothing must not be able to
         # tell this sweep the loop has moved.
         if fix_context.decision_consumed(thread, decision, WORKER_REST_LOGIN):
+            if fix_context.unread_runs_spent(thread, decision, WORKER_REST_LOGIN):
+                _say_answer_not_read(pr, decision, again=True)
             continue
         if pr.get("mergeStateStatus") == "DIRTY":
             print(

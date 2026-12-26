@@ -12,25 +12,33 @@ Only comments that read as an answer are looked up, each person once, newest
 first, at most `LOOKUPS`. A read that fails leaves the answer unread: nothing
 starts on it, and the log says so by comment number, never by its words.
 
-    comment_access.py --thread FILE --repo OWNER/NAME [--stop-if-unread LOGIN]
+    comment_access.py --thread FILE --repo OWNER/NAME
+        [--unread stop|set-aside --pr N --worker-login LOGIN]
 
 rewrites a saved thread in place, in the shape it came in. A thread it cannot
-use is left alone, and its answers read as unread. With `--stop-if-unread` (the
-worker's login) it exits 3 when an answer is waiting and was not read: a fix
-run that went on would work without the answer, and its receipt would read as
-the answer used. Stopped, a re-run reads it again.
+use is left alone, and its answers read as unread. A read that worked is kept
+for the whole job (`read_once`), so a later step cannot lose it.
+
+`--unread` is for a fix run, whose own comments would otherwise read as the
+answer used. An answer waiting on the thread and not read is named in a note on
+the pull request, as the worker (`WRITER_TOKEN`), which puts it back in line
+(`fix_context.decision_consumed`). `stop` then exits 3, before any work.
+`set-aside` is for a run already going: an answer that came in since is taken
+out of the file, and the run keeps to the one it read.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess  # nosec B404 — fixed argv, no shell
 import sys
 import time
 
 import fix_context
+import read_once
 
 LOOKUPS = 10
 _LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -66,43 +74,93 @@ def annotate(comments: list, read) -> list:
             print(f"comment access: comment {c.get('id')} reads as an answer, but its "
                   "writer's access to the project could not be read. Nothing starts on it.")
         else:
+            print(f"comment access: comment {c.get('id')}: its writer's access was read.")
             c[fix_context.ACCESS] = known[login]
     return comments
 
 
-def _gh(*args) -> str:
+def _tries(attempt) -> bool:
     for wait in (0.5, 1.5, None):
-        proc = subprocess.run(  # nosec B603 B607
-            ["gh", *args], capture_output=True, text=True, check=False, timeout=30)
-        if proc.returncode == 0 or wait is None:
-            break
-        time.sleep(wait)
-    return proc.stdout if proc.returncode == 0 else ""
+        if attempt():
+            return True
+        if wait:
+            time.sleep(wait)
+    return False
+
+
+def _valid(data: bytes) -> bool:
+    try:
+        return json.loads(data).get("permission") in fix_context.ACCESS_WORDS
+    except (ValueError, AttributeError):
+        return False
+
+
+def _gh(*args) -> str:
+    """One access read, tried three times and kept for the job once it works."""
+    got = []
+
+    def attempt():
+        code, data, _ = read_once.read("|".join(args), ["gh", *args], valid=_valid)
+        if code == 0:
+            got.append(data.decode())
+        return code == 0
+    return got[0] if _tries(attempt) else ""
+
+
+def _say_unread(answer: dict, repo: str, pr: str) -> None:
+    env = {**os.environ, "GH_TOKEN": os.environ.get("WRITER_TOKEN") or
+           os.environ.get("GH_TOKEN", "")}
+    said = _tries(lambda: subprocess.run(  # nosec B603 B607
+        ["gh", "pr", "comment", pr, "--repo", repo, "--body",
+         fix_context.unread_notice(answer)],
+        env=env, stdout=subprocess.DEVNULL, check=False).returncode == 0)
+    if not said:
+        print(f"comment access: comment {answer.get('id')} was not read, and the note "
+              "that says so could not be posted. Re-run this job to read it again.")
+
+
+def _without(payload: list, gone: dict) -> list:
+    """`payload`, flat or in pages, without that one comment."""
+    return [_without(x, gone) if isinstance(x, list) else x
+            for x in payload if x is not gone]
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--thread", required=True)
     parser.add_argument("--repo", required=True)
-    parser.add_argument("--stop-if-unread", metavar="LOGIN")
+    parser.add_argument("--unread", choices=("stop", "set-aside"))
+    parser.add_argument("--pr")
+    parser.add_argument("--worker-login")
     args = parser.parse_args(argv)
+    if args.unread and not (args.pr and args.worker_login):
+        parser.error("--unread needs --pr and --worker-login")
     try:
         with open(args.thread, encoding="utf-8") as fh:
             payload = json.load(fh)
         # The comments are the payload's own objects, so its shape is kept.
-        comments = annotate(fix_context.flatten_pages(payload), reader(args.repo, _gh))
-        text = json.dumps(payload)
+        annotate(fix_context.flatten_pages(payload), reader(args.repo, _gh))
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         print(f"comment access: this thread could not be read ({type(exc).__name__}); "
               "no answer in it is acted on.")
         return 0
-    with open(args.thread, "w", encoding="utf-8") as fh:
-        fh.write(text)
-    if args.stop_if_unread and fix_context.unread_decision(comments, args.stop_if_unread):
+
+    def waiting():
+        return args.unread and fix_context.unread_decision(
+            fix_context.flatten_pages(payload), args.worker_login)
+    code, answer = 0, waiting()
+    if answer and args.unread == "stop":
+        _say_unread(answer, args.repo, args.pr)
         print("comment access: an answer is waiting and could not be read, so this "
-              "run stops. The answer is kept, and a re-run reads it again.")
-        return 3
-    return 0
+              "run stops before any work. The answer still stands.")
+        code, answer = 3, None
+    while answer:
+        _say_unread(answer, args.repo, args.pr)
+        payload, answer = _without(payload, answer), None
+        answer = waiting()
+    with open(args.thread, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+    return code
 
 
 if __name__ == "__main__":

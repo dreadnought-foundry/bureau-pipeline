@@ -520,7 +520,7 @@ read_thread() {
     gh api --paginate --slurp \
     "repos/${REPO}/issues/$PR/comments?per_page=100"
   python3 .bureau-pipeline/scripts/comment_access.py --thread "$TMPD/thread.json" \
-    --repo "$REPO" --stop-if-unread "$WORKER_LOGIN"
+    --repo "$REPO" --unread stop --pr "$PR" --worker-login "$WORKER_LOGIN"
 }
 RECORD_NOTE=""
 if [ "$IS_RECORD" = "true" ]; then

@@ -1655,6 +1655,8 @@ jobs:
           # the login it filters by is still the writer's.
           GH_TOKEN: ${{ steps.reader.outputs.token }}
           WORKER_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
+          # A note that an answer was not read is the loop's own words.
+          WRITER_TOKEN: ${{ steps.app.outputs.token }}
           # The head and merge state the Resolve step read (DRE-10840): a
           # conflict hold a push answered is read as answered only off these.
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
@@ -1667,7 +1669,7 @@ jobs:
             || echo '[]' > /tmp/fix-thread-comments.json
           python3 .bureau-pipeline/scripts/comment_access.py \
             --thread /tmp/fix-thread-comments.json --repo "${{ github.repository }}" \
-            --stop-if-unread "$WORKER_LOGIN"
+            --unread set-aside --pr "${{ steps.pr.outputs.number }}" --worker-login "$WORKER_LOGIN"
           python3 .bureau-pipeline/scripts/fix_context.py \
             --comments-file /tmp/fix-thread-comments.json \
             --worker-login "$WORKER_LOGIN" \
