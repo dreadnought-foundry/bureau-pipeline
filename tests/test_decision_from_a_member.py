@@ -186,6 +186,22 @@ class EveryReaderTest(unittest.TestCase):
         self.assertEqual(shell.count("fc.answered(newer)"), 2)
         self.assertNotIn("_is_human", shell)
 
+    def test_no_place_decides_on_its_own(self):
+        """The rule's two halves, a person and the phrase, are joined in
+        fix_context alone; comment_access asks it only whom to look up."""
+        found = {}
+        for folder, ends in (("scripts", (".py", ".sh")), (".github/workflows", (".yml",))):
+            for name in sorted(os.listdir(os.path.join(ROOT, folder))):
+                if name == "fix_context.py" or not name.endswith(ends):
+                    continue
+                with open(os.path.join(ROOT, folder, name), encoding="utf-8") as fh:
+                    used = set(re.findall(
+                        r"\b(_is_human|is_decision_body|DECISION_PHRASE|_DECISION_RE)\b(?=[(.])",
+                        fh.read()))
+                if used:
+                    found[name] = used
+        self.assertEqual(found, {"comment_access.py": {"is_decision_body"}})
+
     def test_the_held_lane_leaves_an_unread_answer_to_the_sweep(self):
         for who, association, may in FIVE_PEOPLE:
             with self.subTest(who=who):
