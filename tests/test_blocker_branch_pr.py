@@ -44,6 +44,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import blocker_branch_pr as module  # noqa: E402
 import blocker_class  # noqa: E402
 import card_pr  # noqa: E402
+import check_before_merge  # noqa: E402
 import lane_contract  # noqa: E402
 import linear_ops  # noqa: E402
 import push_rescue  # noqa: E402
@@ -194,10 +195,21 @@ ADVANCED = [
 def stubs(monkeypatch):
     """Install a fresh trio; returns a function that takes overrides."""
 
-    def install(*, run=None, find=None, linear=None):
+    def install(*, run=None, find=None, linear=None, labeled=False):
+        def read_label(card):
+            assert card == CARD
+            if isinstance(labeled, Exception):
+                raise labeled
+            return labeled
+
+        told = []
+        monkeypatch.setattr(check_before_merge, "read_label", read_label)
+        monkeypatch.setattr(check_before_merge, "announce",
+                            lambda card, number: told.append((card, str(number))))
         run = run or StubRun()
         find = find or StubFind()
         linear = linear or StubLinear()
+        linear.told = told
         monkeypatch.setattr(module, "_run", run)
         monkeypatch.setattr(module, "_find", find)
         monkeypatch.setattr(module, "linear_ops", linear)
@@ -381,6 +393,58 @@ class TestAFoundPullRequest:
         module.resolve(_card(STAMPED_MARKER), STAMPED_REASON, repo=REPO)
         assert find.calls == [((CARD,), {"branch": BRANCH, "repo": REPO,
                                          "fields": self.FIELDS})]
+
+
+class TestACardMarkedForACheckBeforeMerge:
+    """DRE-11687: a stamped note on a labeled card gets a draft, and the card still
+    moves to In Review, where the draft waits for a person."""
+
+    UNREAD = check_before_merge.Unreadable("Linear said 502")
+    DRAFT = {"number": 901, "url": URL, "headRefName": BRANCH, "state": "OPEN",
+             "isDraft": True}
+
+    def test_a_stamped_note_opens_a_draft_and_moves_the_card(self, stubs):
+        run, _, linear = stubs(labeled=True)
+        action, note = module.resolve(_card(STAMPED_MARKER), STAMPED_REASON, repo=REPO)
+        [argv] = run.creates()
+        assert argv[-1] == "--draft"
+        assert action == "pr-opened" and URL in note
+        assert linear.calls == ADVANCED and linear.lane == "In Review"
+        assert linear.told == [(CARD, "901")]
+        # The body is a finished build's, never the held branch's: the sweep reads
+        # that one's opening as a question waiting in Green Light.
+        assert _second_paragraph(_arg(argv, "--body")).startswith("OPENED BY THE SWEEP")
+
+    def test_a_draft_already_open_counts_as_found(self, stubs):
+        run, _, linear = stubs(find=StubFind(self.DRAFT), labeled=True)
+        action, note = module.resolve(_card(STAMPED_MARKER), STAMPED_REASON, repo=REPO)
+        assert action == "pr-found" and URL in note  # not None, which asks in Green Light
+        assert run.creates() == []
+        assert linear.calls == ADVANCED
+        assert linear.told == [(CARD, "901")]
+
+    @pytest.mark.parametrize("found", [None, DRAFT])
+    def test_an_unreadable_label_opens_nothing_and_tries_again(self, stubs, found):
+        run, _, linear = stubs(find=StubFind(found), labeled=self.UNREAD)
+        with pytest.raises(blocker_class.NotNow) as raised:
+            module.resolve(_card(STAMPED_MARKER), STAMPED_REASON, repo=REPO)
+        assert CARD in str(raised.value) and "502" in str(raised.value)
+        assert run.creates() == [] and linear.calls == [] and linear.told == []
+
+    @pytest.mark.parametrize("labeled", [True, UNREAD])
+    def test_a_note_with_no_class_is_handled_as_today(self, stubs, labeled):
+        run, _, linear = stubs(labeled=labeled)
+        assert module.resolve(_card(LEGACY_MARKER), LEGACY_REASON, repo=REPO) is None
+        assert "--draft" in run.creates()[0]
+        run, _, linear = stubs(find=StubFind(self.DRAFT), labeled=labeled)
+        assert module.resolve(_card(LEGACY_MARKER), LEGACY_REASON, repo=REPO) is None
+        assert run.creates() == [] and linear.calls == [] and linear.told == []
+
+    def test_an_unlabeled_cards_pull_request_opens_ready(self, stubs):
+        run, _, linear = stubs(labeled=False)
+        assert module.resolve(_card(STAMPED_MARKER), STAMPED_REASON, repo=REPO)[0] == "pr-opened"
+        assert "--draft" not in run.creates()[0]
+        assert linear.told == []
 
 
 class TestAPullRequestAPersonClosed:
@@ -580,6 +644,10 @@ class TestTheLaneContract:
         assert "draft" in tail
         assert "moves the card nowhere" in tail
         assert "Green Light" in tail
+
+    def test_the_entrance_names_a_labeled_cards_draft(self):
+        text = self._clause("entrance")
+        assert "`check-before-merge`" in text and "DRE-11687" in text
 
     def test_the_writers_text_names_the_sweeps_pull_request(self):
         text = self._clause("writers")

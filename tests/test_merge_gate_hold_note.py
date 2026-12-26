@@ -275,6 +275,9 @@ class Thread:
                 (scripts / name).write_text(RECORD_STUB)
             (scripts / "merge_gate.py").write_text(DECISION_STUB)
             (scripts / "gate_note.py").write_text(GATE_NOTE_STUB)
+            # DRE-11687: no card here is marked for a check before merge.
+            (scripts / "check_before_merge.py").write_text(
+                "print('answer=merge')\n")
             for log in ("gh.log", "scripts.log", "notes.log"):
                 (td / log).write_text("")
             # The body writes its scratch files under /tmp; point them at

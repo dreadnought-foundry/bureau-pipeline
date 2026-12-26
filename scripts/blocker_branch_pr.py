@@ -37,17 +37,25 @@ module's own reads that is unreadable is `NotNow`, never "no branch" or
 "nothing to open" (DRE-2034). Then:
 
   * open and ready → the In Review move, `pr-found`;
-  * open draft, merged, closed unmerged, no branch, nothing ahead → `None`,
+  * open draft on a STAMPED note whose card wears `check_before_merge.LABEL`
+    (DRE-11687) → the same, because that draft waits for a person's check and
+    asks no question;
+  * any other open draft, merged, closed unmerged, no branch, nothing ahead → `None`,
     a person's call — a merged card left open is linear-sync's decision or
     its miss, and the open marker is the gate's only brake on re-dispatching
     it (DRE-2316);
-  * none → `gh pr create`, ready or `--draft`; a refused create is a
+  * none → `gh pr create`, ready or `--draft` (a legacy note, or a labeled
+    card's, which still moves to In Review); a refused create is a
     `RuntimeError` carrying GitHub's last line, caught per card by the
     resolver's call site.
 
 Every lane move is read back before it is reported: a card another writer
 carried to In Review first (`qa-review.yml`, when a ready pull request opens)
 passes, because the read checks where the card IS.
+
+The label is read live, and only for a stamped note that is about to open a pull
+request or has found a draft. Unreadable is `NotNow`: a pull request opened ready
+on a card somebody must check first is the mistake, and the next sweep asks again.
 """
 
 from __future__ import annotations
@@ -59,6 +67,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import blocker_class  # noqa: E402
 import card_pr  # noqa: E402
+import check_before_merge  # noqa: E402
 import linear_ops  # noqa: E402
 import push_rescue  # noqa: E402
 from lane_contract import QUEUE_LANES  # noqa: E402 — the queue, read under either name (DRE-6747)
@@ -179,6 +188,15 @@ def _to_in_review(identifier: str) -> None:
         raise blocker_class.NotNow(f"In Review move did not land — the card is in {lane}")
 
 
+def _held_for_a_check(identifier: str) -> bool:
+    """Does the card wear the label that keeps its pull request a draft (DRE-11687)?"""
+    try:
+        return check_before_merge.read_label(identifier)
+    except check_before_merge.Unreadable as e:
+        raise blocker_class.NotNow(
+            f"whether {identifier}'s pull request must be a draft is unknown: {e}") from e
+
+
 def resolve(card: dict, reason: str, *, repo: str) -> tuple[str, str] | None:
     """Open or find the pull request for the card's newest branch. See the
     module docstring."""
@@ -215,7 +233,13 @@ def resolve(card: dict, reason: str, *, repo: str) -> tuple[str, str] | None:
         if card_pr.pr_state(pr) == card_pr.OPEN and not pr.get("isDraft"):
             _to_in_review(identifier)
             return "pr-found", f"{pr.get('url')} was already open"
-        # A draft is work waiting on somebody's decision; a merged card left
+        if (card_pr.pr_state(pr) == card_pr.OPEN and not legacy
+                and _held_for_a_check(identifier)):
+            _to_in_review(identifier)
+            check_before_merge.announce(identifier, pr.get("number"))
+            return "pr-found", (f"{pr.get('url')} was already open, a draft waiting for "
+                                "a person's check")
+        # Any other draft is work waiting on somebody's decision; a merged card left
         # open is linear-sync's call or its miss. Either way a person's.
         return None
 
@@ -226,11 +250,12 @@ def resolve(card: dict, reason: str, *, repo: str) -> tuple[str, str] | None:
     if compared[branch]["ahead_by"] < 1:
         return None
 
+    held = not legacy and _held_for_a_check(identifier)
     code, out, err = _run(
         ["gh", "pr", "create", "--repo", repo, "--base", base, "--head", branch,
          "--title", f"feat({identifier}): {card['title']}",
          "--body", pr_body(card, reason, branch, legacy=legacy)]
-        + (["--draft"] if legacy else []))
+        + (["--draft"] if legacy or held else []))
     if code != 0:
         raise RuntimeError(f"gh pr create refused {branch}: {_last_line(err)}")
     if legacy:
@@ -238,5 +263,7 @@ def resolve(card: dict, reason: str, *, repo: str) -> tuple[str, str] | None:
         return None
     url = _last_line(out)
     _to_in_review(identifier)
+    if held:
+        check_before_merge.announce(identifier, url.rstrip("/").rsplit("/", 1)[-1])
     return ("pr-opened", f"{url} opened from {branch} — the agent's note: "
                          f"{push_rescue.one_line(reason, NOTE_QUOTE)}")

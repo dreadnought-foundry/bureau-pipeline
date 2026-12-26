@@ -38,6 +38,7 @@ os.environ.setdefault("REPO_SLUG", "agent-bureau")
 os.environ.setdefault("GH_TOKEN", "x")
 
 import blocker_branch_pr  # noqa: E402
+import check_before_merge  # noqa: E402
 import reconcile  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -116,6 +117,12 @@ class _World:
         self.timeline_raises: Exception | None = None
         #: When set, the timeline read answers this payload verbatim.
         self.timeline_answer: str | None = None
+        #: Who marked it ready, oldest first, as GraphQL names an actor
+        #: (DRE-11687), or UNREADABLE. `live_labels` is what a live read of the
+        #: card's labels answers when it is not what the sweep's board holds.
+        self.ready_marks: object = []
+        self.live_labels: object = None
+        self.board_labels: object = None
 
     def card(self):
         return {
@@ -123,7 +130,8 @@ class _World:
             "title": "the work",
             "description": "**Repo:** agent-bureau\nwork",
             "state": {"name": self.state},
-            "labels": {"nodes": [{"name": n} for n in self.labels]},
+            "labels": (self.board_labels if self.board_labels is not None
+                       else {"nodes": [{"name": n} for n in self.labels]}),
             "updatedAt": "2026-12-19T08:23:00Z",
             "comments": {
                 "pageInfo": {"hasNextPage": False, "endCursor": None},
@@ -148,7 +156,21 @@ class _World:
             return json.dumps(self.build_runs), None
         return "", None
 
+    def read_label(self, ident):
+        assert ident == self.ident
+        labels = self.labels if self.live_labels is None else self.live_labels
+        if labels is UNREADABLE:
+            raise check_before_merge.Unreadable("Linear said 502")
+        return check_before_merge.LABEL in labels
+
     def gh_read(self, *args):
+        if args[:2] == ("api", "graphql") and "READY_FOR_REVIEW_EVENT" in " ".join(args):
+            if self.ready_marks is UNREADABLE:
+                raise reconcile.ReconcileReadError("gh api graphql failed rc=1: HTTP 502")
+            return json.dumps({"data": {"repository": {"pullRequest": {
+                "state": self.pr["state"], "isDraft": self.pr["isDraft"],
+                "timelineItems": {"nodes": [{"actor": a} for a in self.ready_marks[-1:]]},
+            }}}})
         if args[:2] == ("api", "graphql"):
             if self.timeline_raises is not None:
                 raise self.timeline_raises
@@ -169,6 +191,8 @@ class _World:
 
     def gh_write(self, *args):
         self.writes.append(tuple(args))
+        if "--undo" in args and self.ready_rc == 0:
+            self.pr["isDraft"] = self.read_back = True
         return self.ready_rc, ("" if self.ready_rc == 0 else "HTTP 403: refused")
 
     def sweep(self):
@@ -215,6 +239,12 @@ class _World:
             reconcile.linear_ops, "cmd_advance", side_effect=advance
         ), patch.object(
             reconcile.linear_ops, "comment_timeline", side_effect=timeline
+        ), patch.object(
+            reconcile.linear_ops, "count_comments",
+            side_effect=lambda _ident, needle, **_kw: sum(
+                needle in body for body in self.comments)
+        ), patch.object(
+            check_before_merge, "read_label", side_effect=self.read_label
         ), patch.object(reconcile.linear_ops, "cmd_state") as cmd_state:
             # A recorded write or read failure ends the sweep red (a
             # SystemExit naming the count), which is how the next sweep
@@ -612,3 +642,156 @@ class TestTheLineIsDeclared:
         card = world.card()
         for tag in (reconcile.REVIEW_NUDGE_KEY, reconcile.GATE_NUDGE_KEY):
             assert reconcile.review_nudges_spent(card, tag, HEAD) == 0
+
+
+# ── A card marked `check-before-merge` (DRE-11687) ─────────────────────────────
+def _marked(world):
+    world.labels.append(check_before_merge.LABEL)
+    return world
+
+
+def _undo_writes(world):
+    return [w for w in world.writes if "--undo" in w]
+
+
+def _waiting_notes(bodies, number=629):
+    return [b for b in bodies if f"{check_before_merge.WAITING_KEY} #{number} " in b]
+
+
+class TestALabeledCardsDraftIsNeverMarkedReady:
+    """The label is a person's hold, so no state of the build lifts it."""
+
+    def _still_a_draft(self, world, posted):
+        assert world.pr["isDraft"] is True
+        assert world.writes == [], world.writes
+        assert _orphan_lines(posted, 629) == [], posted
+        assert _critic_starts(world, 629) == []
+
+    def test_a_build_that_died_leaves_a_labeled_draft_a_draft(self):
+        """The case the card was sent back for: these exact records, without
+        the label, are marked ready (TestCase1ADeadBuildWithARerun)."""
+        world = _marked(_case_1())
+        self._still_a_draft(world, world.sweep())
+        self._still_a_draft(world, world.sweep())  # nor on any later sweep
+
+    def test_a_build_that_finished_leaves_it_a_draft(self):
+        world = _marked(_World("DRE-11200", _pr("DRE-11200", 629), comments=[
+            _heartbeat(DRE_11200_RUN), "⏳ 5/5 PR opened"]))
+        world.run_status[DRE_11200_RUN] = "completed"
+        self._still_a_draft(world, world.sweep())
+
+    def test_the_refusal_names_the_label(self):
+        world = _marked(_case_1())
+        refusal = reconcile.orphan_draft_refusal(world.card(), world.pr)
+        assert check_before_merge.LABEL in refusal
+
+    def test_the_label_in_any_case(self):
+        world = _case_1()
+        world.labels.append("Check-Before-Merge")
+        self._still_a_draft(world, world.sweep())
+
+    def test_a_label_put_on_since_the_board_was_read(self):
+        world = _case_1()
+        world.live_labels = [check_before_merge.LABEL]
+        self._still_a_draft(world, world.sweep())
+
+    def test_a_card_whose_labels_cannot_be_read_now(self):
+        world = _case_1()
+        world.live_labels = UNREADABLE
+        self._still_a_draft(world, world.sweep())
+        assert any("DRE-11200" in f and "label" in f for f in reconcile._read_failures), \
+            reconcile._read_failures
+
+    @pytest.mark.parametrize("labels", [{}, {"nodes": None}])
+    def test_a_board_answer_with_no_labels_in_it(self, labels):
+        world = _case_1()
+        world.board_labels = labels
+        with patch.object(reconcile, "build_run_refusal", side_effect=AssertionError):
+            refusal = reconcile.orphan_draft_refusal(world.card(), world.pr)
+        assert "labels could not be read" in refusal
+
+    def test_the_waiting_draft_is_not_a_dead_build(self):
+        """Nothing is dispatched and the card keeps its lane, however long the
+        draft waits, and the card is told once what it waits for."""
+        world = _marked(_case_1())
+        posted = world.sweep() + world.sweep()
+        world.mocks["redispatch"].assert_not_called()
+        world.cmd_state.assert_not_called()
+        world.mocks["_nudge"].assert_not_called()
+        assert world.state == "In Review"
+        assert not any(reconcile.DEAD_TAG in b for b in posted), posted
+        assert len(_waiting_notes(world.comments)) == 1, world.comments
+        assert world.exit_code == 0
+
+    def test_with_the_label_off_the_draft_is_like_any_other(self):
+        world = _marked(_case_1())
+        world.sweep()
+        world.labels.remove(check_before_merge.LABEL)
+        posted = world.sweep()
+        assert _ready_writes(world) == [("pr", "ready", "629", "--repo", reconcile.REPO)]
+        assert len(_orphan_lines(posted, 629)) == 1
+
+
+class TestALabeledCardsReadyPullRequest:
+    def _ready(self, *marks, labeled=True):
+        world = _World("DRE-11200", _pr("DRE-11200", 629, draft=False),
+                       comments=[_heartbeat(DRE_11200_RUN)])
+        world.run_status[DRE_11200_RUN] = "completed"
+        world.ready_marks = list(marks)
+        return _marked(world) if labeled else world
+
+    BOT = {"__typename": "Bot", "login": reconcile.WORKER_BOT_LOGIN}
+    PERSON = {"__typename": "User", "login": "some-engineer"}
+
+    @pytest.mark.parametrize("marks", [(), (BOT,), (PERSON, BOT)])
+    def test_unchecked_is_made_a_draft_and_nothing_is_nudged(self, marks):
+        world = self._ready(*marks)
+        posted = world.sweep()
+        assert _undo_writes(world) == [
+            ("pr", "ready", "629", "--undo", "--repo", reconcile.REPO)]
+        assert world.pr["isDraft"] is True
+        world.mocks["_nudge"].assert_not_called()
+        assert len(_waiting_notes(posted)) == 1 and posted == _waiting_notes(posted)
+        assert world.exit_code == 0
+
+    def test_a_verdict_on_the_head_changes_nothing(self):
+        """The merge gate's nudge is not spent on it either."""
+        world = self._ready()
+        with patch.object(reconcile, "review_standing",
+                          return_value=(reconcile.GATE_NUDGE_KEY, "APPROVE", "none")):
+            world.sweep()
+        assert world.pr["isDraft"] is True
+        world.mocks["_nudge"].assert_not_called()
+
+    def test_one_a_person_marked_ready_is_left_alone_and_reviewed(self):
+        world = self._ready(self.BOT, self.PERSON)
+        posted = world.sweep()
+        assert world.writes == [] and world.pr["isDraft"] is False
+        assert _waiting_notes(posted) == []
+        assert len(_critic_starts(world, 629)) == 1
+
+    def test_an_unlabeled_cards_is_reviewed_as_today(self):
+        world = self._ready(labeled=False)
+        world.ready_marks = UNREADABLE  # never asked
+        world.sweep()
+        assert world.writes == [] and world.pr["isDraft"] is False
+        assert len(_critic_starts(world, 629)) == 1
+        assert world.exit_code == 0
+
+    def test_a_refused_draft_is_red_and_tried_again(self):
+        world = self._ready()
+        world.ready_rc = 1
+        posted = world.sweep()
+        assert posted == [] and world.exit_code == 1
+        assert any("629" in f for f in reconcile._write_failures), reconcile._write_failures
+        world.mocks["_nudge"].assert_not_called()
+        reconcile._write_failures.clear()
+        world.ready_rc = 0
+        assert len(_waiting_notes(world.sweep())) == 1
+
+    def test_an_unreadable_timeline_is_red_and_changes_nothing(self):
+        world = self._ready()
+        world.ready_marks = UNREADABLE
+        assert world.sweep() == []
+        assert world.writes == [] and world.exit_code == 1
+        world.mocks["_nudge"].assert_not_called()

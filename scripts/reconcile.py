@@ -162,6 +162,7 @@ import bureau_read  # noqa: E402 — the read door: the board from our database 
 # the promotion order and the Intake fast path ask it, never the label.
 import bug_level  # noqa: E402
 import canceled_check  # noqa: E402 — DRE-3072: a canceled check is re-run once, never sent a fix agent
+import check_before_merge  # noqa: E402 — DRE-11687: the label that keeps a draft a draft
 import card_pr  # noqa: E402 — ONE source for "does this card have a PR?" (DRE-2316)
 import console_receipt  # noqa: E402 — an unchecked receipt is not a refused one (DRE-4153)
 # DRE-2687: ONE source for the critic's own alert tag — the aged-Intake
@@ -7082,6 +7083,50 @@ def _draft_body_and_converters(number: int) -> tuple[str, list[str | None]]:
     return body, actors
 
 
+def held_for_a_check(card: dict) -> bool | None:
+    """Does the card, as the sweep read it, wear `check_before_merge.LABEL`
+    (DRE-11687)? None when that read carries no list of labels."""
+    try:
+        return check_before_merge.card_labeled(card)
+    except check_before_merge.Unreadable:
+        return None
+
+
+def _hold_gh(argv: list) -> tuple[int, str, str]:
+    """`check_before_merge`'s `gh`, through the sweep's own two seams: the App-token
+    write and the loud read."""
+    args = argv[1:]
+    if args[:2] == ["pr", "ready"]:
+        rc, err = _gh_write(*args)
+        return rc, "", err
+    try:
+        return 0, gh_read(*args), ""
+    except ReconcileReadError as e:
+        return 1, "", str(e)
+
+
+def keep_ready_pr_a_draft(card: dict, pr: dict) -> bool:
+    """True when this review-lane pass is done with a labeled card's READY pull
+    request (DRE-11687): nobody has checked it, so it was made a draft, or that failed
+    and is on `_write_failures` or `_read_failures` for the next sweep. No review or
+    gate nudge is spent on one the merge gate holds. False when the card is not
+    labeled, the branch is not its own, or a person marked the pull request ready."""
+    ident, number = card["identifier"], pr["number"]
+    if not held_for_a_check(card) or not check_before_merge.own_branch(
+            ident, pr.get("headRefName")):
+        return False
+    try:
+        held = check_before_merge.hold(ident, REPO, number, _hold_gh)
+    except (check_before_merge.Unreadable, check_before_merge.NotMade) as e:
+        failures = (_read_failures if isinstance(e, check_before_merge.Unreadable)
+                    else _write_failures)
+        failures.append(f"{ident} {check_before_merge.LABEL}: {e}")
+        print(f"ERROR: {ident} {check_before_merge.LABEL}: {e}", file=sys.stderr)
+        return True
+    print(f"{check_before_merge.LABEL}: {ident} PR #{number}: {held}")
+    return held != "checked"
+
+
 def orphan_draft_refusal(card: dict, pr: dict) -> str:
     """Why this pull request is NOT an orphaned draft, or '' when it is.
 
@@ -7089,7 +7134,9 @@ def orphan_draft_refusal(card: dict, pr: dict) -> str:
     the card's own `agent/<CARD>-…` branch; a worker bot wrote it; no build run
     for the card is queued or in progress, read the way the dead-run branch
     reads it (`agent_run_alive`), and read at all; the card carries neither
-    `needs-human` nor an open `🔬 proof-waiting` hold, nor this pull request's
+    `needs-human` nor `check_before_merge.LABEL` (DRE-11687: asked of the board's
+    read, and live once more last of all, since marking one ready cannot be taken
+    back from a critic that has started) nor an open `🔬 proof-waiting` hold, nor this pull request's
     own `orphan-draft-ready` line, so a draft is picked up once and a second
     trip to draft keeps the ordinary note; no person converted it to draft;
     and it is not the sweep's held-branch draft. The cheap tests go
@@ -7105,10 +7152,16 @@ def orphan_draft_refusal(card: dict, pr: dict) -> str:
     login = (pr.get("author") or {}).get("login")
     if not is_worker_pool_login(login):
         return f"its author ({login or 'unread'}) is not one of the pipeline's worker bots"
+    held = held_for_a_check(card)
+    if held is None:
+        return "the card's labels could not be read"
     labels = {(lbl.get("name") or "").lower()
               for lbl in (card.get("labels") or {}).get("nodes", [])}
     if HOLD_LABEL in labels:
         return f"the card carries '{HOLD_LABEL}'"
+    if held:
+        return (f"the card carries '{check_before_merge.LABEL}', so only a person "
+                "marks its pull request ready")
     if orphan_draft_already_picked_up(card, number):
         return (f"the sweep already marked it ready once ({ORPHAN_DRAFT_READY_KEY} "
                 f"#{number}), so its trip back to draft is left to a person")
@@ -7145,6 +7198,13 @@ def orphan_draft_refusal(card: dict, pr: dict) -> str:
     if held_branch_draft(body):
         return ("it is the sweep's held-branch draft, waiting on a person's "
                 "decision in Green Light")
+    try:
+        held = check_before_merge.read_label(ident)
+    except check_before_merge.Unreadable as e:
+        _read_failures.append(f"{ident} orphan-draft label: {e}")
+        return str(e)
+    if held:
+        return f"the card now carries '{check_before_merge.LABEL}'"
     return ""
 
 
@@ -23874,6 +23934,11 @@ def main(
                     # gets the note below, as before.
                     if pick_up_orphan_draft(card, pr):
                         continue
+                    # DRE-11687: a labeled card's draft waits for a person, and
+                    # the card is told so once, whichever route made the draft.
+                    if held_for_a_check(card) and check_before_merge.own_branch(
+                            ident, pr.get("headRefName")):
+                        check_before_merge.announce(ident, pr["number"])
                     # DRE-6423: the critic skips a draft by design (DRE-5801)
                     # and the gate never merges one, so neither budget is
                     # spent here and a draft at the cap is not handed to a
@@ -23892,6 +23957,8 @@ def main(
                             "is counted here until it is marked ready; this "
                             f"head's budget then starts again at 0/{REVIEW_NUDGE_CAP}.",
                         )
+                    continue
+                if keep_ready_pr_a_draft(card, pr):
                     continue
                 tag, critic, verifier = review_standing(pr)
                 if proof_record_owned_by_proof_run(card, pr, tag, critic):
