@@ -210,6 +210,64 @@ class EveryReaderTest(unittest.TestCase):
                             hygiene_prs_held.held("o/r", pull, mock.Mock(gh=gh), {}), [])
 
 
+class UsedOnlyOnceReadTest(unittest.TestCase):
+    """An answer is used up by a run that read it, never by one that could not."""
+
+    RESTART = hold(f"🔓 {reconcile.DECISION_RESTART_TAG}: picked up.")
+
+    def thread(self, *after):
+        return [hold(), says("helper", "COLLABORATOR"), *after]
+
+    def used(self, *after):
+        t = self.thread(*after)
+        return fix_context.decision_consumed(t, t[1], WORKER)
+
+    def test_a_run_that_could_not_read_it_puts_it_back(self):
+        unread = hold(fix_context.unread_notice(says("helper", "x")))
+        report = hold("🤖 pushed no new commit")
+        self.assertEqual(fix_context.RESTART_TAG, reconcile.DECISION_RESTART_TAG)
+        self.assertTrue(self.used(self.RESTART))
+        self.assertFalse(self.used(self.RESTART, unread))
+        self.assertFalse(self.used(self.RESTART, unread, report),
+                         "what that run says next does not use it")
+        self.assertTrue(self.used(self.RESTART, unread, self.RESTART))
+        self.assertFalse(self.used(self.RESTART, unread, self.RESTART, unread))
+
+    def test_the_note_is_the_loops_own_and_names_the_answer(self):
+        note = fix_context.unread_notice(says("helper", "x"))
+        self.assertTrue(self.used(self.RESTART, says("passer-by", "NONE", note)))
+        other = fix_context.unread_notice(says("helper", "x", number=22))
+        self.assertTrue(self.used(self.RESTART, hold(other)))
+
+    def test_after_the_last_try_it_stays_used_and_the_sweep_can_tell(self):
+        unread = hold(fix_context.unread_notice(says("helper", "x")))
+        tries = [self.RESTART, unread] * fix_context.UNREAD_RUNS
+        self.assertTrue(self.used(*tries))
+        t = self.thread(*tries)
+        self.assertTrue(fix_context.unread_runs_spent(t, t[1], WORKER))
+        t = self.thread(*tries[:-2])
+        self.assertFalse(fix_context.unread_runs_spent(t, t[1], WORKER))
+
+
+class ContextTest(unittest.TestCase):
+
+    def test_a_refused_answer_is_not_shown_to_the_agent(self):
+        words = ("the first table wins", "## Operator decision\nthe first table wins",
+                 "hello\n\n## Operator decision\nthe first table wins")
+        for body in (ANSWER, *words[1:]):
+            for who in ("passer-by", "unreadable"):
+                with self.subTest(who=who, body=body):
+                    thread = looked_up([hold(), says(who, "NONE", body)])
+                    self.assertEqual(fix_context.human_context(thread, WORKER), [])
+                    self.assertNotIn("table wins.", fix_context.render(thread, WORKER))
+                    self.assertNotIn("first table wins", fix_context.render(thread, WORKER))
+
+    def test_ordinary_words_and_a_members_older_answer_are_still_shown(self):
+        thread = looked_up([hold(), says("passer-by", "NONE", "any news?"),
+                            says("helper", "COLLABORATOR"), says("helper", "COLLABORATOR")])
+        self.assertEqual(fix_context.human_context(thread, WORKER), thread[1:3])
+
+
 class SweepTest(unittest.TestCase):
     """The sweep that restarts a held pull request on its answer."""
 
@@ -288,6 +346,29 @@ class SweepTest(unittest.TestCase):
                     hold(f"🔓 {reconcile.DECISION_RESTART_TAG}: picked up.")])
         self.linear.cmd_comment.assert_not_called()
 
+    def test_an_answer_no_run_could_read_goes_back_to_the_queue_once(self):
+        unread = hold(fix_context.unread_notice(says("helper", "x")))
+        restart = hold(f"🔓 {reconcile.DECISION_RESTART_TAG}: picked up.")
+        thread = [hold(), says("helper", "COLLABORATOR"), restart, unread]
+        self.sweep(thread)
+        self.assertEqual(len(self.dispatched), 1, "one more run reads it")
+        thread = thread[:2] + [restart, unread] * fix_context.UNREAD_RUNS
+        self.sweep(thread)
+        self.assertEqual(self.dispatched, [])
+        (card, note), _ = self.linear.cmd_comment.call_args
+        self.assertIn("answer again", note)
+        self.linear.cmd_advance.assert_called_once_with(
+            "DRE-2409", reconcile.PARKED_STATE, reconcile.REVIEW_LANE)
+        self.sweep(thread, told=[note])
+        self.linear.cmd_comment.assert_not_called()
+        self.linear.cmd_advance.assert_not_called()
+
+    def test_a_newer_unread_answer_over_a_members_asks_to_answer_again(self):
+        self.sweep([hold(), says("helper", "COLLABORATOR"),
+                    says("unreadable", "NONE", number=9)])
+        self.assertEqual(self.dispatched, [])
+        self.assertIn("answer again", self.linear.cmd_comment.call_args[0][1])
+
     def test_a_card_that_cannot_be_told_does_not_stop_the_sweep(self):
         with mock.patch.object(reconcile, "_write_failures", []) as failures:
             self.sweep([hold(), says("unreadable", "CONTRIBUTOR")], down=True)
@@ -318,7 +399,7 @@ class LookupTest(unittest.TestCase):
             self.assertIsNone(comment_access.reader("o/r", never)(name))
         never.assert_not_called()
 
-    def run_cli(self, thread, stub, *more, code=0):
+    def run_cli(self, thread, stub, *more, code=0, job=None):
         with tempfile.TemporaryDirectory() as td:
             gh = os.path.join(td, "gh")
             with open(gh, "w", encoding="utf-8") as fh:
@@ -330,7 +411,11 @@ class LookupTest(unittest.TestCase):
             proc = subprocess.run(  # nosec B603
                 [sys.executable, os.path.join(SCRIPTS, "comment_access.py"),
                  "--thread", path, "--repo", "o/r", *more], capture_output=True, text=True,
-                env={**os.environ, "PATH": td + os.pathsep + os.environ["PATH"]})
+                env={**os.environ, "PATH": td + os.pathsep + os.environ["PATH"],
+                     "GH_TOKEN": "reader-token", "WRITER_TOKEN": "writer-token",
+                     "WROTE": os.path.join(td, "wrote"), "RUNNER_TEMP": job or td})
+            wrote = os.path.join(td, "wrote")
+            self.wrote = open(wrote, encoding="utf-8").read() if os.path.exists(wrote) else ""
             self.assertEqual(proc.returncode, code, proc.stderr)
             with open(path, encoding="utf-8") as fh:
                 return fh.read(), proc.stdout + proc.stderr
@@ -353,15 +438,44 @@ class LookupTest(unittest.TestCase):
         raw, said = self.run_cli("not json", "exit 1\n")
         self.assertEqual(raw, "not json")
 
+    STOP = ("--unread", "stop", "--pr", "7", "--worker-login", WORKER)
+    ASIDE = ("--unread", "set-aside", "--pr", "7", "--worker-login", WORKER)
+    #: Refuses the access read; keeps what was posted, and with whose sign-in.
+    REFUSES = 'case "$*" in *permission*) exit 1;; esac\necho "$GH_TOKEN $*" >> "$WROTE"\n'
+
     def test_a_fix_run_stops_on_a_waiting_answer_it_could_not_read(self):
-        stop = ("--stop-if-unread", WORKER)
         waiting = [[hold(), says("owner-as-less", "CONTRIBUTOR")]]
-        raw, _ = self.run_cli(waiting, "exit 1\n", *stop, code=3)
+        raw, _ = self.run_cli(waiting, self.REFUSES, *self.STOP, code=3)
         self.assertEqual(json.loads(raw)[0][1]["body"], ANSWER, "the answer is kept")
-        self.run_cli(waiting, "echo '{\"permission\": \"admin\"}'\n", *stop)
-        self.run_cli(waiting, "echo '{\"permission\": \"read\"}'\n", *stop)
+        self.assertIn("writer-token pr comment 7 --repo o/r", self.wrote)
+        self.assertIn(f"{fix_context.UNREAD_TAG} (comment 2)", self.wrote)
+        for said in ("admin", "read"):
+            self.run_cli(waiting, f"echo '{{\"permission\": \"{said}\"}}'\n", *self.STOP)
+            self.assertEqual(self.wrote, "")
         # Outside the window it answers nothing, so it stops nothing.
-        self.run_cli([[says("owner-as-less", "NONE")]], "exit 1\n", *stop)
+        self.run_cli([[says("owner-as-less", "NONE")]], self.REFUSES, *self.STOP)
+        self.assertEqual(self.wrote, "")
+
+    def test_a_run_already_going_keeps_to_the_answer_it_read(self):
+        raw, _ = self.run_cli(
+            [[hold(), says("helper", "COLLABORATOR")], [says("unreadable", "NONE", number=9)]],
+            self.REFUSES, *self.ASIDE)
+        pages = json.loads(raw)
+        self.assertEqual([[c["id"] for c in p] for p in pages], [[1, 2], []])
+        self.assertEqual(fix_context.operator_decision(
+            fix_context.flatten_pages(pages), WORKER)["id"], 2)
+        self.assertIn(f"{fix_context.UNREAD_TAG} (comment 9)", self.wrote)
+
+    def test_a_read_that_worked_is_kept_for_the_whole_job(self):
+        with tempfile.TemporaryDirectory() as job:
+            thread = [[hold(), says("owner-as-less", "CONTRIBUTOR")]]
+            self.run_cli(thread, "echo '{\"permission\": \"admin\"}'\n", job=job)
+            raw, _ = self.run_cli(thread, self.REFUSES, *self.STOP, job=job)
+            self.assertIs(fix_context.from_member(json.loads(raw)[0][1]), True)
+            # A failed read is never kept.
+            other = [[hold(), says("helper", "NONE")]]
+            self.run_cli(other, self.REFUSES, *self.STOP, job=job, code=3)
+            self.run_cli(other, "echo '{\"permission\": \"write\"}'\n", *self.STOP, job=job)
 
     def test_a_refused_read_is_tried_again(self):
         with tempfile.TemporaryDirectory() as td:
@@ -378,16 +492,18 @@ class LookupTest(unittest.TestCase):
             job = fh.read()
         with open(os.path.join(SCRIPTS, "resolve_fix_pr.sh"), encoding="utf-8") as fh:
             shell = fh.read()
-        for text, thread, reader in (
-                (job, '--thread "$TMPD/decision-thread.json"', "--decision-trigger"),
-                (job, "--thread /tmp/fix-thread-comments.json", "--out .bureau-pipeline/fix-thread.md"),
-                (shell, '--thread "$TMPD/thread.json"', ".bureau-pipeline/scripts/fix_convergence.py halt")):
+        for text, thread, reader, unread in (
+                (job, '--thread "$TMPD/decision-thread.json"', "--decision-trigger", ""),
+                (job, "--thread /tmp/fix-thread-comments.json", "--out .bureau-pipeline/fix-thread.md",
+                 "--unread set-aside"),
+                (shell, '--thread "$TMPD/thread.json"', ".bureau-pipeline/scripts/fix_convergence.py halt",
+                 "--unread stop")):
             with self.subTest(thread=thread):
                 self.assertEqual(text.count(thread), 1)
                 self.assertLess(text.index(thread), text.index(reader))
-                # The comment's own start skips; a run already going stops.
-                call = text[text.index(thread):].split("\n\n")[0][:260]
-                self.assertEqual("--stop-if-unread" in call, "decision-thread" not in thread)
+                call = text[text.index(thread):][:260]
+                self.assertEqual("--unread" in call, bool(unread))
+                self.assertIn(unread, call)
 
 
 class BudgetTest(unittest.TestCase):
