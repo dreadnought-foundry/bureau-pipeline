@@ -73,6 +73,15 @@ class TriggerTest(unittest.TestCase):
             body,
         )
 
+    def test_a_pull_requests_run_starts_neither_job(self):
+        jobs = doc(REUSABLE)["jobs"]
+        for name in ("repair", "clear-notices"):
+            with self.subTest(job=name):
+                terms = [t.strip() for t in jobs[name]["if"].split("&&")]
+                self.assertIn("github.event.workflow_run.event != 'pull_request'", terms)
+                self.assertEqual(len(terms), 3, terms)
+                self.assertNotIn("||", jobs[name]["if"])
+
     def test_no_new_polling_loop(self):
         # The ADR's explicit promise: event-driven, zero scheduled load.
         for wf in (REUSABLE, STUB):

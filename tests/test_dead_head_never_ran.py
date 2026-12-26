@@ -85,6 +85,7 @@ def _pr(number, sha, mstate="CLEAN"):
         "headRefOid": sha,
         "mergeStateStatus": mstate,
         "isDraft": False,
+        "isCrossRepository": False,
     }
 
 
@@ -118,7 +119,10 @@ class _GitHub:
     def gh(self, *args):
         self.calls.append(args)
         if args[:2] == ("pr", "list"):
-            return json.dumps(self.prs)
+            # As `gh` does: only the fields that were asked for.
+            fields = args[args.index("--json") + 1].split(",")
+            return json.dumps([{k: v for k, v in pr.items() if k in fields}
+                               for pr in self.prs])
         if args[:2] == ("pr", "view"):
             n = int(args[2])
             return json.dumps(next(p for p in self.prs if p["number"] == n))
@@ -248,6 +252,20 @@ class NeverRanTest(unittest.TestCase):
             gh.patched,
             [(f"repos/{reconcile.REPO}/git/refs/heads/agent/DRE-1623-head", NEW)],
         )
+
+    def test_only_our_own_pull_requests_are_repushed(self):
+        for said in ({"isCrossRepository": True}, {"isCrossRepository": None},
+                     {"isCrossRepository": "false"}, {}):
+            with self.subTest(said=said):
+                sha = HEADS_OF_2026_12_07[0][1]
+                gh = _one(sha, [SKIPPED_PROOF], age_min=20.0, number=1623)
+                whole = {k: v for k, v in gh.prs[0].items() if k != "isCrossRepository"}
+                gh.prs = [{**whole, **said}]
+                s = _Sweeps(gh).sweep(passes=("retrigger_dead_heads",))
+                self.assertEqual(gh.pushed, [])
+                self.assertEqual(gh.patched, [])
+                self.assertEqual(gh.check_run_reads(), [], "nothing about it is read")
+                self.assertIn("skipped 0 DIRTY, 1 not our own", s.stdout)
 
     def test_a_head_where_something_ran_is_left_alone(self):
         for conclusion in ("success", "failure"):

@@ -68,6 +68,7 @@ def _pr(number=191, mstate="UNKNOWN", branch=BRANCH, sha=HEAD):
         "headRefName": branch,
         "headRefOid": sha,
         "mergeStateStatus": mstate,
+        "isCrossRepository": False,
     }
 
 
