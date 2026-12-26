@@ -1280,6 +1280,16 @@ The same card has the sweep read every open pull request (`_every_open_pr`),
 oldest first, rather than the newest 30, so an older pull request gets its
 retry and its re-send too. The console learned this act first (DRE-10736).
 
+**On a Dependabot pull request** the same rule is asked by
+`reconcile.review_dependabot_prs`, as soon as a dispatched review ends with no
+verdict. There is no card, no limit recovery and no immediate retry before it,
+and the notice is bound to the head's newest `dependabot-review-dispatch`
+receipt. While the limit stands, the pull request gets one plain comment for
+each cut-off, opening `⏳ review-waits-for-limit @<head sha>:`, and the sweep
+does not go red. It is no act and carries no trailer. After two re-sends with
+no verdict the sweep goes red. A `revoked` head never waits: it goes the way a
+crashed review goes, until a verdict shows the reviewer works again.
+
 ## Why this exists
 
 The console has always checked this. Its
