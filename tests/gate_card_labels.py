@@ -13,6 +13,9 @@ and `crash` a module that cannot be imported at all.
 from __future__ import annotations
 
 import textwrap
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
 
 _READ = r'''#!/usr/bin/env python3
 import os
@@ -33,3 +36,16 @@ else:
 def answers_labels(stub: str) -> str:
     return _READ + textwrap.indent(stub.split("\n", 1)[1], "    ")
 
+
+def link_pipeline(td: Path) -> None:
+    """`.bureau-pipeline` in `td` as the real checkout, entry by entry, with a
+    `linear_ops.py` that does nothing when it is run and answers `CARD_LABELS` when it
+    is imported. For a suite that ran the real one only to have it refused."""
+    pipeline = td / ".bureau-pipeline"
+    (pipeline / "scripts").mkdir(parents=True)
+    for source, into in ((ROOT, pipeline), (ROOT / "scripts", pipeline / "scripts")):
+        for entry in source.iterdir():
+            if entry.name not in ("scripts", "linear_ops.py"):
+                (into / entry.name).symlink_to(entry)
+    (pipeline / "scripts" / "linear_ops.py").write_text(
+        answers_labels("#!/usr/bin/env python3\npass\n"))

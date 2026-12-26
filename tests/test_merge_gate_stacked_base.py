@@ -54,6 +54,7 @@ RESOLVE_FIX = SCRIPTS / "resolve_fix_pr.sh"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from gate_card_labels import link_pipeline  # noqa: E402
 import merge_gate  # noqa: E402
 import step_shell  # noqa: E402
 from test_hand_dispatch_no_work import GH_STUB as FIX_GH_STUB, WORKER  # noqa: E402
@@ -327,14 +328,14 @@ class Shipped:
         rows.append(dict(approved(at), id=500 + len(rows)))
         (self.dir / "comments.json").write_text(json.dumps(rows))
 
-    def evaluate(self, head: str = HEAD):
+    def evaluate(self, head: str = HEAD, labels: str = ""):
         with tempfile.TemporaryDirectory() as raw:
             td = Path(raw)
             (td / "bin").mkdir()
             stub = td / "bin" / "gh"
             stub.write_text(GATE_GH_STUB)
             stub.chmod(0o755)  # nosec B103 — a test stub on PATH
-            os.symlink(ROOT, td / ".bureau-pipeline")
+            link_pipeline(td)
             (td / "tmp").mkdir()
             (td / "fixture.json").write_text(json.dumps({
                 "pr": {"headRefName": "agent/DRE-8299-plan-panel-s3",
@@ -361,6 +362,7 @@ class Shipped:
                     "FIXTURE": str(td / "fixture.json"),
                     "COMMENTS": str(self.dir / "comments.json"),
                     "GH_LOG": str(td / "gh.log"),
+                    "CARD_LABELS": labels,
                 },
             )
             calls = [json.loads(ln) for ln in
@@ -426,6 +428,15 @@ class TheShippedStepStillMergesTheDefaultBaseTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, explain(proc, calls))
         self.assertEqual(len(merges(calls)), 1, explain(proc, calls))
         self.assertEqual(pr.notes(), [])
+
+    def test_it_waits_when_the_cards_labels_cannot_be_read(self):
+        pr = Shipped(DEFAULT)
+        self.addCleanup(pr.close)
+        proc, calls = pr.evaluate(labels="unreadable")
+        self.assertEqual(proc.returncode, 0, explain(proc, calls))
+        self.assertEqual(merges(calls), [], explain(proc, calls))
+        self.assertIn("decision=wait", proc.stdout)
+        self.assertIn("labels could not be read", proc.stdout)
 
 
 # --------------------------------------------------------------------------
