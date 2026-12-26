@@ -59,6 +59,7 @@ os.environ.setdefault("GH_TOKEN", "x")
 
 import reconcile  # noqa: E402
 import review_resend  # noqa: E402
+import reviewer_down  # noqa: E402
 
 SHA = "a" * 40
 
@@ -495,6 +496,8 @@ def test_ready_time_is_asked_only_when_receipts_need_it():
 # --------------------------------------------------------------------------
 SENT, CUT_OFF, SENT_2, CUT_OFF_2, SENT_3, CUT_OFF_3 = (
     f"2026-12-25T{hour}:00:00Z" for hour in ("01", "02", "03", "04", "05", "06"))
+RENEWED_SAID = ("its sign-in was renewed while it ran.\n\n"
+                + reviewer_down.RENEWED_MID_REVIEW_LINE)
 SOON, LATER = datetime(2026, 12, 25, 2, 30, tzinfo=UTC), datetime(2026, 12, 25, 9, 0, tzinfo=UTC)
 RESET = "The limit resets at 2026-12-25 08:00 UTC, and a retry before then meets the same wall."
 
@@ -576,6 +579,28 @@ def test_a_verdict_elsewhere_says_the_limit_has_cleared(monkeypatch):
         {**_verdict("b" * 40), "createdAt": "2026-12-25T02:20:00Z"}]}
     state = _at(monkeypatch, SOON, _receipt(at=SENT), _cut_off(reset=RESET), others=[other])
     assert _dispatched_numbers(state) == [93]
+
+
+@pytest.mark.parametrize("now", [SOON, LATER])
+def test_a_renewed_sign_in_is_no_limit_and_is_retried_at_once(monkeypatch, now):
+    """The sign-in was renewed while the review ran. Nothing has to clear, so
+    the next sweep retries it, twice in all, as for any crash."""
+    renewed = _cut_off(sentence=RENEWED_SAID)
+    assert review_resend.cause_of(renewed["body"]).word == review_resend.RENEWED
+    state = _at(monkeypatch, now, _receipt(at=SENT), renewed)
+    assert _dispatched_numbers(state) == [93]
+    (note,) = _notes(state)
+    assert reconcile.DEPENDABOT_DISPATCH_TAG in note and "limit" not in note
+    spent = _at(monkeypatch, now, *[_receipt(at=SENT)] * 2, renewed)
+    assert spent["dispatches"] == [] and _notes(spent) == []
+    assert len(reconcile._write_failures) == 1
+
+
+@pytest.mark.parametrize("word, reset", [("capped", RESET), ("capped", ""), ("throttled", "")])
+def test_the_wait_says_a_person_is_needed_after_two_tries(monkeypatch, word, reset):
+    (note,) = _notes(_at(monkeypatch, SOON, _receipt(at=SENT), _cut_off(word, reset=reset)))
+    assert "After two tries, a person has to send it." in note
+    assert "Nobody needs" not in note
 
 
 def test_a_dispatch_that_was_refused_posts_no_note(monkeypatch):
