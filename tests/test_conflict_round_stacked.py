@@ -326,7 +326,7 @@ def run_script(td, thread, open_prs, compare, head=HEAD, base="main",
         os.symlink(ROOT, link)
     files = {}
     for name, payload in (
-        ("pr-info.json", {"state": "OPEN",
+        ("pr-info.json", {"state": "OPEN", "isCrossRepository": False,
                           "headRefName": "agent/DRE-315-sign-off",
                           "headRefOid": head, "baseRefName": base,
                           "mergeStateStatus": merge_state, "isDraft": False,

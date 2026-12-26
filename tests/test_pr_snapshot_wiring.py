@@ -44,7 +44,8 @@ esac
 """
 RECORD = {"headRefName": "agent/DRE-7-x", "headRefOid": "a" * 40, "baseRefName": "main",
           "body": "Implements DRE-7.", "changedFiles": 2, "additions": 10, "deletions": 2,
-          "isDraft": False, "state": "OPEN", "baseRefOid": "c" * 40}
+          "isDraft": False, "state": "OPEN", "baseRefOid": "c" * 40,
+          "isCrossRepository": False}
 
 
 def _steps(wf: str, job: str) -> list[dict]:
@@ -148,7 +149,8 @@ class TheReviewWiringTest(unittest.TestCase):
         # request against its recorded base commit, off the same record.
         self.assertEqual(fields, {"headRefName", "headRefOid", "baseRefName",
                                   "changedFiles", "additions", "deletions",
-                                  "isDraft", "state", "baseRefOid"})
+                                  "isDraft", "state", "baseRefOid",
+                                  "isCrossRepository"})
 
     def test_the_content_id_binds_the_sha_the_verdict_binds(self):
         """DRE-2340: the compare record is keyed by BASE...SHA, so whatever the

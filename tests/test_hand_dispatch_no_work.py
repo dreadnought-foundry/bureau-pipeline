@@ -506,7 +506,7 @@ def run_resolve(td, thread, actor="smeed652", event="workflow_dispatch",
 
     paths = {}
     for name, payload in (
-        ("pr-info.json", {"state": "OPEN", "headRefName": "agent/DRE-2721-x",
+        ("pr-info.json", {"state": "OPEN", "isCrossRepository": False, "headRefName": "agent/DRE-2721-x",
                           "headRefOid": "d9f2c1ab" + "0" * 32,
                           "mergeStateStatus": merge_state}),
         ("comments.json", thread),
