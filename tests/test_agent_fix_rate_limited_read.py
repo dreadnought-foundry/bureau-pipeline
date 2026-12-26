@@ -171,7 +171,8 @@ class Harness:
         self.info = os.path.join(td, "pr-info.json")
         with open(self.info, "w") as f:
             json.dump({"state": "OPEN", "headRefName": "agent/DRE-4157-x",
-                       "headRefOid": SHA, "mergeStateStatus": "CLEAN"}, f)
+                       "headRefOid": SHA, "mergeStateStatus": "CLEAN",
+                       "isCrossRepository": False}, f)
         self.comments = os.path.join(td, "comments.json")
         with open(self.comments, "w") as f:
             json.dump(thread, f)

@@ -127,7 +127,10 @@ class ReviewRunTest(unittest.TestCase):
                 proc, out, _ = review(pull)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual(out, {"review": "false"})
-                self.assertIn("not our own pull request", proc.stdout)
+                # An answer that never came is said as that, never as a refusal.
+                unread = pull is None or "isCrossRepository" not in pull
+                said = "could not be read" if unread else "not our own pull request"
+                self.assertIn(said, proc.stdout)
 
 
 if __name__ == "__main__":
