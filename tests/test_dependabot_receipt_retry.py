@@ -32,6 +32,10 @@ FIX UNDER TEST — the receipt becomes OUTCOME-AWARE:
      so a dispatch on one can only ever read as a crash. Receipts posted
      before the pull request was last marked ready do not count either:
      marking it ready does not move the head they are bound to.
+  7. A review a LIMIT cut off is not a crash (DRE-10708's rule, extended to
+     Dependabot): the sweep says once on the pull request that it waits, sends
+     the review again once the limit has cleared, and goes red only when the
+     re-sends are spent.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/ -v
 """
@@ -40,6 +44,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -53,6 +58,7 @@ os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 os.environ.setdefault("GH_TOKEN", "x")
 
 import reconcile  # noqa: E402
+import review_resend  # noqa: E402
 
 SHA = "a" * 40
 
@@ -482,6 +488,145 @@ def test_ready_time_is_asked_only_when_receipts_need_it():
     assert "number=93" in argv
     query = next(a for a in argv if a.startswith("query="))
     assert "READY_FOR_REVIEW_EVENT" in query and "last: 1" in query
+
+
+# --------------------------------------------------------------------------
+# A review a limit cut off waits for it, then is sent again
+# --------------------------------------------------------------------------
+SENT, CUT_OFF, SENT_2, CUT_OFF_2, SENT_3, CUT_OFF_3 = (
+    f"2026-12-25T{hour}:00:00Z" for hour in ("01", "02", "03", "04", "05", "06"))
+SOON, LATER = datetime(2026, 12, 25, 2, 30, tzinfo=UTC), datetime(2026, 12, 25, 9, 0, tzinfo=UTC)
+RESET = "The limit resets at 2026-12-25 08:00 UTC, and a retry before then meets the same wall."
+
+
+def _cut_off(word="capped", at=CUT_OFF, reset="", author="agent-bureau-qa-bot", sentence=None):
+    """The reviewer's own could-not-run notice, worded as post_verdict.sh does."""
+    said = sentence or f"death_cause.py read the execution records as `{word}`. {reset}"
+    return {"createdAt": at, "author": {"login": author}, "body": (
+        "🔎 QA Critic could not run (infra error) — re-review needed, this is NOT a "
+        f"code rejection.\n\nThe adversarial reviewer could not review — {said}")}
+
+
+def _resent(at, k=1):
+    """The sweep's note that it sent the review again."""
+    return {"createdAt": at, "author": {"login": "agent-bureau-bot-2"}, "body": (
+        f"{review_resend.TAG} @{SHA}: the review of this head could not run (capped) "
+        f"and was sent again because an hour has passed, {k} of 2")}
+
+
+def _at(monkeypatch, now, *comments, others=(), **kwargs):
+    monkeypatch.setattr(reconcile, "_review_resend_now", lambda: now)
+    return _sweep([_pr(comments=comments), *others], runs=DONE, **kwargs)
+
+
+def _notes(state):
+    return [argv[argv.index("--body") + 1] for argv in state["receipts"]]
+
+
+@pytest.mark.parametrize("sent", [1, 2])
+@pytest.mark.parametrize("word, reset", [("capped", RESET), ("capped", ""), ("throttled", "")])
+def test_a_review_a_limit_cut_off_waits_and_says_so(monkeypatch, word, reset, sent):
+    """Before this, the first cut-off was sent straight back into the same
+    limit, and the second turned the sweep red as a crashed reviewer."""
+    state = _at(monkeypatch, SOON, *[_receipt(at=SENT)] * sent, _cut_off(word, reset=reset))
+    assert state["dispatches"] == []
+    assert not reconcile._write_failures and not reconcile._read_failures
+    (note,) = _notes(state)
+    assert SHA in note and "limit" in note
+    assert ("2026-12-25 00:00 PT" in note) is bool(reset)
+    assert reconcile.DEPENDABOT_DISPATCH_TAG not in note, "a wait is not a dispatch"
+    assert review_resend.TAG not in note, "a wait is not a re-send"
+
+
+def test_the_wait_is_said_once_for_each_cut_off(monkeypatch):
+    waiting = [_receipt(at=SENT), _cut_off()]
+    (note,) = _notes(_at(monkeypatch, SOON, *waiting))
+    posted = {"createdAt": "2026-12-25T02:15:00Z",
+              "author": {"login": "agent-bureau-bot-3"}, "body": note}
+    assert _notes(_at(monkeypatch, SOON, *waiting, posted)) == []
+    forged = {**posted, "author": {"login": "somebody"}}
+    assert len(_notes(_at(monkeypatch, SOON, *waiting, forged))) == 1
+    again = _at(monkeypatch, datetime(2026, 12, 25, 4, 30, tzinfo=UTC),
+                *waiting, posted, _resent(SENT_2), _cut_off(at=CUT_OFF_2))
+    assert len(_notes(again)) == 1, "a second cut-off is a new wait"
+
+
+def test_no_retry_until_the_stated_reset(monkeypatch):
+    """An hour is not enough when the notice says when the limit ends."""
+    comments = [_receipt(at=SENT), _cut_off(reset=RESET)]
+    before = _at(monkeypatch, datetime(2026, 12, 25, 7, 59, tzinfo=UTC), *comments)
+    assert before["dispatches"] == []
+    after = _at(monkeypatch, datetime(2026, 12, 25, 8, 0, tzinfo=UTC), *comments)
+    assert _dispatched_numbers(after) == [93]
+
+
+@pytest.mark.parametrize("sent", [1, 2])
+def test_once_the_limit_clears_the_review_is_sent_again(monkeypatch, sent):
+    state = _at(monkeypatch, LATER, *[_receipt(at=SENT)] * sent, _cut_off())
+    assert _dispatched_numbers(state) == [93]
+    (note,) = _notes(state)
+    assert note.startswith(f"{review_resend.TAG} @{SHA}:") and "1 of 2" in note
+    assert reconcile.DEPENDABOT_DISPATCH_TAG not in note, (
+        "a re-send does not spend the crash budget")
+    assert not reconcile._write_failures
+
+
+def test_a_verdict_elsewhere_says_the_limit_has_cleared(monkeypatch):
+    other = {**_pr(number=94, sha="b" * 40), "comments": [
+        {**_verdict("b" * 40), "createdAt": "2026-12-25T02:20:00Z"}]}
+    state = _at(monkeypatch, SOON, _receipt(at=SENT), _cut_off(reset=RESET), others=[other])
+    assert _dispatched_numbers(state) == [93]
+
+
+def test_a_dispatch_that_was_refused_posts_no_note(monkeypatch):
+    monkeypatch.setattr(reconcile, "_nudge", lambda *_: False)
+    assert _notes(_at(monkeypatch, LATER, _receipt(at=SENT), _cut_off())) == []
+
+
+def test_two_resends_then_the_sweep_goes_red(monkeypatch):
+    """Bounded: a limit that never clears is a person's in the end."""
+    comments = [_receipt(at=SENT), _cut_off(), _resent(SENT_2), _cut_off(at=CUT_OFF_2),
+                _resent(SENT_3, 2), _cut_off(at=CUT_OFF_3)]
+    state = _at(monkeypatch, LATER, *comments)
+    assert state["dispatches"] == [] and _notes(state) == []
+    (failure,) = reconcile._write_failures
+    assert "#93" in failure and "limit" in failure
+
+
+def test_a_crash_after_a_resend_is_a_crash(monkeypatch):
+    """No notice since the re-send: today's path, today's one retry."""
+    comments = [_cut_off(), _resent(SENT_2)]
+    one = _at(monkeypatch, LATER, _receipt(at=SENT), *comments)
+    assert _dispatched_numbers(one) == [93]
+    assert review_resend.TAG not in _notes(one)[0]
+    assert _at(monkeypatch, LATER, *[_receipt(at=SENT)] * 2, *comments)["dispatches"] == []
+    assert len(reconcile._write_failures) == 1
+
+
+@pytest.mark.parametrize("notice", [
+    _cut_off(at="2026-12-25T00:30:00Z"),
+    _cut_off(author="somebody"),
+    _cut_off(sentence="the first attempt left no execution record."),
+])
+def test_a_notice_that_names_no_limit_on_this_review_changes_nothing(monkeypatch, notice):
+    """Posted before the dispatch, written by somebody else, or naming no
+    cause: the review crashed, and the sweep says so."""
+    state = _at(monkeypatch, LATER, *[_receipt(at=SENT)] * 2, notice)
+    assert state["dispatches"] == [] and _notes(state) == []
+    assert len(reconcile._write_failures) == 1
+
+
+def test_a_refused_credential_never_waits_quietly(monkeypatch):
+    """Nothing resets it, so waiting would hide a reviewer that is down. Once
+    a verdict shows the reviewer works again, the review is sent."""
+    comments = [*[_receipt(at=SENT)] * 2, _cut_off("revoked")]
+    state = _at(monkeypatch, LATER, *comments)
+    assert state["dispatches"] == [] and _notes(state) == []
+    assert len(reconcile._write_failures) == 1
+    other = {**_pr(number=94, sha="b" * 40), "comments": [
+        {**_verdict("b" * 40), "createdAt": "2026-12-25T02:20:00Z"}]}
+    reconcile._write_failures.clear()
+    assert _dispatched_numbers(_at(monkeypatch, LATER, *comments, others=[other])) == [93]
 
 
 if __name__ == "__main__":
