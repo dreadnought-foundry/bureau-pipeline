@@ -17842,10 +17842,52 @@ def _nothing_to_fix_before_red(comment: dict, red_since: datetime | None) -> boo
     return posted.tzinfo is not None and posted < red_since
 
 
-def dependabot_receipt_count(pr: dict) -> int:
+def dependabot_receipt_count(pr: dict, since: str = "") -> int:
     """The DEPENDABOT_RECEIPT_CAP's per-sha count (DRE-2071) — see
-    _worker_receipt_count for the counting discipline."""
-    return _worker_receipt_count(pr, DEPENDABOT_DISPATCH_TAG)
+    _worker_receipt_count for the counting discipline. Receipts posted before
+    `since` (`_marked_ready_at`) are not counted (DRE-13327); one whose time
+    is missing is."""
+    return _worker_receipt_count(
+        pr, DEPENDABOT_DISPATCH_TAG,
+        by=lambda c: is_worker_bot_comment(c)
+        and not (c.get("createdAt") and c["createdAt"] < since))
+
+
+#: When a pull request was last taken out of draft.
+_READY_TIMELINE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT], last: 1) {
+        nodes { ... on ReadyForReviewEvent { createdAt } }
+      }
+    }
+  }
+}
+"""
+
+
+def _marked_ready_at(number: int) -> str:
+    """When the pull request was last marked ready for review, or "" when it
+    never was (DRE-13327). ISO-8601 UTC, the comments' own clock, so the two
+    compare as text. Raises ReconcileReadError when the answer cannot be read:
+    "never" would charge a ready head for the receipts it earned as a draft."""
+    owner, _, name = REPO.partition("/")
+    out = gh_read("api", "graphql", "-f", f"query={_READY_TIMELINE_QUERY}",
+                  "-f", f"owner={owner}", "-f", f"name={name}",
+                  "-F", f"number={number}")
+    try:
+        data = json.loads(out or "{}")
+        if data.get("errors"):
+            raise ReconcileReadError(f"PR #{number}'s ready-mark read answered errors")
+        nodes = data["data"]["repository"]["pullRequest"]["timelineItems"]["nodes"]
+        at = nodes[-1]["createdAt"] if len(nodes) else ""
+        if not isinstance(at, str):
+            raise TypeError(f"createdAt is {type(at).__name__}, not text")
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise ReconcileReadError(
+            f"PR #{number}'s ready mark answered an unreadable shape ({e})") from e
+    return at
 
 
 def _review_dispatch_in_flight() -> bool:
@@ -17924,6 +17966,21 @@ def _post_dependabot_receipt(pr: dict) -> None:
         print(f"ERROR: {err}", file=sys.stderr)
 
 
+def _say_dependabot_review_waits(pr: dict, resend: review_resend.Decision) -> None:
+    """Say on the pull request, once for each cut-off, that its review waits
+    for a limit to clear. There is no card to say it on. Once is read off the
+    note posted after the critic's notice, by any worker-pool slot."""
+    print(review_resend.log_line(pr["number"], pr["headRefOid"], resend, _worker_receipt_count(
+        pr, review_resend.TAG, by=is_worker_pool_comment)))
+    said_at = _newest_worker_receipt_at(pr, review_resend.WAIT_KEY, by=is_worker_pool_comment)
+    if said_at > resend.notice_at:
+        return
+    reset = resend.cause.reset
+    _post_pr_note(pr["number"], review_resend.wait_note(
+        pr["headRefOid"], resend,
+        spoken_thread.pacific_label(reset.isoformat()) if reset else ""))
+
+
 def review_dependabot_prs() -> None:
     """DRE-2047: dispatch the critic for dependabot PRs — their own
     pull_request events can never produce a review (empty Dependabot secrets
@@ -17945,16 +18002,36 @@ def review_dependabot_prs() -> None:
     (verdict, or receipt with its run unresolved) consume no slot, and the
     deferred tail is reported, never silently dropped. DIRTY PRs are
     skipped: dependabot rebases its own conflicts, which re-arms the new
-    head."""
+    head. DRAFTS are skipped (DRE-13327), before their receipts are counted:
+    the reviewer skips a draft by design, so a missing verdict on one is not
+    a crash. A missing flag reads as not a draft, as in qa-review.yml. A
+    draft marked ready keeps its head, so only the receipts posted since it
+    was last marked ready count: it starts with a fresh budget. When that
+    time cannot be read the PR waits for the next sweep, and the failed read
+    is recorded.
+
+    A review a LIMIT cut off is not a crash: `review_resend` reads the
+    critic's own could-not-run notice, the pull request is told once that the
+    review waits, and it is sent again once the limit has cleared, under the
+    re-send's note and never the dispatch receipt. After REVIEW_RESEND_CAP
+    re-sends the head surfaces on the fail-loudly rail, as at the receipt
+    cap. A refused credential is never waited on: nothing resets it. A review
+    cut off because its sign-in was renewed met no limit: it is retried as a
+    crash is."""
     prs = json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         "--json", "number,headRefName,headRefOid,baseRefName,author,"
-        "mergeStateStatus,comments",
+        "mergeStateStatus,isDraft,comments",
     ) or "[]")
     eligible = []
+    resends = {}  # PR number -> the re-send decision it answers
     in_flight = None  # lazy — fetched once, only when a receipt needs its outcome
     for pr in prs:
         if not is_dependabot_pr(pr):
+            continue
+        if pr.get("isDraft"):
+            print(f"dependabot: PR #{pr['number']} skipped as a draft — the "
+                  "reviewer reviews no draft")
             continue
         if pr.get("mergeStateStatus") == "DIRTY":
             print(f"dependabot: PR #{pr['number']} is DIRTY — dependabot's own "
@@ -17979,6 +18056,40 @@ def review_dependabot_prs() -> None:
                 "is still in flight — waiting, never double-dispatching"
             )
             continue
+        try:
+            receipts = dependabot_receipt_count(pr, _marked_ready_at(pr["number"]))
+        except ReconcileReadError as e:
+            _read_failures.append(f"dependabot: PR #{pr['number']} ready mark: {e}")
+            print(f"ERROR: {_read_failures[-1]}", file=sys.stderr)
+            continue
+        if receipts == 0:
+            print(f"dependabot: PR #{pr['number']} was marked ready after its "
+                  "dispatch receipts — they no longer count")
+            eligible.append(pr)
+            continue
+        resend = _review_resend_decision(
+            pr, _newest_repo_verdict(prs), DEPENDABOT_DISPATCH_TAG)
+        if resend.cause and resend.cause.word == review_resend.RENEWED:
+            resend = review_resend.Decision(review_resend.NO_CAUSE)
+        if resend.action == review_resend.RESEND:
+            resends[pr["number"]] = resend
+            eligible.append(pr)
+            continue
+        if (resend.action == review_resend.WAIT
+                and resend.cause.word != review_resend.REVOKED):
+            _say_dependabot_review_waits(pr, resend)
+            continue
+        if resend.action == review_resend.SPENT:
+            err = (
+                f"dependabot: PR #{pr['number']} head {pr['headRefOid'][:8]} — "
+                f"its review was sent again {review_resend.REVIEW_RESEND_CAP} "
+                f"times after a limit cut it off, and there is still no "
+                f"verdict; NOT re-dispatching. A human must look at why, then "
+                f"dispatch {review_workflow()} by hand."
+            )
+            _write_failures.append(err)
+            print(f"ERROR: {err}", file=sys.stderr)
+            continue
         if receipts >= DEPENDABOT_RECEIPT_CAP:
             err = (
                 f"dependabot: PR #{pr['number']} head {pr['headRefOid'][:8]} — "
@@ -17999,6 +18110,20 @@ def review_dependabot_prs() -> None:
         eligible.append(pr)
     eligible.sort(key=lambda p: p["number"])  # oldest first — drain in arrival order
     for pr in eligible[:DEPENDABOT_DISPATCH_CAP]:
+        resend = resends.get(pr["number"])
+        if resend is not None:
+            k = _worker_receipt_count(
+                pr, review_resend.TAG, by=is_worker_pool_comment) + 1
+            print(
+                f"dependabot: PR #{pr['number']} head {pr['headRefOid'][:8]} — a "
+                f"limit cut its review off ({resend.cause.word}) and has cleared "
+                f"({resend.signal}); sending the review again "
+                f"({k} of {review_resend.REVIEW_RESEND_CAP})"
+            )
+            if _nudge(review_workflow(), pr["number"]):
+                _post_pr_note(pr["number"], pipeline_act.receipt(
+                    review_resend.ACT, review_resend.note(pr["headRefOid"], resend, k)))
+            continue
         print(
             f"dependabot: PR #{pr['number']} head {pr['headRefOid'][:8]} has no "
             f"bound verdict — its pull_request review runs are doomed (empty "
@@ -19530,7 +19655,8 @@ def _review_resend_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _review_resend_decision(pr: dict, verdict: tuple | None) -> review_resend.Decision:
+def _review_resend_decision(pr: dict, verdict: tuple | None,
+                            receipt_tag: str = "") -> review_resend.Decision:
     """Has the cause of this capped head's could-not-run review cleared
     (DRE-10708)? Read off the listing already in hand, for no request.
 
@@ -19538,9 +19664,12 @@ def _review_resend_decision(pr: dict, verdict: tuple | None) -> review_resend.De
     the head's newest crash by time: posted after its newest
     `crashed-review-redispatch` receipt and its newest re-send note, both
     sha-bound and counted from any worker-pool slot (DRE-7510).
-    `verdict` is `_newest_repo_verdict`'s answer — release signal (a)."""
+    `verdict` is `_newest_repo_verdict`'s answer — release signal (a).
+    `receipt_tag` is the dispatch receipt to read instead, for a Dependabot
+    head."""
     since = [
-        _newest_worker_receipt_at(pr, CRASHED_REVIEW_DISPATCH_TAG, by=is_worker_pool_comment),
+        _newest_worker_receipt_at(pr, receipt_tag or CRASHED_REVIEW_DISPATCH_TAG,
+                                  by=is_worker_pool_comment),
         _newest_worker_receipt_at(pr, review_resend.TAG, by=is_worker_pool_comment),
     ]
     notice = review_resend.bound_notice(
