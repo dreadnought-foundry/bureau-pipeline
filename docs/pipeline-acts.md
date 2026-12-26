@@ -1288,7 +1288,8 @@ receipt. While the limit stands, the pull request gets one plain comment for
 each cut-off, opening `⏳ review-waits-for-limit @<head sha>:`, and the sweep
 does not go red. It is no act and carries no trailer. After two re-sends with
 no verdict the sweep goes red. A `revoked` head never waits: it goes the way a
-crashed review goes, until a verdict shows the reviewer works again.
+crashed review goes, until a verdict shows the reviewer works again. A
+`renewed` one met no limit, so it is retried as a crashed review is.
 
 ## Why this exists
 

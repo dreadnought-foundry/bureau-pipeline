@@ -1800,7 +1800,7 @@
       "subscriber": "qa-review.yml",
       "cadence_s": 3900,
       "cadence_why": "The re-dispatched review's own bound: .github/workflows/qa-review.yml gives its review job timeout-minutes: 65.",
-      "why": "DRE-10708, from 2026-12-14: after a Claude outage from 6:47 to 7:47 AM PT about 14 DeltaSolv reviews were re-sent by hand, because a head whose one retry also crashed got a `reviewer-down` report and nothing ever sent its review again. `reconcile.recover_crashed_reviews` consults `review_resend.decide` only for a head `_report_crashed_review_cap` returned a `Capped` row for — after the runner-environment hold, limit recovery and the report, which all run as before. The cause is read off the critic's could-not-run notice posted after the head's newest `crashed-review-redispatch` receipt and newest note of this act; it clears on a critic verdict in the repository, the stated reset passing (`capped` with a reset), or an hour since the notice (never for `revoked`). The re-send is the same re-run or dispatch the retry makes, paced by the same per-sweep cap. The tag is a live key: the note opens `review-resend-after-clear @<head sha>:` and the tag plus the full sha, posted by any worker-pool slot, counts toward REVIEW_RESEND_CAP = 2 per head, and a new commit starts afresh. The note never carries `crashed-review-redispatch` or `runner-environment-hold`, so the retry's count and the hold's reading are what they were before it. The emitter is `scripts/review_resend.py`, which owns the note's text; reconcile.py composes it with this trailer. It discharges nothing.",
+      "why": "DRE-10708, from 2026-12-14: after a Claude outage from 6:47 to 7:47 AM PT about 14 DeltaSolv reviews were re-sent by hand, because a head whose one retry also crashed got a `reviewer-down` report and nothing ever sent its review again. On a Dependabot pull request, which has no card, `reconcile.review_dependabot_prs` consults the same rule as soon as a dispatched review ends with no verdict (DRE-13327). For every other pull request, `reconcile.recover_crashed_reviews` consults `review_resend.decide` only for a head `_report_crashed_review_cap` returned a `Capped` row for — after the runner-environment hold, limit recovery and the report, which all run as before. The cause is read off the critic's could-not-run notice posted after the head's newest `crashed-review-redispatch` receipt (a Dependabot head's is `dependabot-review-dispatch`) and newest note of this act; it clears on a critic verdict in the repository, the stated reset passing (`capped` with a reset), or an hour since the notice (never for `revoked`). The re-send is the same re-run or dispatch the retry makes, paced by the same per-sweep cap. The tag is a live key: the note opens `review-resend-after-clear @<head sha>:` and the tag plus the full sha, posted by any worker-pool slot, counts toward REVIEW_RESEND_CAP = 2 per head, and a new commit starts afresh. The note never carries `crashed-review-redispatch` or `runner-environment-hold`, so the retry's count and the hold's reading are what they were before it. The emitter is `scripts/review_resend.py`, which owns the note's text; reconcile.py composes it with this trailer. It discharges nothing.",
       "emits": {
         "file": "scripts/review_resend.py",
         "anchor": "and was sent again because"
@@ -2676,17 +2676,17 @@
     },
     {
       "file": "scripts/reconcile.py",
-      "anchor": "_post_pr_note(pr[\"number\"], review_resend.wait_note(",
-      "kind": "not-an-act",
-      "means": "A Dependabot pull request is told, once for each cut-off, that its review was stopped by a limit and waits for that limit to clear, under `review-waits-for-limit @<sha>:`. There is no card to say it on.",
-      "why": "Waiting is not an act: nothing is sent, moved or held for a person, and the re-send that ends the wait posts its own `review-resend-after-clear` receipt. The key is read back by `_say_dependabot_review_waits` so each cut-off is said once. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act."
-    },
-    {
-      "file": "scripts/reconcile.py",
       "anchor": "_post_pr_note(number, review_blocker)",
       "kind": "not-an-act",
       "means": "The same question on the pull request, posted once per head as a fix-loop blocker (`review_cap_question.pr_blocker`): its first line opens the 🛑 blocker prefix, so a person's Operator decision after it is read by the sweep's answered-blocker restart and by agent-fix.yml's comment-started run (DRE-6181). The card is held `In Review` for the operator, never parked in Green Light (DRE-9459). On a proof-record pull request the blocker is the proof-record variant (DRE-6841).",
       "why": "A question is not an act, for the reason the card-side question above gives: the hold is said by the stamp, and this comment only makes the decision that answers it reachable — without a blocker on the thread `fix_context.operator_decision` reads nothing. Its last line, `review-nudge-cap @<head>`, on a worker-bot comment, is the once-per-head key the sweep reads off the pull request before posting it again."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "_post_pr_note(pr[\"number\"], review_resend.wait_note(",
+      "kind": "not-an-act",
+      "means": "A Dependabot pull request is told, once for each cut-off, that its review was stopped by a limit and waits for that limit to clear, under `review-waits-for-limit @<sha>:`. There is no card to say it on.",
+      "why": "Waiting is not an act: nothing is sent, moved or held for a person, and the re-send that ends the wait posts its own `review-resend-after-clear` receipt. The key is read back by `_say_dependabot_review_waits` so each cut-off is said once. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act."
     },
     {
       "file": "scripts/reconcile.py",

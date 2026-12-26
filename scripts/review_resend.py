@@ -17,7 +17,8 @@ row for — after the runner-environment hold, after limit recovery and after
 the report. For a Dependabot pull request, which has no card and none of
 those, `review_dependabot_prs` asks as soon as a dispatched review ends with
 no verdict: it says once that it waits (`wait_note`), and `revoked` never
-waits there, because nothing resets it.
+waits there, because nothing resets it. `renewed` is no limit, so it is
+retried there as a crash is.
 
 THE NOTICE. When the critic cannot run, `scripts/post_verdict.sh` posts the
 could-not-run notice: its first line carries
@@ -248,8 +249,8 @@ def wait_note(sha: str, decision: Decision, reset: str = "") -> str:
     word = decision.cause.word if decision.cause else "unknown"
     return (f"⏳ {WAIT_KEY} @{sha}: the review of this head was cut off by a limit "
             f"({word}), not by a fault in the reviewer. The sweep sends it again "
-            f"{when}, or sooner if another review here finishes first. Nobody "
-            "needs to do anything.")
+            f"{when}, or sooner if another review here finishes first. After two "
+            "tries, a person has to send it.")
 
 
 def log_line(number: int, sha: str, decision: Decision, sent: int,

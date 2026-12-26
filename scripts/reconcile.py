@@ -18015,7 +18015,9 @@ def review_dependabot_prs() -> None:
     review waits, and it is sent again once the limit has cleared, under the
     re-send's note and never the dispatch receipt. After REVIEW_RESEND_CAP
     re-sends the head surfaces on the fail-loudly rail, as at the receipt
-    cap. A refused credential is never waited on: nothing resets it."""
+    cap. A refused credential is never waited on: nothing resets it. A review
+    cut off because its sign-in was renewed met no limit: it is retried as a
+    crash is."""
     prs = json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         "--json", "number,headRefName,headRefOid,baseRefName,author,"
@@ -18067,6 +18069,8 @@ def review_dependabot_prs() -> None:
             continue
         resend = _review_resend_decision(
             pr, _newest_repo_verdict(prs), DEPENDABOT_DISPATCH_TAG)
+        if resend.cause and resend.cause.word == review_resend.RENEWED:
+            resend = review_resend.Decision(review_resend.NO_CAUSE)
         if resend.action == review_resend.RESEND:
             resends[pr["number"]] = resend
             eligible.append(pr)
