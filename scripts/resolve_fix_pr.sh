@@ -492,7 +492,11 @@ set -e
 #   declaration read per non-DIRTY dispatch that reaches step 6.
 #
 PR=${PR_NUMBER}
-INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body)
+INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body,isCrossRepository)
+# The fix run reads only our own pull requests: anything but a plain false is
+# not ours, a blank included. A read that failed has already stopped the step.
+OWN=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin).get('isCrossRepository') is False)")
+[ "$OWN" = "True" ] || { echo "not our own pull request"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
 STATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['state'])")
 BRANCH=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['headRefName'])")
 MSTATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['mergeStateStatus'])")
