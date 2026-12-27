@@ -68,6 +68,12 @@ jobs:
   # `tests/test_green_light_rows.py` (16.2 minutes, and the splitter never
   # divides a file) set a floor no part count could get under, so it was split
   # in two. Ten parts put the heaviest predicted share at about 13 minutes.
+  # FOURTEEN PARTS SINCE DRE-13683 (2026-12-27): the record measured on 12-27
+  # (nightly run 52096699425) holds 183 minutes of test work, 134 in the one
+  # before it, and predicts the heaviest of ten parts at 19.5 minutes with
+  # setup, past the 18 the rule below allows. Eleven parts come to 17.9 and
+  # twelve to 16.5, which 10% more tests would push past 18 again. Fourteen
+  # come to 14.3, the room ten parts had when DRE-10743 chose them.
   unit:
     name: scripts unit tests (part ${{ matrix.part }})
     runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
@@ -76,7 +82,7 @@ jobs:
       # own failures behind somebody else's.
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     # The jobs here that run the WHOLE suite between them, so the only ones
     # whose clock tracks the suite's growth (DRE-3130). It sat at 5 until run
     # 33987398284 reported `6277 passed, 1 skipped, 649 subtests passed in
@@ -322,7 +328,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
-          PARTS: 10
+          PARTS: 14
         run: |
           mkdir -p "$RUNNER_TEMP/part-logs"
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \

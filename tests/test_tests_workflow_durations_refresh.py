@@ -9,10 +9,10 @@ bureau-pipeline #1168, a docs-only change, failed on files other pull requests
 had added (run 39145109282, job 117727253638: `assert 693 >= (0.9 * 771)`).
 
 The nightly `schedule` run of `.github/workflows/tests.yml` runs every non-walk
-test file with `pytest -v` across its ten `scripts unit tests (part N)` jobs,
+test file with `pytest -v` across its fourteen `scripts unit tests (part N)` jobs,
 so a green nightly's logs are a whole measurement. One job reads them:
 
-  * it runs on the `schedule` event and on no other, waits on the ten parts,
+  * it runs on the `schedule` event and on no other, waits on the fourteen parts,
     and runs only when each of them succeeded or failed — and a failed part
     is measured only when `unit_test_parts.py coverage-only` says it is red
     on the durations-coverage tests and on nothing else (DRE-7726: under the
@@ -21,7 +21,7 @@ so a green nightly's logs are a whole measurement. One job reads them:
   * it asks `unit_test_parts.py due` whether fewer than 95% of the files carry
     recorded seconds — and when not, it opens nothing and writes the coverage
     it read to the job summary;
-  * when due, it re-measures from this run's own ten part logs
+  * when due, it re-measures from this run's own fourteen part logs
     (`unit_test_parts.py refresh`), pushes `config/unit-test-durations.json`
     and no other path to the one literal branch `bot/test-durations`, and
     opens a pull request from it, or updates the one already open — never a
@@ -124,7 +124,7 @@ def test_the_job_runs_on_the_schedule_event_only():
     assert _gate("schedule", "success")
 
 
-def test_the_job_waits_on_the_ten_parts_and_runs_when_they_finished():
+def test_the_job_waits_on_the_fourteen_parts_and_runs_when_they_finished():
     # Rewritten for DRE-7726 (was ..._and_needs_them_all_green): a failed
     # `unit` no longer skips the job — the fetch step decides whether its red
     # parts are red only on the durations-coverage tests. A canceled or
@@ -144,8 +144,10 @@ def test_the_job_waits_on_the_ten_parts_and_runs_when_they_finished():
     # and more, and part 3 of main run 42050047370 was canceled at the cap.
     # Ten since DRE-10743: six even parts at 21.7 minutes each reached 25 and
     # more on eight of ten main runs, and part 4 was canceled at the cap on
-    # both runs of PR #1769.
-    assert _jobs()["unit"]["strategy"]["matrix"]["part"] == list(range(1, 11))
+    # both runs of PR #1769. Fourteen since DRE-13683: the record measured on
+    # 2026-12-27 predicts the heaviest of ten at 19.5 minutes, past the 18
+    # that tests/test_unit_suite_time_budget.py allows.
+    assert _jobs()["unit"]["strategy"]["matrix"]["part"] == list(range(1, 15))
 
 
 def test_the_branch_is_the_one_literal():
@@ -214,21 +216,21 @@ def test_under_the_margin_it_re_measures(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 3. The measurement: this run's own ten part logs, through `refresh`.
+# 3. The measurement: this run's own fourteen part logs, through `refresh`.
 # ---------------------------------------------------------------------------
 
 
-def test_the_logs_are_this_runs_ten_finished_parts():
+def test_the_logs_are_this_runs_fourteen_finished_parts():
     # Rewritten for DRE-7726 (was test_the_logs_are_this_runs_four_green_parts):
     # a part that concluded `failure` is kept beside the green ones, every
-    # part is still required (ten since DRE-10743), and the red ones go
+    # part is still required (fourteen since DRE-13683), and the red ones go
     # through `coverage-only` before anything is measured.
     step = _step("actions/jobs/")
     text = step["run"] + json.dumps(step.get("env", {}))
     assert "github.run_id" in text
     assert "scripts unit tests (part " in step["run"]
     assert '.conclusion == "success" or .conclusion == "failure"' in step["run"]
-    assert str(step.get("env", {}).get("PARTS")) == "10"
+    assert str(step.get("env", {}).get("PARTS")) == "14"
     assert "unit_test_parts.py coverage-only" in step["run"]
     _, job = _job()
     steps = job["steps"]
@@ -388,8 +390,8 @@ def _fetch(tmp_path: Path, parts: dict) -> tuple[subprocess.CompletedProcess,
     return proc, outputs, calls.read_text().splitlines()
 
 
-#: One job id per part, as many as `unit` runs (ten since DRE-10743).
-PART_JOBS = tuple(range(701, 711))
+#: One job id per part, as many as `unit` runs (fourteen since DRE-13683).
+PART_JOBS = tuple(range(701, 715))
 
 
 def _parts(**odd: tuple[str, str]) -> dict:
@@ -409,7 +411,7 @@ def test_a_part_red_only_on_the_coverage_tests_is_measured(tmp_path):
         assert (tmp_path / "part-logs" / f"job-{job}.log").is_file()
 
 
-def test_ten_green_parts_name_no_red_part(tmp_path):
+def test_fourteen_green_parts_name_no_red_part(tmp_path):
     proc, outputs, _ = _fetch(tmp_path, _parts())
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert outputs["failed"] == "", outputs
@@ -439,7 +441,7 @@ def test_a_canceled_part_is_not_a_whole_measurement(tmp_path):
         job_702=("cancelled", _log([])),
         job_704=("failure", _log(COVERAGE_FAILED))))
     assert proc.returncode != 0
-    assert "found 9" in proc.stdout and "not 10" in proc.stdout, proc.stdout
+    assert "found 13" in proc.stdout and "not 14" in proc.stdout, proc.stdout
     assert not [c for c in calls if c.endswith("/logs")], calls
     assert "jobs" not in outputs, outputs
 
