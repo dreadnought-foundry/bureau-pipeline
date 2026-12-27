@@ -544,11 +544,8 @@ def _queued_epic(state: str) -> dict:
     }
 
 
-@site("epic-queue-started", "epic-queue-started")
-def _drive_epic_started(mp):
-    """The start of the next waiting epic (DRE-5152): one slot free, one epic
-    waiting, the owner's sweep. Frozen from the first render, like the proof
-    hold above: the body is `epic_cap.started_receipt`, new with DRE-5134."""
+def _line_with_one_epic(mp):
+    """The owner's pass with one slot free and one epic waiting in line."""
     import epic_cap  # noqa: PLC0415 — only these drivers need it
 
     mp.setattr(reconcile, "REPO_SLUG", epic_cap.START_OWNER_SLUG)
@@ -560,7 +557,10 @@ def _drive_epic_started(mp):
     })
     mp.setattr(reconcile.linear_ops, "get_issue",
                lambda *_a, **_k: _queued_epic("Green Light"))
+    # No epic here was started with no press (DRE-13771).
+    mp.setattr(reconcile.linear_ops, "comment_records", lambda *_a, **_k: [])
     mp.setattr(reconcile.linear_ops, "cmd_advance", lambda *_a, **_k: None)
+    mp.setattr(reconcile.linear_ops, "remove_label", lambda *_a, **_k: None)
     mp.setattr(reconcile, "card_state", lambda _i: "In Progress")
     # Its own blockers are asked first (DRE-11776): the pass's epic record
     # holds no blockedBy relation, so the start goes ahead.
@@ -568,6 +568,26 @@ def _drive_epic_started(mp):
         i: {**_queued_epic("Green Light"), "inverseRelations": {"nodes": []},
             "history": {"nodes": []}} for i in ids})
     _card_recorder(mp)
+
+
+@site("epic-line-second-reading", "epic-line-second-reading")
+def _drive_epic_left_the_line(mp):
+    """The second reading of a plan that had started by itself leaves it to the
+    CEO (DRE-13771). Frozen from the first render."""
+    import auto_start  # noqa: PLC0415 — only this driver needs it
+
+    _line_with_one_epic(mp)
+    mp.setattr(reconcile, "_line_decision", lambda *_a: auto_start.Decision(
+        auto_start.CEO, 4, auto_start.NAMES[4], "a reason for the log"))
+    reconcile.start_queued_epics()
+
+
+@site("epic-queue-started", "epic-queue-started")
+def _drive_epic_started(mp):
+    """The start of the next waiting epic (DRE-5152): one slot free, one epic
+    waiting, the owner's sweep. Frozen from the first render, like the proof
+    hold above: the body is `epic_cap.started_receipt`, new with DRE-5134."""
+    _line_with_one_epic(mp)
     reconcile.start_queued_epics()
 
 
