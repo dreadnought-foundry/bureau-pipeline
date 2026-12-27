@@ -276,7 +276,8 @@ class BranchGitHub:
             if "--head" in args:
                 assert args[args.index("--head") + 1] == self.branch, args
             wanted = args[args.index("--state") + 1] if "--state" in args else "open"
-            return json.dumps([{"number": p["number"], "state": p["state"],
+            return json.dumps([{"isCrossRepository": False,
+                                "number": p["number"], "state": p["state"],
                                 "mergedAt": p.get("mergedAt"), "headRefOid": self.head}
                                for p in self.pulls
                                if wanted == "all" or p["state"] == "OPEN"])
@@ -304,7 +305,8 @@ class BranchGitHub:
         if verb == "create":
             assert args[args.index("--head") + 1] == self.branch, args
             number = 99 + len(self.pulls)
-            self.pulls.append({"number": number, "state": "OPEN", "mergedAt": None,
+            self.pulls.append({"isCrossRepository": False,
+                               "number": number, "state": "OPEN", "mergedAt": None,
                                "body": body})
             return f"https://github.com/{REPO}/pull/{number}\n"
         if verb == "reopen":

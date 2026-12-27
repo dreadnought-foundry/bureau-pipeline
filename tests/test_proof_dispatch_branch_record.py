@@ -159,7 +159,8 @@ class GitHub:
             return json.dumps(self.api(args[1]))
         if args[:2] == ["pr", "list"]:
             wanted = args[args.index("--state") + 1]
-            return json.dumps([{"number": p["number"], "state": p["state"],
+            return json.dumps([{"isCrossRepository": False,
+                                "number": p["number"], "state": p["state"],
                                 "mergedAt": None} for p in self.pulls
                                if wanted == "all" or p["state"] == "OPEN"])
         if args[:2] == ["pr", "view"]:

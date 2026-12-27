@@ -1095,7 +1095,8 @@ class _Routes:
         if args[:2] == ["pr", "list"]:
             if "list" in self.fail:
                 raise RuntimeError("HTTP 502")
-            return json.dumps([{"number": n} for n in self.prs])
+            return json.dumps([{"isCrossRepository": False,
+                                "number": n} for n in self.prs])
         if args[:2] == ["pr", "view"]:
             return json.dumps({"files": self.files})
         if "/contents/" in joined:
