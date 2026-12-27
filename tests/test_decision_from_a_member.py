@@ -261,6 +261,11 @@ class UsedOnlyOnceReadTest(unittest.TestCase):
         self.assertFalse(self.used(self.RESTART, unread, attempt, self.RESTART, unread),
                          "a run that could not read it did not use it")
 
+    def test_only_a_fix_runs_own_report_uses_it_before_a_note(self):
+        unread = hold(fix_context.unread_notice(says("helper", "x")))
+        other = hold("♻️ The branch was brought up to date.")
+        self.assertFalse(self.used(self.RESTART, other, unread))
+
     def test_words_about_doing_nothing_do_not_use_it(self):
         unread = hold(fix_context.unread_notice(says("helper", "x")))
         refused = hold(fix_context.refused_notice([says("passer-by", "NONE", number=8)]))
@@ -415,6 +420,17 @@ class SweepTest(unittest.TestCase):
         copied = says("passer-by", "NONE", note, number=6)
         self.sweep([*thread, copied])
         self.assertEqual(len(self.notes), 1, "only the loop's own note counts")
+
+    def test_one_pull_request_gets_a_few_of_those_replies(self):
+        thread = [hold()]
+        for number in range(10, 16):
+            thread.append(says("passer-by", "NONE", number=number))
+            self.sweep(thread)
+            thread += [hold(note) for note in self.notes]
+        said = [c for c in thread if fix_context.REFUSED_TAG in c["body"]]
+        self.assertEqual(len(said), fix_context.REFUSED_NOTES)
+        self.sweep([*thread, says("helper", "MEMBER", number=20)])
+        self.assertEqual(len(self.dispatched), 1, "a member's answer still counts")
 
     def test_the_refusal_never_stands_in_a_members_way(self):
         note = hold(fix_context.refused_notice([says("passer-by", "NONE", number=9)]))
