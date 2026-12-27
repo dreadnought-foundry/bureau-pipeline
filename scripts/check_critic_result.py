@@ -119,6 +119,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import credential_rotation  # noqa: E402 — a token renewed under the run (DRE-9865)
 import death_cause  # noqa: E402 — which wall a crash hit (DRE-6701)
+import private_fix  # noqa: E402 — what may stand in the job log (DRE-13620)
 from execution_result import (  # noqa: E402
     load_execution as _load_execution,
     print_completion_detail,
@@ -735,7 +736,7 @@ def _print_unfinished_verdict(verdict_path: str) -> None:
         f"({len(text)} chars) — it wrote the stub and never replaced it. "
         "Partial content follows; it is NOT posted as a verdict."
     )
-    print(text[:_UNFINISHED_LOG_CHARS])
+    print(private_fix.log_words(text[:_UNFINISHED_LOG_CHARS]))
 
 
 if __name__ == "__main__":

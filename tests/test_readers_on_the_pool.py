@@ -1226,7 +1226,9 @@ class FixPoolIsUngatedOnPurposeTest(unittest.TestCase):
 #: an inherited red main reads the card's pull request, its merge base and both
 #: commits' check runs (DRE-8849).
 MEDIC_PR_READERS = ("Read the diagnosis verdict", "Hold the card on an inherited red main",
-                    "Write the medic's receipt")
+                    "Write the medic's receipt",
+                    # DRE-13620: reads the failed run's pull request, writes nothing.
+                    "Is the failed run a private fix's?")
 #: The two steps that take Medic's `github-calls:` points. They only READ the
 #: allowance, and they name the reader's token by env var (DRE-6916).
 MEDIC_GITHUB_CALLS = ("github_calls_reading.py before", "github_calls_reading.py emit")

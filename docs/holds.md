@@ -700,6 +700,7 @@ without a person before it holds.
 | `scripts/hand_work_migration.py` · `_convert_one` (`operator-backlog`) | `one card of the operator-backlog pass` | `operator-step` | `blockers-terminal` | fix-dispatch, medic, limit-recovery | None — the card already wears the hold; the pass names the reason a person's label left unsaid |
 | `scripts/repo_held_epics.py` · `_hold` (`hold_pass`) | `Hold one Queued child for the cap` | `wip-cap-held` | `cap-restored` | sweep | None — a cap of 0 is the repo's own hold, and nothing in it is built or promoted until a person restores the cap |
 | `.github/workflows/medic.yml` · Hold the card on an inherited red main | `inherited_red_main.py" medic-read` | `inherited-red-main` | `inherited-checks-green` | sweep, fix-dispatch, medic, limit-recovery | The medic's diagnosis and its read of the head's and the merge base's check runs (DRE-8849) |
+| `scripts/review_follow_up.py` · `<module>` (`PERSON_LABELS`) | `The card a person reads` | `manual` | `manual` | sweep, fix-dispatch, medic, limit-recovery | None — a person, or a writer creating a card already held, chose it |
 
 `scripts/dead_run.py`'s site is `dead_run.py park`, which the build run's Report
 step (`scripts/report_agent_result.sh`) calls when either budget is spent.
