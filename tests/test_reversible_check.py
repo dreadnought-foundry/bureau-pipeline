@@ -170,6 +170,15 @@ def test_an_agreeing_call_posts_one_agreed_receipt_verdict_of_reads_back():
                              "1 agreed, 0 refused")
 
 
+def test_the_log_names_the_card_and_the_outcome_only():
+    for agree, state in ((True, "agreed"), (False, "refused")):
+        q = voice(question_body(), "2026-12-11T16:00:00.000Z")
+        world = World([card("DRE-501")], {"DRE-501": [q]},
+                      answer=json.dumps({"agree": agree, "why": "blue lantern"}))
+        _, out = world.run()
+        assert out.splitlines()[1:] == [f"reversible-check: DRE-501 {state}"]
+
+
 def test_a_refusing_call_posts_a_refused_receipt_verdict_of_reads_back():
     q = voice(question_body(), "2026-12-11T16:00:00.000Z")
     world = World([card("DRE-502")], {"DRE-502": [q]},

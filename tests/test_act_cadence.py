@@ -212,8 +212,9 @@ class TestEveryActDeclaresItsCadence:
         review and the announcement of a merged stage change; and ninety-five
         since DRE-10718 added the comment on a merge that broke main; and
         ninety-six since DRE-10842 added the comment that names a polish card
-        filed alone."""
-        assert len(pipeline_act.acts()) == 96
+        filed alone; and ninety-seven since DRE-13771 added the note a plan
+        gets when its second reading takes it out of the cap's line."""
+        assert len(pipeline_act.acts()) == 97
 
     def test_every_act_carries_a_cadence_and_a_reason(self):
         for name in pipeline_act.acts():

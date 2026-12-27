@@ -355,23 +355,24 @@ def _words(label: str) -> str:
 
 
 def _anywhere(words: str, before: str = "") -> re.Pattern:
-    """`words` as a label: with a colon or a dash after them, emphasized, alone
-    on a line or alone in a table cell. `before` is what may not stand in front
-    of the first shape."""
+    """`words` as a label: at the start of a line, with a colon or a dash after
+    them, emphasized, or alone in a table cell. `before` is what may not stand
+    in front of the second shape."""
     return re.compile(
-        rf"{before}\b{words}\b(?:\s|{_MARK})*{_STOP}"
+        rf"{_LIST}{words}\b"
+        rf"|{before}\b{words}\b(?:\s|{_MARK})*{_STOP}"
         rf"|{_MARK}\s*{words}\s*{_MARK}"
-        rf"|{_LIST}{words}{_SYMBOLS}$"
         rf"|\|(?:[^\w\n|]|_)*{words}(?:[^\w\n|]|_)*\|", re.I | re.M)
 
 
 #: `plan_held_repo.OPENER`, in the singular and the plural.
 _STEP_WORDS = re.sub("^Step", "Steps?", _words(plan_held_repo.OPENER)).replace(
     "needs", "needs?")
-#: At the start of a line, or as a label anywhere. Quoted in the middle of a
-#: line it is a note about the paragraph, never the paragraph.
-_STEP = (re.compile(_LIST + _STEP_WORDS + r"\b", re.I | re.M),
-         _anywhere(_STEP_WORDS, "(?<![\"“'‘`])"))
+#: As a label anywhere on a card. In a plan's thread the plan check's own notes
+#: quote the words in the middle of a line, and that is a note about the
+#: paragraph, never the paragraph.
+_STEP = _anywhere(_STEP_WORDS)
+_STEP_IN_THREAD = _anywhere(_STEP_WORDS, "(?<![\"“'‘`])")
 
 #: The plan check's own finding about a card for a person spells out the three
 #: lines as examples. Exactly these words are no declared line.
@@ -385,13 +386,27 @@ def _plain(text: str) -> str:
     return "".join(c for c in flat if unicodedata.category(c) != "Cf")
 
 
-def _declared_step(text: str, allowed=(), title: bool = False) -> str | None:
+def _refused_act(rest: str, allowed=()) -> str | None:
+    """The first kept act outside `allowed` that `rest`, what follows a
+    `**Kept act:**` label on its line, names; "" when what it opens with is no
+    kept act; None when every act it names is allowed."""
+    act = plan_ceo_steps._act_id(rest.lstrip(" \t:*_`-‐–—"))
+    if act not in operator_rules.KEPT_ACTS:
+        return ""
+    named = [act, *(a for a in operator_rules.KEPT_ACTS
+                    if re.search(rf"(?<![\w-]){re.escape(a)}(?![\w-])", rest))]
+    return next((a for a in named if a not in allowed), None)
+
+
+def _declared_step(text: str, allowed=(), title: bool = False,
+                   thread: bool = False) -> str | None:
     """The kind of step `text` declares for the owner, or None. The kinds are
     `plan_ceo_steps.DECLARED`'s labels and `plan_held_repo.OPENER`, read here
     so that a label added there is read too. A kept act the mandate lists is
-    none. In a title the words alone are enough."""
+    none. In a title the words alone are enough. In a plan's `thread` the plan
+    check's own examples and quotes are not read; on a card they are."""
     text = str(text or "")
-    for example in _EXAMPLES:
+    for example in _EXAMPLES if thread else ():
         text = text.replace(example, " ")
     text = _plain(text)
     for label in plan_ceo_steps.DECLARED:
@@ -399,16 +414,36 @@ def _declared_step(text: str, allowed=(), title: bool = False) -> str | None:
         pattern = re.compile(rf"\b{words}\b", re.I) if title else _anywhere(words)
         for found in pattern.finditer(text):
             if label == plan_ceo_steps.KEPT_ACT:
-                rest = text[found.end():].split("\n", 1)[0].lstrip(" \t:*_`-‐–—")
-                act = plan_ceo_steps._act_id(rest)
-                if act in operator_rules.KEPT_ACTS:
-                    if act in allowed:
-                        continue
+                act = _refused_act(text[found.end():].split("\n", 1)[0], allowed)
+                if act is None:
+                    continue
+                if act:
                     return f"{label.strip('*:')} {act}"
             return label.strip("*:")
-    steps = (re.compile(rf"\b{_STEP_WORDS}\b", re.I),) if title else _STEP
-    if any(p.search(text) for p in steps):
-        return plan_held_repo.OPENER.rstrip(":")
+    steps = (re.compile(rf"\b{_STEP_WORDS}\b", re.I) if title
+             else _STEP_IN_THREAD if thread else _STEP)
+    return plan_held_repo.OPENER.rstrip(":") if steps.search(text) else None
+
+
+#: `card_step`'s kind for a card one of whose criteria stands on a person's row.
+PERSON_CRITERION = "a criterion that waits on a person"
+#: `card_step`'s kind for a card whose after-merge steps run by themselves.
+AFTER_MERGE = "steps that run after its merge"
+
+
+def card_step(title: str | None, description: str | None, allowed=()) -> str | None:
+    """What one card's own words declare for the owner, or None: the kind of
+    line in its title or text, a criterion on a person's row, or the steps that
+    run after its merge. The one reading an urgent bug card and an agent's own answer share with the
+    automatic start (DRE-13771). It is a kind, never the card's words."""
+    text = description or ""
+    kind = _declared_step(title, allowed, title=True) or _declared_step(text, allowed)
+    if kind:
+        return kind
+    if plan_ceo_steps.person_criteria(text):
+        return PERSON_CRITERION
+    if plan_machine_steps.blocks(text) or plan_machine_steps.swallowed(text):
+        return AFTER_MERGE
     return None
 
 
@@ -439,11 +474,11 @@ def _no_owner_step(inputs: Inputs, counted: list[Child]) -> str | None:
     ident = inputs.identifier
     if not (inputs.description or "").strip():
         return f"{ident} has no text to read"
-    for where, text, title in ((ident, inputs.title, True),
-                               (ident, inputs.description, False),
-                               *((f"{ident}'s thread", c.get("body"), False)
-                                 for c in inputs.comments or ())):
-        kind = _declared_step(text, allowed, title)
+    for where, text, how in ((ident, inputs.title, {"title": True}),
+                             (ident, inputs.description, {}),
+                             *((f"{ident}'s thread", c.get("body"), {"thread": True})
+                               for c in inputs.comments or ())):
+        kind = _declared_step(text, allowed, **how)
         if kind:
             return f"{where} names a step for the CEO ({kind})"
     return next(filter(None, (owner_step(c, allowed) for c in counted)), None)

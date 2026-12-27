@@ -1208,6 +1208,24 @@
       }
     },
     {
+      "name": "epic-line-second-reading",
+      "tag": "epic-left-line",
+      "adopted": true,
+      "kind": "hold",
+      "means": "A plan the automatic start began with no press went back to the cap's line, was read again before the line started it, and now needs the CEO's approval. It lost its place in line and waits in Green Light.",
+      "state": "escalated",
+      "next_actor": "operator",
+      "discharges": "epic-approval-queued",
+      "subscriber": "reconcile.py",
+      "cadence_s": null,
+      "cadence_why": "Null: the wait ends when the CEO approves the plan, and nothing in scripts/reconcile.py bounds when that happens.",
+      "why": "DRE-13771. `start_queued_epics` in `scripts/reconcile.py` asks the automatic start's own rules again (`_line_decision`) about an epic that carries one of its receipts, because the plan or its cards can have changed since. When they now leave it to the CEO, the sweep takes the `epic-queued` label off and posts this once, with the body `epic_cap.left_the_line_receipt`. Without it the card's newest word would still be its place in line. The reason is in the sweep's log. The tag is epic_cap.LEFT_TAG.",
+      "emits": {
+        "file": "scripts/reconcile.py",
+        "anchor": "epic_cap.LEFT_ACT, epic_cap.left_the_line_receipt("
+      }
+    },
+    {
       "name": "epic-start-redispatched",
       "tag": "epic-start-redispatched",
       "adopted": true,
@@ -2565,10 +2583,11 @@
         "epic-cap-queued",
         "observe-after",
         "observe-after-release",
-        "waits-for-stable"
+        "waits-for-stable",
+        "owner-step"
       ],
-      "means": "Why a Queued card whose blockers are all finished has not moved: the WIP budget is spent, a person put `needs-human` on it by hand, its epic is not active, the epic gate holds the epic, or the epic cap has queued the epic (DRE-8646) — or, for a card bound for Hand-work, its own `Observe after:` time has not come, or the release that line counts from has not happened on this repo (DRE-9882) — or its own `Waits for stable:` line names a merge bureau-pipeline's `stable` tag does not carry yet (DRE-10856). Said once per card per reason, its first line `🧾 promotion-wait: <reason> — <card id> <plain sentence>`.",
-      "why": "A REPORT about a gate that was already holding the card, not something the pipeline did on its own. It moves no lane, adds or removes no label, dispatches nobody and creates no obligation. Each of the first five exits held the card before this comment existed and holds it the same way now; the sixth, `observe-after`, reports a wait the card declares on its own `Observe after:` line, which the first pass at or after that time ends, and the seventh, `observe-after-release`, reports the same line counting from a release that has not happened on this repo yet, which a build card of its epic merging here ends, and the eighth, `waits-for-stable`, reports a wait the card declares on its own `Waits for stable:` line, which `stable` carrying the named card's merge ends. The three questions a trailer answers all read 'not applicable'. It is posted through `_surface_once`, the seam declared just above, and this row names that same one site: the seam row says the site decides only whether to post, and this row declares the report that rides it, its opener and its eight reasons, which `scripts/promotion_wait.py` holds as `OPENER` and `REASONS`. The once-only key is the first line's own head, `🧾 promotion-wait: <reason> —`, read back off the card's thread, and no act's tag is inside it."
+      "means": "Why a Queued card whose blockers are all finished has not moved: the WIP budget is spent, a person put `needs-human` on it by hand, its epic is not active, the epic gate holds the epic, or the epic cap has queued the epic (DRE-8646) — or, for a card bound for Hand-work, its own `Observe after:` time has not come, or the release that line counts from has not happened on this repo (DRE-9882) — or its own `Waits for stable:` line names a merge bureau-pipeline's `stable` tag does not carry yet (DRE-10856) — or it is an urgent bug that declares a step for the owner (DRE-13771). Said once per card per reason, its first line `🧾 promotion-wait: <reason> — <card id> <plain sentence>`.",
+      "why": "A REPORT about a gate that was already holding the card, not something the pipeline did on its own. It moves no lane, adds or removes no label, dispatches nobody and creates no obligation. Each of the first five exits held the card before this comment existed and holds it the same way now; the sixth, `observe-after`, reports a wait the card declares on its own `Observe after:` line, which the first pass at or after that time ends, and the seventh, `observe-after-release`, reports the same line counting from a release that has not happened on this repo yet, which a build card of its epic merging here ends, and the eighth, `waits-for-stable`, reports a wait the card declares on its own `Waits for stable:` line, which `stable` carrying the named card's merge ends, and the ninth, `owner-step`, reports that the promotion does not start an urgent bug that declares a step for the owner; a move by hand works as before. The three questions a trailer answers all read 'not applicable'. It is posted through `_surface_once`, the seam declared just above, and this row names that same one site: the seam row says the site decides only whether to post, and this row declares the report that rides it, its opener and its nine reasons, which `scripts/promotion_wait.py` holds as `OPENER` and `REASONS`. The once-only key is the first line's own head, `🧾 promotion-wait: <reason> —`, read back off the card's thread, and no act's tag is inside it."
     },
     {
       "file": "scripts/reconcile.py",

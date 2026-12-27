@@ -309,6 +309,7 @@ class Board:
                              side_effect=lambda: self.fleet_state()["waiting"]), \
                 patch.object(epic_cap, "fleet_state", side_effect=self.fleet_state), \
                 patch.object(linear_ops, "get_issue", side_effect=get_issue), \
+                patch.object(linear_ops, "comment_records", side_effect=self.comment_records), \
                 patch.object(reconcile, "card_state", side_effect=lambda i: self.epic_lane), \
                 patch.object(linear_ops, "gql", side_effect=self.gql), \
                 patch.object(linear_ops, "cmd_advance", side_effect=self.advance), \

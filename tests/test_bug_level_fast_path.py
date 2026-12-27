@@ -335,7 +335,7 @@ def test_with_the_window_full_a_kept_act_line_naming_no_kept_act_is_not_called_o
     assert sweep(board) == set()
     assert board.lane("DRE-901") == "Intake"
     assert _skip_lines(capsys.readouterr().out) == [
-        f"{SKIP} DRE-901 P0 — no skip: names not-an-act, not a kept act; "
+        f"{SKIP} DRE-901 P0 — no skip: names something that is not a kept act; "
         "left to the CEO"]
 
 

@@ -374,7 +374,7 @@ def test_a_kept_act_line_naming_no_kept_act_is_held_and_not_called_one(capsys):
     assert _sweep([card], active_count=reconcile.MAX_WIP) == []
     out = capsys.readouterr().out
     assert _lines(out, SKIP) == [
-        f"{SKIP} DRE-901 P0 — no skip: names not-an-act, not a kept act; "
+        f"{SKIP} DRE-901 P0 — no skip: names something that is not a kept act; "
         "left to the CEO",
         _summary(1, 0),
     ]

@@ -502,6 +502,7 @@ class Line:
                 patch.object(epic_cap, "waiting_line", side_effect=self.waiting), \
                 patch.object(epic_cap, "fleet_state", side_effect=self.fleet_state), \
                 patch.object(linear_ops, "get_issue", side_effect=self.get_issue), \
+                patch.object(linear_ops, "comment_records", return_value=[]), \
                 patch.object(reconcile, "card_state",
                              side_effect=lambda i: self.lanes[i]), \
                 patch.object(linear_ops, "cmd_advance", side_effect=self.advance), \

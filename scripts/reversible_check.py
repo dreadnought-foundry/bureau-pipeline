@@ -78,6 +78,7 @@ CLI on a subscription token and the raw Messages API only on a real API key
 One summary line per run, then one line per card:
 
     reversible-check: <n> marked questions read, <k> checked, <a> agreed, <r> refused
+    reversible-check: DRE-N agreed|refused
 
 `n` counts the questions carrying the `asked` mark, checked before or not.
 None of these lines opens `shadow-run:`.
@@ -375,7 +376,9 @@ def run(*, board=None, read_thread=None, call=None, post=None, model: str | None
         else:
             refused += 1
         state = "agreed" if agree else "refused"
-        lines.append(f"{TAG} {identifier} {state} — \"{_flat(esc.recommendation)}\": {why}")
+        # The card and the outcome: the log is public, and the answer and the
+        # reason are on the card, in the receipt.
+        lines.append(f"{TAG} {identifier} {state}")
 
     print(f"{TAG} {marked} marked questions read, {checked} checked, "
           f"{agreed} agreed, {refused} refused")

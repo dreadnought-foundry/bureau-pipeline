@@ -198,6 +198,8 @@ class World:
             enter(mock.patch.object(admission, "read", return_value=[]))
             enter(mock.patch.object(admission, "load", return_value={"cap": 50}))
             enter(mock.patch.object(linear_ops, "get_issue", side_effect=self.get_issue))
+            # No epic here was started with no press (DRE-13771).
+            enter(mock.patch.object(linear_ops, "comment_records", return_value=[]))
             enter(mock.patch.object(linear_ops, "comment_timeline",
                                     side_effect=self.comment_timeline))
             enter(mock.patch.object(linear_ops, "cmd_advance", side_effect=self.advance))
