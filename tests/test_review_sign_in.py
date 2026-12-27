@@ -46,7 +46,7 @@ def decided(tmp_path, capsys, log: str, **over) -> dict:
     return dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines() if "=" in line)
 
 
-@pytest.mark.parametrize("name", ["QA Review", "Verify"])
+@pytest.mark.parametrize("name", ["QA Review", "Verify", "QA Review #12", "Verify #12"])
 def test_a_lost_sign_in_starts_the_review_again(tmp_path, capsys, name):
     out = decided(tmp_path, capsys, LOST, **{"--workflow": name})
     assert (out["retry"], out["rule"]) == ("true", RULE)
@@ -69,12 +69,13 @@ def test_no_other_end_starts_it_again_this_way(tmp_path, capsys, log):
     {"--event": "workflow_dispatch"},
     *({"--workflow": n} for n in ("Release Gate", "Deploy", "Deploy Console", "Promote Channel",
                                   "Merge Gate", "Agent Task", "Agent Fix", "Machine Steps",
-                                  "Release after Verify", "Verify release", "QA Review deploy", ""))])
+                                  "Release after Verify", "Verify release", "QA Review deploy", "Verify release #12",
+                                  "QA Review #12 deploy", ""))])
 def test_nothing_else_starts_again_by_this_rule(tmp_path, capsys, change):
     assert decided(tmp_path, capsys, LOST, **change)["rule"] != RULE
 
 
-@pytest.mark.parametrize("name", ["QA Review", "Verify"])
+@pytest.mark.parametrize("name", ["QA Review", "Verify", "QA Review #12"])
 @pytest.mark.parametrize("change", [
     {"--run-attempt": "2"}, {"--run-attempt": "3"}, {"--run-attempt": ""}, {"--tip-sha": ""},
     {"--event": "workflow_dispatch"}])
