@@ -406,6 +406,13 @@ a repo can only ever deploy itself. The two Linear keys are optional and pass
 through to the script's environment; `LINEAR_API_KEY` is also what the train
 writes a declared surface's Linear release with.
 
+**Releases install their packages fresh (DRE-13610).** The train's
+`Run the surface` step and the infrastructure deploy's `Deploy the surface`
+step (`infra-deploy.yml`) each set `PIP_CACHE_DIR` and `npm_config_cache`, each to a
+folder of its own under the runner's temporary folder. A release script, a
+rollback script and an infra script all get both, so none of them sets either
+itself.
+
 **The two Expo secrets are optional too, and the train never reads them
 (DRE-10342).** `EXPO_TOKEN` and `EAS_PROJECT_ID` are Expo's access token and
 the EAS project ID, for a surface that publishes a phone app's over-the-air
