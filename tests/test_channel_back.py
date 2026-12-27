@@ -53,7 +53,8 @@ def option(name):
     return args[args.index(name) + 1] if name in args else None
 refuse = state.get("refuse", {})
 line = " ".join(args)
-if state.get("blips") and "actions/variables" in line:
+if state.get("blips") and "actions/variables" in line and (
+        state["hold"] or not state.get("blips_once_held")):
     state["blips"] -= 1
     done(code=1, err="HTTP 502")
 for needle, err in refuse.items():
@@ -311,6 +312,21 @@ def test_a_hold_the_run_only_remembers_is_not_enough(yard, state):
     failed, said = y.go(seen="who=octocat since=2026-12-20 cleared since")
     assert failed and y.state["stable"] == C, said
     assert not any("PATCH" in c["args"] for c in y.writes())
+
+
+def test_a_failed_read_just_after_the_hold_is_set_is_tried_again(yard):
+    y = yard(blips=2, blips_once_held=True)
+    failed, said = y.go()
+    assert not failed and y.state["stable"] == B, said
+    assert y.state["blips"] == 0
+
+
+def test_a_hold_that_was_set_and_cannot_be_read_back_says_it_may_be_set(yard):
+    y = yard(blips=99, blips_once_held=True)
+    failed, said = y.go()
+    assert failed and y.state["stable"] == C
+    assert "could not be read back" in said and "could not be set" not in said
+    assert "gh variable delete CHANNEL_HOLD" in said
 
 
 def test_a_hold_already_there_keeps_its_own_words(yard):
