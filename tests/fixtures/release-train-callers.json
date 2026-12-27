@@ -1,0 +1,85 @@
+{
+  "read_on": "2026-12-27",
+  "how": "Each caller's `permissions:` in its own .github/workflows/release-train.yml on its default branch, copied by hand: only the rights that `wait` and `plan` ask for. This repository's checks can't read the callers, so read them again before a change to a job's rights goes up, and before `stable` moves to it. Then set `read_on` to that day: a test fails once it is more than 90 days old.",
+  "callers": {
+    "dreadnought-foundry/agent-bureau": {
+      "contents": "write",
+      "checks": "read",
+      "actions": "write",
+      "deployments": "write"
+    },
+    "dreadnought-foundry/portico": {
+      "contents": "write",
+      "checks": "read",
+      "actions": "write",
+      "deployments": "write"
+    },
+    "dreadnought-foundry/foundry": {
+      "contents": "write",
+      "checks": "read",
+      "actions": "write",
+      "deployments": "write"
+    },
+    "DeltaSolv/deltasolv": {
+      "contents": "write",
+      "checks": "read",
+      "actions": "write",
+      "deployments": "write"
+    },
+    "dreadnought-foundry/helm": {
+      "contents": "read",
+      "checks": "read",
+      "actions": "read",
+      "deployments": "read"
+    },
+    "dreadnought-foundry/drydock": {
+      "contents": "write",
+      "checks": "read",
+      "actions": "write",
+      "deployments": "write"
+    },
+    "dreadnought-foundry/quartermaster": {
+      "contents": "write",
+      "checks": "read",
+      "actions": "write",
+      "deployments": "write"
+    },
+    "dreadnought-foundry/bridge": {
+      "contents": "write",
+      "checks": "read",
+      "actions": "write",
+      "deployments": "write"
+    },
+    "dreadnought-foundry/test-sandbox-trial": {
+      "contents": "write",
+      "checks": "read",
+      "actions": "write",
+      "deployments": "write"
+    },
+    "dreadnought-foundry/onboard-sandbox-7": {
+      "contents": "write",
+      "checks": "read",
+      "actions": "write",
+      "deployments": "write"
+    }
+  },
+  "nothing_to_release": {
+    "EveryBite/atlas": "Has no release train yet: DRE-13465 adds one, and moves this entry to `callers`. Read from that card on 2026-12-27, not from the repository.",
+    "dreadnought-foundry/agent-bureau-demo": "The sandbox. Its release.json lists no surfaces (DRE-10050), so a refused run loses no release. Read from that card on 2026-12-27, not from the repository."
+  },
+  "new_projects": {
+    "from": "agent-bureau scaffold/customer-repo/.github/workflows/release-train.yml",
+    "grants": {
+      "contents": "write",
+      "checks": "read",
+      "actions": "write",
+      "deployments": "write"
+    }
+  },
+  "exceptions": {
+    "dreadnought-foundry/helm": {
+      "reason": "Its stub grants `actions: read` and `deployments: read`, and planning asks for write on both. So from the moment `stable` carries the jobs' own rights, GitHub refuses every run of Helm's release train at startup, until Helm's stub grants both.",
+      "ends_with": "DRE-13259"
+    }
+  }
+}

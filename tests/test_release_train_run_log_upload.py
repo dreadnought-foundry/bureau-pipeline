@@ -21,8 +21,9 @@ The contract this file pins, and nothing more:
   but Portico's today — uploads nothing and stays green; 90 days.
 * The file holds partner domains: nothing in the workflow prints it, and the
   artifact is private to the repository like every Actions artifact.
-* No job gains a `permissions:` block (the header comment says why a called
-  job may not ask for one), and the steps before the upload are unchanged.
+* The `release` job gains no `permissions:` block, and the steps before the
+  upload are unchanged. The other jobs' blocks are held by
+  `tests/test_release_train_job_rights.py`.
 
 What it cannot show: an artifact actually stored. That exists only once this
 workflow is the one running on `stable`, so the observation is a reading after
@@ -196,11 +197,10 @@ def test_the_pin_check_passes_on_the_train():
 # What it must not do: ask for permission, or print the file.
 # --------------------------------------------------------------------------
 
-def test_no_job_declares_a_permissions_block():
+def test_the_release_job_declares_no_permissions_block():
     doc = _doc()
     assert "permissions" not in doc
-    for name, job in doc["jobs"].items():
-        assert "permissions" not in job, name
+    assert "permissions" not in doc["jobs"]["release"]
 
 
 def test_nothing_in_the_workflow_prints_the_run_log():

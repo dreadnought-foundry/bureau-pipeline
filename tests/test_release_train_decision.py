@@ -20,9 +20,8 @@ the receipt line — the line agent-bureau's console parses
 `release-train: [<surface>] <clause>`, printed BEFORE the receipt so the
 receipt stays the run's last line for that surface. A refused write is one
 clause and never a raise: `standards/release-train.md`'s stub grants
-`deployments: write`, and a stub that has not been updated is a
-`decision not recorded: caller stub lacks deployments: write` clause on every
-run.
+`deployments: write`, and a write that GitHub refuses for want of it is a
+`decision not recorded: caller stub lacks deployments: write` clause.
 
 Run: python3 -m pytest tests/test_release_train_decision.py -v
 """

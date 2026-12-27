@@ -14,7 +14,7 @@ every job in every reusable workflow, at both levels — workflow and job.
 `write-all` carries the grant and `read-all` drops it. A job with no block
 inherits the caller's grant, which is the normal case.
 
-The one exception is written down below with its reason and checked against the
+Each exception is written down below with its reason and checked against the
 live file, so it cannot go stale silently.
 """
 
@@ -45,6 +45,17 @@ DOCUMENTED_EXCEPTIONS = {
         "reads the pull request's own checkout and the public pipeline, needs "
         "no secret, posts nothing and never calls the read door, and its stub "
         "grants `contents: read` alone. Holding no OIDC token is the point."
+    ),
+    ("release-train.yml", "wait"): (
+        "Asks only for what it uses (DRE-13701): two checkouts and a sleep. It "
+        "assumes no cloud role, uploads no working log and never calls the read "
+        "door. tests/test_release_train_job_rights.py holds its list."
+    ),
+    ("release-train.yml", "plan"): (
+        "Asks only for what it uses (DRE-13701): it decides and records, and "
+        "assumes no cloud role, uploads no working log and never calls the read "
+        "door. `release`, the job that signs in to AWS, declares no block and "
+        "keeps the grant. tests/test_release_train_job_rights.py holds its list."
     ),
 }
 
@@ -108,7 +119,7 @@ def _reusable(**fields) -> dict:
 ])
 def test_the_checker_finds_exactly_the_scopes_that_drop_the_grant(doc, expected):
     """This guard is green on the day it lands, because no reusable job
-    drops the grant except the documented one. So the checker is proven here
+    drops the grant except the documented ones. So the checker is proven here
     on cases that must fail. A guard that finds nothing proves nothing."""
     assert id_token_drops(doc) == expected
 
