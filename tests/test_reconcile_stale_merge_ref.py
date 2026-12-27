@@ -1314,7 +1314,7 @@ def test_read_whole_threads_keeps_todays_line_without_a_step():
     ]
 
 
-def test_the_open_pr_listing_still_asks_for_thirty():
+def test_the_open_pr_listing_asks_for_a_hundred():
     seen: list = []
 
     def fake_gh(*args):
@@ -1324,7 +1324,7 @@ def test_the_open_pr_listing_still_asks_for_thirty():
     reconcile.reset_sweep_cards()
     with patch.object(reconcile, "_gh_as_reader", side_effect=fake_gh):
         reconcile._open_pr_listing()
-    assert seen[0][seen[0].index("--limit") + 1] == "30"
+    assert seen[0][seen[0].index("--limit") + 1] == "100"
     reconcile.reset_sweep_cards()
 
 
