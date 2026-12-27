@@ -92,6 +92,7 @@ IN_SCOPE = "steps.scope.outputs.in_scope == 'true'"
 LIVE = "always() && !cancelled() && " + IN_SCOPE
 RETRY = ("always() && !cancelled() && steps.install_claude.outcome == 'success' && "
          + IN_SCOPE + " && steps.gate1.outputs.real != 'true'")
+TRIED = "always() && steps.verifier.outcome != '' && steps.verifier.outcome != 'skipped'"
 MAIN_STEPS = [
     ("Mint bot token", None),
     (CHECKOUT + "#1", None),
@@ -126,10 +127,15 @@ MAIN_STEPS = [
     ("Gate verifier result (attempt 1)", LIVE),
     ("Clear stale verdict before retry", LIVE + " && steps.gate1.outputs.real != 'true'"),
     ("Back off before the verifier retry", RETRY),
+    # DRE-13828: the retry's own login, the first one being an hour old by then.
+    ("Mint worker token for the retry", RETRY),
     ("Verifier run (retry)", RETRY),
     # DRE-9253: the sessions' read lines printed, and the broker stopped.
     ("Read token broker — print the sessions' read lines, and stop", "always()"),
     ("Gate verifier result (attempt 2)", LIVE + " && steps.gate1.outputs.real != 'true'"),
+    # DRE-13828: how far each try came, on every run whose verifier ran.
+    ("Say how far each try came", TRIED),
+    ("Keep the tries' records", TRIED),
     ("Mint qa-bot token (verdicts author as qa-bot)", LIVE),
     ("Post verdict or neutral status", LIVE),
     ("Fail if verifier never really ran",
@@ -666,14 +672,15 @@ class TheReplayedHeadTest(_Shell):
         self.assertFalse([k for k in job_env if "LINEAR_API_KEY" in k])
 
     def test_the_agents_token_is_minted_read_only_in_shadow(self):
-        mint = _step("worker")
-        self.assertTrue(_cond(mint["if"], _shadow()))
-        perms = {k: _value(v, _shadow()) for k, v in mint["with"].items()
-                 if k.startswith("permission-")}
-        self.assertEqual({k: v for k, v in perms.items() if v},
-                         {"permission-contents": "read", "permission-pull-requests": "read"})
-        for step in _agent_steps():
-            self.assertEqual(step["with"]["github_token"], "${{ steps.worker.outputs.token }}")
+        self.assertTrue(_cond(_step("worker")["if"], _shadow()))
+        for name in ("worker", "worker_retry"):
+            perms = {k: _value(v, _shadow()) for k, v in _step(name)["with"].items()
+                     if k.startswith("permission-")}
+            self.assertEqual({k: v for k, v in perms.items() if v},
+                             {"permission-contents": "read", "permission-pull-requests": "read"}, name)
+        self.assertEqual([step["with"]["github_token"] for step in _agent_steps()], [
+            "${{ steps.worker.outputs.token }}",
+            "${{ steps.worker_retry.outputs.token || steps.worker.outputs.token }}"])
 
     def test_the_checkout_is_at_replay_sha(self):
         step = dict(_keyed(_steps()))[CHECKOUT + "#1"]
