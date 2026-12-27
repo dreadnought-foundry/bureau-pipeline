@@ -307,6 +307,21 @@ RULE_ROTATION = "credential-rotation-rerun"
 # compares it — a build run's rotation death is DRE-7802's wait, not a rerun.
 PLAN_WORKFLOW = "agent plan"
 
+# DRE-13625. Not a refusal either: a review or a tester's run that lost its
+# sign-in, started again once. Named because medic.yml's `retry` job admits it
+# past the reviewer-down back-off.
+RULE_REVIEW = "review-sign-in-rerun"
+
+# DRE-13625. The same run when it may not be started: it was started again once
+# already, or the commit its pull request stands at could not be read. No other
+# rule retries it.
+RULE_REVIEW_LOST = "review-sign-in-lost"
+
+# The only workflows that rule starts again, by the exact names of their calling
+# stubs, compared the way PLAN_WORKFLOW is. A list and never a pattern: nothing
+# that releases, deploys or writes to a live system can come to match it.
+REVIEW_WORKFLOWS = frozenset({"qa review", "verify"})
+
 # The two events the superseded rule reads. A `push` run on the default branch
 # (DRE-6882), and — DRE-10783 — a `pull_request` run whose head repository is
 # this one: its commit is the pull request's own only until the branch moves
@@ -565,6 +580,28 @@ def is_plan_workflow(workflow_name) -> bool:
     return str(workflow_name or "").strip().lower() == PLAN_WORKFLOW
 
 
+def review_starts_again(*, rotation: bool, workflow, attempt, event: str,
+                        head_sha: str, tip_sha: str) -> bool:
+    """Is this a review or a tester's run to start again after a lost sign-in
+    (DRE-13625)? The log's own line has to say so, on the run's FIRST attempt,
+    so a second loss is never answered here. And the pull request's branch has
+    to be read, still at this commit: an unread tip, or a run that no pull
+    request started, is left to the sweep."""
+    head, tip = (head_sha or "").strip(), (tip_sha or "").strip()
+    return bool(
+        rotation and str(workflow or "").strip().lower() in REVIEW_WORKFLOWS
+        and str(attempt or "").strip() == "1"
+        and (event or "").strip() == SUPERSEDED_PR_EVENT and head and head == tip)
+
+
+def lost_sign_in_refusal(attempt) -> str:
+    """Why a review or a tester's run that lost its sign-in is not started."""
+    if str(attempt or "").strip() == "1":
+        return ("it lost its sign-in, and the commit its pull request stands at could "
+                "not be read, so nothing was started")
+    return "it was started again once already, and it lost its sign-in again"
+
+
 def rotation_spent(bodies, run_id) -> bool:
     """Has this run's one rotation rerun been spent? True when the card's
     thread carries a `plan_restart` receipt for the run with cause
@@ -612,6 +649,8 @@ def decide(
     card_read: bool = False,
     labels=(),
     thread=(),
+    review_again: bool = False,
+    review_lost: str = "",
 ) -> Decision:
     """Retry this failed run, or decline and say why.
 
@@ -637,6 +676,10 @@ def decide(
     carry `hand-built`, it declines as parked instead: that label is read
     here and nowhere else. With the card unread, or the rerun spent, the
     answer is exactly the one this function gave before the rule.
+
+    `review_again` (DRE-13625) is `review_starts_again`'s answer: `RULE_REVIEW`,
+    after every refusal above. `review_lost` is why the same loss may not start
+    the run, and it ends here: no rule below retries it.
     """
     if parked_because:
         return Decision(
@@ -677,6 +720,10 @@ def decide(
         )
     if failed_service:
         return Decision(DECLINE, RULE_FAILED_SERVICE, failed_service)
+    if review_again:
+        return Decision(RETRY, RULE_REVIEW)
+    if review_lost:
+        return Decision(DECLINE, RULE_REVIEW_LOST, review_lost)
     if (rotation and card_read and card and is_plan_workflow(workflow)
             and _attempt(attempt) in (1, 2) and not rotation_spent(thread, run_id)):
         if HAND_BUILT_LABEL in [(name or "").strip() for name in labels or ()]:
@@ -1641,6 +1688,7 @@ def _decide_cli(args) -> int:
     if (rotation and card and facts is not None and is_plan_workflow(args.workflow)
             and _attempt(args.run_attempt) in (1, 2)):
         thread = rotation_thread(card, thread)
+    lost = rotation and str(args.workflow or "").strip().lower() in REVIEW_WORKFLOWS
     decision = decide(
         parked_because=parked,
         execution=execution_from_log(log_text),
@@ -1667,6 +1715,10 @@ def _decide_cli(args) -> int:
         card_read=facts is not None,
         labels=(facts or {}).get("labels") or (),
         thread=thread,
+        review_again=review_starts_again(
+            rotation=rotation, workflow=args.workflow, attempt=args.run_attempt,
+            event=args.event, head_sha=args.head_sha, tip_sha=args.tip_sha),
+        review_lost=lost_sign_in_refusal(args.run_attempt) if lost else "",
     )
     which = tip_branch(args.event, args.branch, args.default_branch,
                        args.head_repository, args.repository)
