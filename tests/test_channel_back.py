@@ -53,6 +53,9 @@ def option(name):
     return args[args.index(name) + 1] if name in args else None
 refuse = state.get("refuse", {})
 line = " ".join(args)
+if state.get("blips") and "actions/variables" in line:
+    state["blips"] -= 1
+    done(code=1, err="HTTP 502")
 for needle, err in refuse.items():
     if needle in line:
         done(code=1, err=err)
@@ -226,6 +229,11 @@ def test_it_says_what_it_undoes_before_it_does_it(yard):
     assert "unknown" in said and "newer data" in said
 
 
+def test_it_says_what_a_run_already_going_may_meet(yard):
+    _failed, said = yard().go(mode="check")
+    assert "A run already going" in said
+
+
 def test_a_check_moves_nothing_and_writes_nothing(yard):
     y = yard()
     failed, said = y.go(mode="check")
@@ -344,6 +352,12 @@ def test_a_hold_that_cannot_be_read_promotes_nothing(yard):
     assert "could not be read" in hold_now(yard(refuse={"actions/variables": "HTTP 502"}))
 
 
+def test_a_read_that_fails_once_is_tried_again(yard):
+    y = yard(blips=2, hold="held by a person")
+    assert hold_now(y) == "held by a person"
+    assert y.state["blips"] == 0
+
+
 def test_a_token_that_may_not_read_it_leaves_the_run_as_it_was(yard):
     assert hold_now(yard(refuse={"actions/variables":
                                  "Resource not accessible by integration (HTTP 403)"})) == ""
@@ -373,6 +387,36 @@ def test_the_two_jobs_never_run_together():
     choice = on["workflow_dispatch"]["inputs"]["go_back"]
     assert choice["type"] == "choice" and choice["default"] == "no"
     assert choice["options"] == ["no", "check", "yes"]
+
+
+def queue(go_back, by):
+    """(the group, does it cancel) as GitHub reads the two expressions."""
+    def value(expr):
+        for theirs, ours in (("${{", ""), ("}}", ""), ("&&", " and "), ("||", " or "),
+                             ("!endsWith", "not endsWith"),
+                             ("inputs.go_back", repr(go_back)),
+                             ("github.triggering_actor", repr(by)),
+                             ("github.run_id", "'9'")):
+            expr = expr.replace(theirs, ours)
+        return eval(expr.strip(), {  # noqa: S307 — this repository's own file
+            "endsWith": lambda text, end: text.lower().endswith(end),
+            "format": lambda text, *a: text.format(*a)})
+    both = workflow()["concurrency"]
+    return value(both["group"]), bool(value(both["cancel-in-progress"]))
+
+
+@pytest.mark.parametrize("go_back, by, group, cancels", [
+    ("yes", PERSON, "promote-channel", True),
+    ("yes", "github-actions[bot]", "promote-channel-check-9", False),
+    ("yes", BOT, "promote-channel-check-9", False),
+    ("check", PERSON, "promote-channel-check-9", False),
+    ("no", PERSON, "promote-channel", False),
+    ("", "github-actions[bot]", "promote-channel", False),
+])
+def test_only_a_persons_go_back_stops_a_run(go_back, by, group, cancels):
+    """A bot's re-run of a failed go-back must not cancel the person's next
+    one, nor take its place in the queue."""
+    assert queue(go_back, by) == (group, cancels)
 
 
 def test_the_go_back_never_reads_force_and_skips_the_proof():
