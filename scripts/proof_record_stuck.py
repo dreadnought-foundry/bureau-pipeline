@@ -53,6 +53,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 import bureau_read
+import card_pr
 import door_reads
 import hold
 import linear_ops
@@ -70,9 +71,9 @@ ALERT_HOURS = 72
 #: The lanes the proof dispatcher reads a PROOF card in.
 DISPATCHER_LANES = (proof_dispatch.FIRST_RUN_LANE, proof_dispatch.RETURN_LANE,
                     proof_dispatch.RERUN_LANE)
-LIST_FIELDS = "number,url,headRefName,isDraft,createdAt,files"
+LIST_FIELDS = "number,url,headRefName,isDraft,createdAt,files,isCrossRepository"
 LIST_LIMIT = 100
-CLOSED_FIELDS = "number,headRefName,closedAt"
+CLOSED_FIELDS = "number,headRefName,closedAt,isCrossRepository"
 
 
 def _when(stamp) -> datetime | None:
@@ -258,11 +259,16 @@ def sweep(now: datetime | None = None) -> list:
         print(f"{PREFIX} the open list reached its limit of {LIST_LIMIT} — "
               "older proof records may not have been read")
     records = [pr for pr in prs if isinstance(pr, dict)
-               and proof_record.proof_record_branch(pr.get("headRefName"))]
+               and proof_record.proof_record_branch(pr.get("headRefName"))
+               and card_pr.whose(pr) != card_pr.OTHER]
     if not records:
         print(f"{PREFIX} no open proof record")
     failures = []
     for pr in records:
+        if card_pr.whose(pr) != card_pr.OURS:
+            print(f"{PREFIX} #{pr.get('number')}: GitHub did not say whether it is our own — "
+                  "nothing named this sweep")
+            continue
         failure = _one(pr, now)
         if failure:
             failures.append(failure)
@@ -289,7 +295,7 @@ def resolve_closed(open_cards: set, now: datetime) -> None:
     cards = set()
     for pr in prs if isinstance(prs, list) else []:
         closed = _when(pr.get("closedAt")) if isinstance(pr, dict) else None
-        if (closed and closed > since
+        if (closed and closed > since and card_pr.whose(pr) == card_pr.OURS
                 and proof_record.proof_record_branch(pr.get("headRefName"))):
             cards.add(reconcile.branch_card(pr.get("headRefName") or ""))
     for ident in sorted(cards - open_cards):

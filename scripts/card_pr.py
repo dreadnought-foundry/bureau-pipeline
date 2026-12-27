@@ -123,6 +123,16 @@ def full(prs: list[dict]) -> bool:
     return len(prs) >= int(_LIST_LIMIT) and any(whose(pr) == OTHER for pr in prs)
 
 
+def our_own(prs: list[dict]) -> list[dict]:
+    """The pull requests of one listing that are our own, in its order. Raises
+    PrLookupError when one does not say, or when the listing is `full` and
+    holds none of ours."""
+    kept = [pr for pr in prs if ours(pr)]
+    if not kept and full(prs):
+        raise PrLookupError("the listing is full and holds none of ours")
+    return kept
+
+
 def newest(prs: list[dict]) -> dict | None:
     """The newest (highest-numbered) PR of a candidate list, or None."""
     return max(prs, key=lambda pr: pr.get("number") or 0) if prs else None
