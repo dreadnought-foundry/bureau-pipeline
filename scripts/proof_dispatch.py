@@ -1587,8 +1587,11 @@ def open_record_heads(repo: str) -> dict:
     text = reconcile.gh_read("pr", "list", "--repo", repo, "--state", "open",
                              "--limit", str(OPEN_HEADS_LIMIT),
                              "--json", "number,headRefName,headRefOid,isCrossRepository")
+    listed = json.loads(text or "[]")
+    if card_pr.full(listed, OPEN_HEADS_LIMIT):
+        raise card_pr.PrLookupError("the open list is full, so some of ours may be missing")
     return {pr["headRefName"]: pr.get("headRefOid") or ""
-            for pr in json.loads(text or "[]")
+            for pr in listed
             if proof_record_branch(pr.get("headRefName")) and card_pr.ours(pr)}
 
 

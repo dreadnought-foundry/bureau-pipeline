@@ -264,10 +264,15 @@ def sweep(now: datetime | None = None) -> list:
     if not records:
         print(f"{PREFIX} no open proof record")
     failures = []
+    if card_pr.full(prs, LIST_LIMIT):
+        failures.append(f"{PREFIX} the open list is full and not all our own — "
+                        "some of our records may not have been read")
+        print(f"ERROR: {failures[-1]}", file=sys.stderr)
     for pr in records:
         if card_pr.whose(pr) != card_pr.OURS:
-            print(f"{PREFIX} #{pr.get('number')}: GitHub did not say whether it is our own — "
-                  "nothing named this sweep")
+            failures.append(f"{PREFIX} #{pr.get('number')}: GitHub did not say whether it is "
+                            "our own — nothing named this sweep")
+            print(f"ERROR: {failures[-1]}", file=sys.stderr)
             continue
         failure = _one(pr, now)
         if failure:

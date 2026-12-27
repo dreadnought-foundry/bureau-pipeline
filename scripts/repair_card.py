@@ -1017,7 +1017,7 @@ class _SettleOps:
     def open_pull_head_refs(self):
         return [
             pr.get("headRefName") or ""
-            for pr in card_pr.our_own(self._json(
+            for pr in card_pr.every_own(self._json(
                 "pr", "list", "--repo", self.github_repo, "--state", "open",
                 "--limit", "50", "--json", "number,headRefName,isCrossRepository",
             ), 50)

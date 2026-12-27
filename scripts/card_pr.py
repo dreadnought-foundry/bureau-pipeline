@@ -139,6 +139,16 @@ def our_own(prs: list[dict], limit: int = int(_LIST_LIMIT)) -> list[dict]:
     return kept
 
 
+def every_own(prs: list[dict], limit: int) -> list[dict]:
+    """The pull requests of a listing of EVERY branch that are our own. Raises
+    PrLookupError when one does not say, or when the listing is `full`: some of
+    ours may be past its end, however many are in it."""
+    kept = [pr for pr in prs if ours(pr)]
+    if full(prs, limit):
+        raise PrLookupError(f"the listing is full at {limit}, so some of ours may be missing")
+    return kept
+
+
 def newest(prs: list[dict]) -> dict | None:
     """The newest (highest-numbered) PR of a candidate list, or None."""
     return max(prs, key=lambda pr: pr.get("number") or 0) if prs else None

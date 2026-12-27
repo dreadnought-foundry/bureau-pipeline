@@ -18943,7 +18943,8 @@ OPEN_PR_LISTING_CEILING = 1000
 
 def _every_open_pr(step: str, *, whole_threads: bool = True) -> list[dict] | None:
     """EVERY open pull request, up to `OPEN_PR_LISTING_CEILING`, with the
-    seven `--json` fields `_open_pr_listing()` reads (DRE-10707).
+    `--json` fields `_open_pr_listing()` reads (DRE-10707). Only our own are
+    answered (`card_pr.ours`); one that does not say fails the listing.
 
     Origin (2026-12-14): DeltaSolv had 22 approved pull requests red on a
     failure its `main` had already fixed, and a person re-ran them one at a
@@ -18975,15 +18976,16 @@ def _every_open_pr(step: str, *, whole_threads: bool = True) -> list[dict] | Non
             "pr", "list", "--repo", REPO, "--state", "open",
             "--limit", str(OPEN_PR_LISTING_CEILING),
             "--json", "number,headRefName,headRefOid,baseRefName,"
-            "mergeStateStatus,isDraft,comments",
+            "mergeStateStatus,isDraft,comments,isCrossRepository",
         ) or "[]")
         if not isinstance(prs, list):
             raise ValueError(f"the listing is {type(prs).__name__}, not a list")
+        listed, prs = len(prs), [pr for pr in prs if card_pr.ours(pr)]
     except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
         _write_failures.append(f"{step}: PR listing failed: {e}")
         print(f"ERROR: {step}: PR listing failed: {e}", file=sys.stderr)
         return None
-    if len(prs) >= OPEN_PR_LISTING_CEILING:
+    if listed >= OPEN_PR_LISTING_CEILING:
         print(
             f"WARNING: {step}: the open pull-request listing came back at its "
             f"ceiling of {OPEN_PR_LISTING_CEILING} — gh lists newest first, "
@@ -18999,7 +19001,8 @@ def _open_pr_listing() -> list[dict] | None:
     """The newest thirty open pull requests, read ONCE per sweep.
 
     Lifted verbatim out of `recover_crashed_reviews()` (DRE-3435): same repo,
-    same `--state open --limit 30`, the same seven `--json` fields, and the
+    same `--state open --limit 30`, the same `--json` fields and
+    `isCrossRepository`, which keeps only our own (`card_pr.ours`), and the
     same failure path — a failed listing records the same `crashed-review
     recovery: PR listing failed: …` line on the fail-loudly rail, prints it,
     and answers **None** rather than `[]`, so no caller can mistake unreadable
@@ -19037,12 +19040,17 @@ def _open_pr_listing() -> list[dict] | None:
         prs = json.loads(_gh_as_reader(
             "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
             "--json", "number,headRefName,headRefOid,baseRefName,"
-            "mergeStateStatus,isDraft,comments",
+            "mergeStateStatus,isDraft,comments,isCrossRepository",
         ) or "[]")
+        crowded = card_pr.full(prs, 30)
+        prs = [pr for pr in prs if card_pr.ours(pr)]
     except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
         _write_failures.append(f"crashed-review recovery: PR listing failed: {e}")
         print(f"ERROR: crashed-review recovery: PR listing failed: {e}", file=sys.stderr)
         return None
+    if crowded:
+        print("WARNING: the newest 30 open pull requests are not all our own, "
+              f"so only {len(prs)} were read and older ones of ours were not")
     _read_whole_threads(prs)
     _pr_listing = prs
     return prs
@@ -22667,7 +22675,8 @@ class _RepairSettleOps:
             _degrade("repair settle", "the open pull requests", e,
                      then=_SETTLE_DEGRADE_THEN)
             return None
-        own = self._own("the open pull requests", listing, 100)
+        own = self._own("the open pull requests", listing,
+                        lambda prs: card_pr.every_own(prs, 100))
         self._refs = None if own is None else [pr.get("headRefName") or "" for pr in own]
         return self._refs
 
@@ -22708,14 +22717,17 @@ class _RepairSettleOps:
         self._runs[workflow_name] = runs
         return runs
 
-    def _own(self, what: str, listing, limit: int = 30):
-        """The pull requests of a listing that are our own, or None."""
+    def _own(self, what: str, listing, keep=card_pr.our_own):
+        """The pull requests of a listing that are our own, or None. A listing
+        that answered and still does not say turns the sweep red: it does not
+        clear by itself the way a failed read does."""
         if not isinstance(listing, list):
             return None
         try:
-            return card_pr.our_own([pr for pr in listing if isinstance(pr, dict)], limit)
+            return keep([pr for pr in listing if isinstance(pr, dict)])
         except card_pr.PrLookupError as e:
-            _degrade("repair settle", what, e, then=_SETTLE_DEGRADE_THEN)
+            _read_failures.append(f"repair settle: {what}: {e}")
+            print(f"ERROR: repair settle: {what}: {e}", file=sys.stderr)
             return None
 
     def _settle_json(self, what: str, *args: str):
