@@ -3597,16 +3597,22 @@ def render_markdown() -> str:
     w('        default: ""')
     w("")
     w("permissions:")
-    w("  contents: read")
+    w("  id-token: write")
+    w("  contents: write")
     w("  checks: read")
     w("  actions: write")
     w("  deployments: write")
+    w("  pull-requests: read")
     w("```")
     w("")
     w(
-        "Those four are the least a run starts with: what the waiting and "
-        "planning jobs ask for. The release job needs more, and the full stub "
-        "is in `standards/release-train.md`."
+        "The waiting and planning jobs ask for `contents: read`, `checks: "
+        "read`, `actions: write` and `deployments: write`, and a stub that "
+        "grants less than those four starts no run. The release job declares "
+        "no rights of its own, so it holds everything the stub grants, and it "
+        "uses the rest: `contents: write` pushes the tag, for one. The jobs "
+        "and secrets that complete the stub are in "
+        "`standards/release-train.md`."
     )
     w("")
     w(
