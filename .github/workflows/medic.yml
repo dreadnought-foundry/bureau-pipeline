@@ -2209,6 +2209,8 @@ jobs:
           TARGET: ${{ steps.target.outputs.target }}
           # env, not inline (DRE-1996): the run name is agent-influenced text.
           FAILED_WORKFLOW: ${{ github.event.workflow_run.name }}
+          # The calling file titles a check for its pull request (DRE-13652).
+          RUN_TITLE: ${{ github.event.workflow_run.display_title }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
           cd .bureau-pipeline
@@ -2223,7 +2225,7 @@ jobs:
           fi
           CARD=""
           if [[ "$TARGET" =~ ^DRE-[0-9]+$ ]]; then CARD="$TARGET"; fi
-          python3 scripts/private_fix.py quiet-medic --repo "$REPO" --workflow "$FAILED_WORKFLOW" \
+          python3 scripts/private_fix.py quiet-medic --repo "$REPO" --workflow "$FAILED_WORKFLOW" --title="$RUN_TITLE" \
             --event "$TRIGGER_EVENT" --branch "$HEAD_BRANCH" --default-branch "$DEFAULT_BRANCH" \
             --sha "$HEAD_SHA" --card "$CARD" --log "${RUNNER_TEMP:-/tmp}/medic-target-log.txt" \
             --run-url "$RUN_URL" --words "$WORDS" --report medic-report.md \

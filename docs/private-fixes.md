@@ -15,8 +15,9 @@ and a link to the run.
   fix.
 
 While the pull request is open, a refused check, a red test or a conflict with `main` files one card
-in Intake for each version.
-After a merge, a review that asked for changes files one too. Each asks a person and names no finding.
+in Intake. The card stands until it is closed, and a note on the pull request names each version.
+After a merge, a review that asked for changes or never finished files one too. Each asks a person
+and names no finding.
 
 An approval keeps two lines that something else reads: an accepted proof row and a provisional part.
 Each stays only when the pull request's own change adds what it quotes, and without the reason. The

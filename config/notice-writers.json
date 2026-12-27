@@ -340,7 +340,7 @@
         "<repo>: review never finished on #<pr> after it merged — <card>",
         "<repo>: polish findings on #<pr> — <card>",
         "<repo>: a person reads the review of #<pr> after it merged — <card>",
-        "<repo>: a person changes #<pr> at <sha> — <card>"
+        "<repo>: a person changes #<pr> — <card>"
       ],
       "disposition": "kept",
       "reason": "work: the follow-up card a merged pull request's requested changes, or its review that never finished, are filed as in Intake (review_follow_up.file, DRE-10717); in a prelaunch repo whose critic sorted its findings, the ones under Polish go on a second card in Intake, labeled polish-list, which waits on the project's polish list (DRE-10842); for a review that shows no findings, a card with fixed words asks a person to read it, or to change the pull request while it is open (DRE-13620)"
