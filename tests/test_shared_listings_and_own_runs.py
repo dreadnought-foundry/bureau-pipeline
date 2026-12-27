@@ -84,14 +84,18 @@ def test_an_unclear_listing_is_unread_and_heard(monkeypatch, name, said):
     assert len(reconcile._write_failures) == 1
 
 
+def test_the_newest_thirty_are_the_newest_thirty_of_ours(monkeypatch, capsys):
+    others = [row(500 + n, OTHER) for n in range(60)]
+    asked = answer(monkeypatch, *others, *[row(n, OURS) for n in range(40, 0, -1)])
+    assert [pr["number"] for pr in reconcile._open_pr_listing()] == list(range(40, 10, -1))
+    assert asked[0][asked[0].index("--limit") + 1] == "100"
+    assert "WARNING" not in capsys.readouterr().out
+
+
 def test_the_newest_thirty_say_when_ours_may_be_past_the_end(monkeypatch, capsys):
-    answer(monkeypatch, row(7, OURS), *[row(500 + n, OTHER) for n in range(29)])
+    answer(monkeypatch, row(7, OURS), *[row(500 + n, OTHER) for n in range(99)])
     assert [pr["number"] for pr in reconcile._open_pr_listing()] == [7]
     assert "WARNING" in capsys.readouterr().out
-    reconcile.reset_sweep_cards()
-    answer(monkeypatch, *[row(500 + n, OURS) for n in range(30)])
-    assert len(reconcile._open_pr_listing()) == 30
-    assert "WARNING" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("said, moves", [(OTHER, 0), (OURS, 1)])
@@ -104,8 +108,11 @@ def test_a_hand_built_card_moves_only_on_one_that_counts(monkeypatch, said, move
 
 @pytest.mark.parametrize("said, repaired", [(OTHER, True), (OURS, False)])
 def test_a_frozen_card_is_held_back_only_by_one_that_counts(monkeypatch, said, repaired):
-    answer(monkeypatch, row(7, said, branch=f"agent/{planning.DRE_2415}-something"))
-    board = planning._Board([planning._frozen_card()], prs=reconcile._open_pr_listing())
+    # Behind more than thirty newer ones that don't count.
+    asked = answer(monkeypatch, *[row(500 + n, OTHER, branch=f"other/{n}") for n in range(130)],
+                   row(7, said, branch=f"agent/{planning.DRE_2415}-something"))
+    board = planning._Board([planning._frozen_card()], prs=reconcile._every_open_pr("a step"))
+    assert asked[0][asked[0].index("--limit") + 1] == str(reconcile.OPEN_PR_LISTING_CEILING)
     assert bool(board.run(reconcile.repair_frozen_planning_holds)) is repaired
 
 
