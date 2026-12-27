@@ -605,6 +605,18 @@ def test_a_human_parked_card_is_never_refreshed():
     assert len(_compare_reads(state)) == 1, "the price of reading the gate late"
 
 
+@pytest.mark.parametrize("case", ["private", "card-unread"])
+def test_a_private_fix_red_on_mains_fault_is_refreshed_like_any_other(case):
+    """DRE-13652: no agent works on it, and a refresh sends none."""
+    import private_fix
+
+    full = f"🔎 QA Critic — VERDICT: APPROVE @{HEAD}\n\nfine"
+    pr = _pr(comments=[{"author": {"login": "agent-bureau-qa-bot"}, "createdAt": "2026-09-01T00:00:00Z",
+                        "body": private_fix.shorten(full, case, "")}])
+    with patch.object(reconcile, "_ask_a_person", side_effect=AssertionError("nobody is asked")):
+        assert len(_sweep(_state([pr]))["puts"]) == 1
+
+
 def test_an_unreadable_compare_is_unevaluated_never_refreshed():
     """ACCEPTANCE (DRE-2034): a 403/502 is not "nothing to do" — skip, record,
     never act on fabricated data."""

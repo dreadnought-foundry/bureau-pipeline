@@ -310,6 +310,19 @@ def test_each_case_says_honestly_what_it_is(word):
     assert not pf.findings_withheld(_verdict(word))
 
 
+@pytest.mark.parametrize("case", pf.CASES[1:])
+def test_only_the_pipeline_puts_a_mark_in_its_place(tmp_path, monkeypatch, case):
+    monkeypatch.setattr(pf, "case_of", lambda *a: pf.ORDINARY)
+    path = tmp_path / "c.md"
+    path.write_text(pf.shorten(f"🔎 QA Critic — VERDICT: APPROVE @{SHA}\n", case, RUN) + REASON, encoding="utf-8")
+    was = path.read_text(encoding="utf-8")
+    assert pf.mark_of(was) == case
+    assert pf.main(["shorten", "--repo", "o/r", "--pr", "1", "--card", "", "--file", str(path),
+                    "--run-url", RUN, "--settled", pf.ORDINARY]) == 0
+    now = path.read_text(encoding="utf-8")
+    assert pf.mark_of(now) == "" and now.replace("`", "") == was
+
+
 def test_an_ordinary_comment_is_left_byte_for_byte(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(pf, "read_pull", lambda repo, pr: PULL)
     monkeypatch.setenv("PRIVATE_CASE", "no")
@@ -361,6 +374,7 @@ def github(monkeypatch):
     monkeypatch.setattr(pf, "read_pulls_of_branch", lambda repo, b: said["branch"])
     monkeypatch.setattr(pf, "read_pulls_of_commit", lambda repo, sha: said["commit"])
     monkeypatch.setattr(pf, "read_commit", lambda repo, sha: said["message"])
+    monkeypatch.setattr(pf, "read_pull", lambda repo, pr: said.get(int(pr)))
     monkeypatch.setattr(pf, "read_card", lambda card: said["card"])
     monkeypatch.setattr(pf.time, "sleep", lambda s: None)
     monkeypatch.setattr(pf, "WAITS", ())
@@ -432,12 +446,43 @@ def test_a_settling_step_that_failed_means_it_cannot_tell(env, want):
 
 
 @pytest.mark.parametrize("workflow, want", [
-    ("QA Review", "pull-unread"), ("Verify", "pull-unread"), ("agent fix", "pull-unread"),
+    ("QA Review", "run-unnamed"), ("Verify", "run-unnamed"), ("agent fix", "run-unnamed"),
     ("Agent Task", "no"), ("Nightly Watch", "no")])
 @pytest.mark.parametrize("card", ["", "DRE-1"])
 def test_a_check_started_by_hand_belongs_to_a_pull_request_nobody_named(github, workflow, want, card):
     assert pf.decide_run("o/r", event="workflow_dispatch", branch="main", default="main", sha=SHA,
                          card=card, workflow=workflow) == want
+
+
+@pytest.mark.parametrize("pull, card, want", [
+    (OPEN, CARD, "no"), ({**OPEN, "title": WORDS}, CARD, "private"),
+    (OPEN, {**CARD, "title": WORDS}, "private"), (OPEN, None, "card-unread"),
+    (OPEN, pf.NO_SUCH_CARD, "card-missing"), (None, CARD, "pull-unread")])
+@pytest.mark.parametrize("workflow", ["Agent Fix", "QA Review"])
+@pytest.mark.parametrize("event", ["workflow_dispatch", "issue_comment"])
+def test_the_runs_title_names_its_pull_request(github, workflow, event, pull, card, want):
+    github.update({12: pull, "card": card})
+    assert pf.decide_run("o/r", event=event, branch="main", default="main", sha=SHA, card="",
+                         workflow=workflow, title=f"{workflow} #12") == want
+
+
+@pytest.mark.parametrize("title", [
+    "", "Agent Fix", "Agent Fix #", "Agent Fix #0", "Agent Fix #12 again", "see Agent Fix #12",
+    "Agent Fix #12\n", "QA Review #12", "#12"])
+def test_any_other_title_names_none(github, title):
+    github[12] = OPEN
+    assert pf.decide_run("o/r", event="workflow_dispatch", branch="main", default="main", sha=SHA,
+                         card="", workflow="Agent Fix", title=title) == "run-unnamed"
+
+
+@pytest.mark.parametrize("case, says", [
+    (pf.CARD_UNREAD, "The card couldn't be read"), (pf.PULL_UNREAD, "The pull request couldn't be read"),
+    (pf.CARD_MISSING, "names doesn't exist"), (pf.RUN_UNNAMED, "doesn't name its pull request")])
+def test_the_medics_fixed_words_say_which_it_was(tmp_path, case, says):
+    report, question = tmp_path / "r.md", tmp_path / "q.json"
+    pf.quiet_medic(case, RUN, report=report, question=question, choices=tmp_path / "none.json")
+    for text in (report.read_text(), json.loads(question.read_text())["finding"]):
+        assert says in text and "Private fix" not in text
 
 
 # --- a card that doesn't exist ---------------------------------------------------------
