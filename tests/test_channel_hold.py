@@ -1112,6 +1112,8 @@ class TestEveryOutcome:
             pc.OUTCOME_UNIT_RED: ch.FIX,
             pc.OUTCOME_UNIT_NOT_FINISHED: ch.WAIT,
             pc.OUTCOME_UNIT_UNPROVEN: ch.RERUN,
+            pc.OUTCOME_WENT_BACK: ch.PERSON,
+            pc.OUTCOME_HOLD_UNREAD: ch.RERUN,
         }
 
     def test_the_contract_constants(self):

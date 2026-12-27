@@ -281,12 +281,14 @@ harness run, and its conclusion is the suite's: a red suite reads
 | `harness-run-not-on-main` | a run whose branch is not `main` (before DRE-4149, a PR-head run); it proved a commit that is not on the trunk. Since DRE-6993 such a run no longer starts the promotion, so this receipt is no longer written | nothing — it was never a candidate |
 | `harness-cancelled-by-newer-push` | displaced by a merge train; never started | nothing — it advances when the trunk quietens |
 | `harness-failed` | the harness went red on this commit | a red trunk; the medic and `red-main-repair.yml` own it |
-| `channel-held` | `CHANNEL_HOLD` is set | clear the variable when the hold is done |
+| `channel-held` | `CHANNEL_HOLD` is set; a go-back sets it too, and its text then says who put `stable` back and why | clear the variable when the hold is done — after a go-back, once the fix is on `main` |
+| `channel-hold-unreadable` | `CHANNEL_HOLD` could not be read after five tries, so whether a person paused the channel is unknown and nothing moved | nothing to clear — run Promote Channel again |
+| `by-hand-went-back` | a person put `stable` back to a commit it had been on, and automatic promotion is held | read the reason; once the fix is on `main`, clear `CHANNEL_HOLD` — see "Putting the channel back" below |
 | `harness-blocked-by-sandbox` | the harness never judged this commit — its own sandbox (reconcile/merge-gate/linear-sync) failed first | nothing proven either way; the next run re-proves this trunk |
 | `harness-blocked-by-github-queue` | GitHub left a sandbox run queued with no jobs, and it stayed stuck through the harness's two re-runs (DRE-6147) | nothing proven either way; GitHub's queue, not the code — the next run re-proves this trunk |
 | `harness-inconclusive` | rate-limited: GitHub refused the harness for a rate limit that outlasted its wait, and no scenario failed for real (DRE-9068). The stamp leads `harness blocked: GitHub rate limit` | nothing proven either way and not a red trunk — re-run the harness once the limit resets, or let the next push re-prove the trunk |
 | `no-harness-stamp` | no green `integration-harness` status on this sha | fail-closed by design; check the harness run |
-| `not-ahead-of-channel` | already there, or behind | nothing — the channel never moves backwards |
+| `not-ahead-of-channel` | already there, or behind | nothing — a promotion never moves the channel backwards, forced or not |
 | `by-hand-promoting` | a person promoted a commit the harness had already proved | nothing — the run records who, when and why |
 | `by-hand-forced-promoting` | a person promoted PAST the harness, the agent-bureau mirror check (DRE-6496) or the commit's own unit suite (DRE-6968), with a reason on the run; the warning names the mirror or unit-suite result it overrode | read the reason; the commit is on the channel unproven |
 | `by-hand-candidate-not-on-main` | the named sha is not reachable from `main` | name a merged commit; a green PR head is not one |
@@ -307,7 +309,8 @@ console's Train Yard can see the pipeline beside every other train
 (`scripts/channel_record.py`). Every main or by-hand run records one
 release-train decision under the `pipeline-channel` surface: `release` when
 `stable` moved, `no-op` when it already carried the candidate
-(`not-ahead-of-channel`), and `held` for every other outcome above, with the
+(`not-ahead-of-channel`), and `held` for every other outcome above — a
+go-back records `no-op` with the train's own code, `rolled-back` — with the
 gating run and its failing scenarios in the reason. Each tag move also posts
 one `release` deployment to the `pipeline-channel` environment, versioned
 `stable@<short sha>` and carrying `from_sha` / `to_sha`. Both are
@@ -373,7 +376,8 @@ what proves a commit, and `bureau-harness` is deliberately the one repo kept
 off the channel so promotion can never validate itself — so force is scoped to
 the proof alone:
 
-- the **ancestry rail**: `stable` still cannot move backwards, forced or not;
+- the **ancestry rail**: `stable` still cannot move backwards, forced or not
+  (putting it back is its own act, below);
 - the **hold**: `CHANNEL_HOLD` is a standing instruction not to advance the
   channel, and a by-hand promote does not talk over it;
 - the **trunk check**: the candidate must be reachable from `main`.
@@ -394,7 +398,67 @@ The push is made with the bot App token on this route too, so
 `release-gate.yml` fires and validates the move exactly as it does an
 automatic one. The `promote-channel` concurrency group is declared at workflow
 level, so a person and the automatic mover queue for the ref rather than race
-for it.
+for it. A go-back cancels the promotion that is running instead of waiting.
+
+### Putting the channel back
+
+When a version `stable` moved to turns out to be bad, a person can put the
+channel back in a minute or two, without a revert and without running the proof
+again. First ask what it would undo. This moves nothing, and with no `sha` it
+only lists the last few commits `stable` was on:
+
+```bash
+gh workflow run promote-channel.yml \
+  --repo dreadnought-foundry/bureau-pipeline \
+  -f go_back=check -f sha=<earlier-sha> \
+  -f reason="<why>"
+```
+
+Then do it:
+
+```bash
+gh workflow run promote-channel.yml \
+  --repo dreadnought-foundry/bureau-pipeline \
+  -f go_back=yes -f sha=<earlier-sha> \
+  -f reason="<why>"
+```
+
+Run the check first: a `yes` cancels a promotion that is running, even when it
+then refuses. One a bot started cancels nothing. If the run itself ends canceled, a newer one took its place in
+the queue; run it again.
+
+Both print the merged changes it undoes and the workflow files that change
+back. The reason is printed in the run's log, which anybody can read. A run
+already going when the tag moves may fail once, because its workflow file is
+the newer one and its next job reads the older scripts; the run after it is
+whole. Whether a change needs newer data than the older version can read is
+recorded nowhere in this repository, and the run says so rather than guess.
+
+A `yes` that is refused goes red. A `check` prints the same refusal and stays
+green, because a no is its answer. The run refuses a bot login (a bot's re-run
+of a person's run included), an empty reason, a commit not on `main`, the
+commit `stable` is on, one ahead of it, and one the `pipeline-channel` release
+records (the newest 500) do not show `stable` on. A record it cannot read is a refusal too.
+`force` is not read on this route.
+
+**Going back holds the channel.** Before it moves the tag, the run sets
+`CHANNEL_HOLD` to who put it back and why, and reads it back. If the hold
+cannot be set, nothing moves, and the run prints the command that sets it by
+hand. The one exception is a hold a person has already set, when GitHub does
+not let the run's token write the variable: the run goes on once it has read
+that hold back live, and the hold keeps that person's words alone. A crash in between leaves the old version, held. A hold already there
+keeps its words, in front of the new ones. Every promotion reads the variable
+again before it decides, so one that was queued before the go-back is held
+too. To let `stable` move again, **once the fix is on `main`**:
+
+```bash
+gh variable delete CHANNEL_HOLD --repo dreadnought-foundry/bureau-pipeline
+```
+
+The next proven commit then promotes itself. Clear it before the fix is on
+`main` and the bad version comes back. The move uses the bot App token, so
+`release-gate.yml` fires, and it is red only for a commit that reached `stable`
+by force, without a green stamp. No Linear release is written for a go-back.
 
 **Not closed by this**: making the harness resilient to the shared App bucket,
 which is the root cause of that particular instance. The two are independent —

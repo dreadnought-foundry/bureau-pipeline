@@ -166,7 +166,7 @@ is proven; the run step (`stale`) then prints one `::error::` line opening
 `channel_hold.py since`'s reading — the oldest unpromoted FIRST-PARENT
 commit's committer time, read through GitHub's API because this job's
 checkout holds no tags — never the age of `stable`'s own commit. A hold is a
-person's pause and stays green; an unread time or an unread proof is one
+person's pause and stays green; an unread hold, time or proof is one
 warning and stays green. The medic reads the marker as `channel_stale`: the
 alarm working, not a crash, so it neither retries nor diagnoses the run.
 """
@@ -253,6 +253,11 @@ OUTCOME_CANCELLED = "harness-cancelled-by-newer-push"
 OUTCOME_FAILED = "harness-failed"
 OUTCOME_NOT_MAIN = "harness-run-not-on-main"
 OUTCOME_HELD = "channel-held"
+#: The hold could not be read, so nothing moves. Apart from `channel-held`:
+#: nobody is known to have paused anything, so there is nothing to clear.
+OUTCOME_HOLD_UNREAD = "channel-hold-unreadable"
+#: What `channel_back.py hold-now` hands `--hold` when it could not read it.
+HOLD_UNREAD = "CHANNEL_HOLD could not be read just now, so nothing moves until it can"
 OUTCOME_BLOCKED = "harness-blocked-by-sandbox"
 OUTCOME_QUEUE_STALL = "harness-blocked-by-github-queue"
 #: DRE-9068: GitHub refused the harness for a rate limit, so the run proved
@@ -272,6 +277,9 @@ OUTCOME_BY_HAND_FORCED = "by-hand-forced-promoting"
 OUTCOME_FORCE_NEEDS_REASON = "by-hand-force-needs-reason"
 OUTCOME_FORCE_NOT_OPERATOR = "by-hand-force-not-operator"
 OUTCOME_NOT_ON_TRUNK = "by-hand-candidate-not-on-main"
+#: A person put the channel back (`channel_back.py`). Never this module's
+#: answer, and never a promoting outcome: nothing here moves backwards.
+OUTCOME_WENT_BACK = "by-hand-went-back"
 
 #: The mirror check's two refusals (DRE-6496). Named apart for the same reason
 #: the harness's are: "agent-bureau's mirror of this change is behind" and
@@ -488,6 +496,8 @@ def by_hand(
     # 1. The hold outranks a by-hand promote exactly as it outranks the
     #    automatic one. It is an operator saying "do not advance the channel",
     #    and `--force` is about the harness, not about that.
+    if unread_hold(hold):
+        return hold_unread(sha)
     if hold and hold.strip():
         return Decision(False, (
             f"channel HELD — not promoting {sha} by hand. Reason on record: "
@@ -629,6 +639,8 @@ def evaluate(
     #    explicit and it must say who stopped it and why — a held channel stops
     #    advancing, and the console's channel-health monitor alarms on that
     #    (DRE-6050).
+    if unread_hold(hold):
+        return hold_unread(sha)
     if hold and hold.strip():
         return Decision(False, (
             f"channel HELD — not promoting {sha}. Reason on record: "
@@ -1001,6 +1013,18 @@ def with_look_back(decision: Decision, look: LookBack | None) -> Decision:
                     decision.outcome)
 
 
+def unread_hold(hold: str | None) -> bool:
+    return (hold or "").strip() == HOLD_UNREAD
+
+
+def hold_unread(sha: str) -> Decision:
+    """The refusal both routes give when the hold could not be read."""
+    return Decision(False, (
+        f"not promoting {sha}: {HOLD_UNREAD}. Whether a person paused the "
+        f"channel is unknown. Run Promote Channel again."
+    ), OUTCOME_HOLD_UNREAD)
+
+
 class Staleness(NamedTuple):
     """Is the channel stale (DRE-10930)? `level` is what the run step prints
     the line as — `error` (stale: the run fails), `warning` (something it
@@ -1036,10 +1060,14 @@ def staleness(
     `stable` is behind `main`, the held-since time is more than
     `STALE_AFTER_HOURS` before `now`, and nothing newer than `stable` is
     proven. A deliberate hold is a person's pause, never an alarm; an unread
-    time or an unread proof is never a stale channel, only a warning.
+    hold, time or proof is never a stale channel, only a warning.
     """
     if promote:
         return Staleness(False, "", f"not stale: this run moved {CHANNEL}.")
+    if outcome == OUTCOME_HOLD_UNREAD or unread_hold(hold):
+        return Staleness(False, "warning", (
+            f"CHANNEL_HOLD could not be read, so whether {CHANNEL} is paused or "
+            f"stale is unknown; an unread hold is never a stale channel."))
     if (hold or "").strip() or outcome == OUTCOME_HELD:
         return Staleness(False, "", (
             f"not stale: {CHANNEL} is held by hand ({OUTCOME_HELD}), a pause "
