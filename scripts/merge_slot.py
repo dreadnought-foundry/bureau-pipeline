@@ -64,6 +64,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import set_landing  # noqa: E402 — a set's own merge, read as its members
+
 SLOT_REF_PREFIX = "refs/bureau/merge-slot/"
 SLOT_TTL_MINUTES = 120
 
@@ -228,7 +232,8 @@ def stale_reason(record, holder_pull, now, head_first_parent) -> Optional[str]:
 def merged_prs(compare) -> list:
     """The pull request numbers a compare payload's `commits[]` merged, in
     order, each once: a first line opening `Merge pull request #<N> ` or a
-    first line ending `(#<N>)`."""
+    first line ending `(#<N>)`. A set's own merge is left out, because its
+    members' merges are in the list beside it (DRE-13521)."""
     commits = compare.get("commits") if isinstance(compare, dict) else None
     if not isinstance(commits, list):
         raise ValueError("compare payload has no commits list")
@@ -236,6 +241,8 @@ def merged_prs(compare) -> list:
     for c in commits:
         message = ((c or {}).get("commit") or {}).get("message") or ""
         first = message.split("\n", 1)[0].rstrip("\r")
+        if set_landing.is_sets_merge(message, (c or {}).get("parents")):
+            continue
         m = _MERGE_PR.match(first) or _SQUASH_PR.search(first)
         if m:
             n = int(m.group(1))

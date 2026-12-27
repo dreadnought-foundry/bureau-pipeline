@@ -695,8 +695,9 @@ class Sets:
         state, red = self._checks(tip)
         if state == "waiting":
             if self._late(pull):
-                self._go_alone(members[0], self._too_long())
-                return self._drop(pull, self._too_long().rstrip("."), members[1:])
+                why = f"{self._too_long()} It was {self._waited_for(tip)}."
+                self._go_alone(members[0], why)
+                return self._drop(pull, why.rstrip("."), members[1:])
             return {"set": "waiting", "reason": "its checks have not all finished"}
         if state == "red":
             return self._split(pull, members, red)
@@ -745,6 +746,25 @@ class Sets:
             return "waiting", []
         return "red", sorted({c.get("name") or "a check" for c in counted
                               if (c.get("conclusion") or "") not in merge_gate.GREEN_CONCLUSIONS})
+
+    def _waited_for(self, sha: str) -> str:
+        """The checks that have not finished, by name, for the note that ends the wait."""
+        checks, runs = self._reports(sha)
+        counted, _ = merge_gate.gating_check_runs(checks, runs)
+        names = {c.get("name") or "a check" for c in counted if c.get("status") != "completed"}
+        names = names or {r.get("path") or "a run" for r in merge_gate.unfinished_runs(runs)}
+        named = ", ".join(f"`{_line(n).replace('`', '')}`" for n in sorted(names))
+        return f"still waiting for {named or 'its first check'}"
+
+    def _starts_late(self, sha: str) -> bool:
+        """Whether a check runs again on a set that was green: one that starts when a pull
+        request is marked ready. GitHub may take a moment to list it."""
+        for look in range(MOST_LOOKS):
+            if look:
+                self.pause(MARK_SECONDS)
+            if self._checks(sha)[0] == "waiting":
+                return True
+        return False
 
     def _split(self, pull: dict, members: list[Member], red: list) -> dict:
         halves = merge_set.split(members)
@@ -865,7 +885,11 @@ class Sets:
 
         GitHub holds the set's commit to the one named here, and not `main`'s. So `main` is
         read last, and again from the merge: a change that slipped in between is said on the
-        set. A lock that also asks for an up-to-date branch leaves no such moment."""
+        set. A lock that also asks for an up-to-date branch leaves no such moment.
+
+        Where the lock requires a check that starts when a pull request is marked ready,
+        GitHub refuses until it has finished. The set then waits as it did for its other
+        checks, no longer than `LONGEST_MINUTES` in all, and is merged by the next run."""
         number, tip = pull["number"], pull["head"]["sha"]
         named = ", ".join(f"#{m.number}" for m in members)
         try:
@@ -884,6 +908,8 @@ class Sets:
         except GitHubError as e:
             at = self._tip()
             refused = at == tested_on
+            if refused and self._starts_late(tip):
+                return {"set": "waiting", "reason": "a check started when it was marked ready"}
             if refused:
                 self._go_alone(members[0], "GitHub would not merge its tested set.")
             if refused or not self._on_main(tip, at):

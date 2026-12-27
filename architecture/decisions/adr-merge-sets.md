@@ -123,7 +123,9 @@ the members from the merges on `main` and finishes the rest, once each.
 - **`main` must accept a direct move by the qa-bot, or the merge of a pull request by it.**
   Nobody loosens a protection, or adds an exception to one, to make sets work. The next
   section says what happens on a protected `main`. A check that the protection requires must
-  be one that runs on the set's draft, or GitHub refuses the merge.
+  be one that runs on the set's draft, or GitHub refuses the merge. One that runs again when a
+  pull request is marked ready is waited for, 45 minutes in all from when the set was made,
+  and the note then names the check it was waiting for.
 - **Its merge gate file should pass `gate_minutes: 30`.** Deciding on four and finishing
   four takes longer than one. Every other repo keeps the 10 minutes it had. A landing that
   runs out of time is finished by the next run.
@@ -155,7 +157,9 @@ up-to-date branch closes that moment: GitHub then refuses, and the set is droppe
 slot already keeps every other merge by the gate out of it.
 
 The release notes and the repair of a red `main` read the members in place of that one merge
-(`set_landing.py`). The sweep finishes a landing that stopped partway, once per member. The
+(`set_landing.py`), and so does the merge slot. The sweep's look for a fault that `main` has
+fixed reads which checks ran on each of `main`'s own commits. There the one merge alone is
+right: no check ran on `main` for the members below it. The sweep finishes a landing that stopped partway, once per member. The
 critic doesn't review the set's own pull request: every member had its own review.
 
 What the trial must show on a protected `main`: the merge happens at exactly the tested
