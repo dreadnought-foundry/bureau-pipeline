@@ -19195,7 +19195,14 @@ LOG_UNREAD = "log-unread"
 
 def _failed_log(run_id: str) -> str | None:
     """The log of the failed steps of the run's newest attempt, or None when it
-    could not be read."""
+    could not be read.
+
+    What it costs, weighed: one download of the failed jobs' logs for each run
+    asked about, in each pass that still finds it. Only a review or a Verify run
+    that failed at an open pull request's newest commit is asked about, after
+    every cheaper guard, so an ordinary pass downloads none. The line that
+    names a lost sign-in is printed to the log and nowhere else, so the run's
+    record and its checks can't answer instead."""
     out, detail = _actions_read(("run", "view", run_id, "--repo", REPO, "--log-failed"))
     if detail is not None:
         print(f"lost-sign-in: the log of run {run_id} could not be read ({detail})")

@@ -242,6 +242,7 @@ import hold  # noqa: E402
 import out_of_memory  # noqa: E402
 import pipeline_act  # noqa: E402
 import plan_restart  # noqa: E402
+import private_fix  # noqa: E402 — the name of a titled run
 from routing_verdict import HAND_BUILT_LABEL  # noqa: E402
 import runner_service  # noqa: E402
 import stream_watchdog  # noqa: E402
@@ -318,8 +319,9 @@ RULE_REVIEW = "review-sign-in-rerun"
 RULE_REVIEW_LOST = "review-sign-in-lost"
 
 # The only workflows that rule starts again, by the exact names of their calling
-# stubs, compared the way PLAN_WORKFLOW is. A list and never a pattern: nothing
-# that releases, deploys or writes to a live system can come to match it.
+# stubs, compared the way PLAN_WORKFLOW is, but without a titled run's number. A
+# list and never a pattern: nothing that releases, deploys or writes to a live
+# system can come to match it.
 REVIEW_WORKFLOWS = frozenset({"qa review", "verify"})
 
 # The two events the superseded rule reads. A `push` run on the default branch
@@ -589,17 +591,25 @@ def review_starts_again(*, rotation: bool, workflow, attempt, event: str,
     request started, is left to the sweep."""
     head, tip = (head_sha or "").strip(), (tip_sha or "").strip()
     return bool(
-        rotation and str(workflow or "").strip().lower() in REVIEW_WORKFLOWS
+        rotation and private_fix.untitled(workflow).lower() in REVIEW_WORKFLOWS
         and str(attempt or "").strip() == "1"
         and (event or "").strip() == SUPERSEDED_PR_EVENT and head and head == tip)
 
 
-def lost_sign_in_refusal(attempt) -> str:
-    """Why a review or a tester's run that lost its sign-in is not started."""
-    if str(attempt or "").strip() == "1":
-        return ("it lost its sign-in, and the commit its pull request stands at could "
-                "not be read, so nothing was started")
-    return "it was started again once already, and it lost its sign-in again"
+def lost_sign_in_refusal(attempt, event: str) -> str:
+    """Why a review or a tester's run that lost its sign-in is not started: the
+    first of `review_starts_again`'s conditions that it didn't meet. A pull
+    request that moved on is refused earlier, by the superseded rule."""
+    number = str(attempt or "").strip()
+    if not number.isdigit():
+        return ("it lost its sign-in, and which attempt it was could not be read, "
+                "so nothing was started")
+    if number != "1":
+        return "it was started again once already, and it lost its sign-in again"
+    if (event or "").strip() != SUPERSEDED_PR_EVENT:
+        return "it lost its sign-in, and no pull request started it, so it is left to the sweep"
+    return ("it lost its sign-in, and the commit its pull request stands at could "
+            "not be read, so nothing was started")
 
 
 def rotation_spent(bodies, run_id) -> bool:
@@ -1688,7 +1698,7 @@ def _decide_cli(args) -> int:
     if (rotation and card and facts is not None and is_plan_workflow(args.workflow)
             and _attempt(args.run_attempt) in (1, 2)):
         thread = rotation_thread(card, thread)
-    lost = rotation and str(args.workflow or "").strip().lower() in REVIEW_WORKFLOWS
+    lost = rotation and private_fix.untitled(args.workflow).lower() in REVIEW_WORKFLOWS
     decision = decide(
         parked_because=parked,
         execution=execution_from_log(log_text),
@@ -1718,7 +1728,7 @@ def _decide_cli(args) -> int:
         review_again=review_starts_again(
             rotation=rotation, workflow=args.workflow, attempt=args.run_attempt,
             event=args.event, head_sha=args.head_sha, tip_sha=args.tip_sha),
-        review_lost=lost_sign_in_refusal(args.run_attempt) if lost else "",
+        review_lost=lost_sign_in_refusal(args.run_attempt, args.event) if lost else "",
     )
     which = tip_branch(args.event, args.branch, args.default_branch,
                        args.head_repository, args.repository)
