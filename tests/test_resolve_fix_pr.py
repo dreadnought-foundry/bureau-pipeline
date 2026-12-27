@@ -90,7 +90,9 @@ class TheStepDelegatesTest(unittest.TestCase):
     def test_it_keeps_its_id_and_condition(self):
         step = _step()
         self.assertEqual(step.get("id"), "pr")
-        self.assertEqual(step.get("if"), "steps.decision.outputs.start != 'skip'")
+        # A private fix gets no fixer, so the job stops before it (DRE-13620).
+        self.assertEqual(step.get("if"), "steps.decision.outputs.start != 'skip' "
+                                         "&& steps.private.outputs.case == 'no'")
 
 
 class TheScriptFileTest(unittest.TestCase):

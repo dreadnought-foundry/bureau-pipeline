@@ -43,10 +43,20 @@ case "$2" in
 esac
 exit 0
 """
-LINEAR = """import os, shutil, sys
-if sys.argv[1] == "comment":
-    body = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--body-file="))
-    shutil.copy(body, os.path.join(os.environ["SAID"], "card.md"))
+#: The real module, whose words other scripts read, with its two ways out closed.
+LINEAR = """
+
+def gql(*_args, **_kwargs):
+    raise RuntimeError("a test reached for Linear")
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "comment":
+        import shutil
+
+        body = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--body-file="))
+        shutil.copy(body, os.path.join(os.environ["SAID"], "card.md"))
+    sys.exit(0)
 """
 TAKE = """
 
@@ -65,7 +75,10 @@ def pipeline(tmp_path_factory):
         if f.suffix in (".py", ".sh"):
             shutil.copy(f, made / "scripts" / f.name)
     (made / "config").symlink_to(ROOT / "config")
-    (made / "scripts" / "linear_ops.py").write_text(LINEAR)
+    linear = made / "scripts" / "linear_ops.py"
+    text = linear.read_text()
+    assert text.count('\nif __name__ == "__main__":') == 1
+    linear.write_text(text.replace('\nif __name__ == "__main__":', LINEAR + '\n\nif __name__ == "__main__":'))
     snapshot = made / "scripts" / "card_snapshot.py"
     text = snapshot.read_text()
     snapshot.write_text(text.replace('\nif __name__ == "__main__":', TAKE + '\n\nif __name__ == "__main__":'))
@@ -192,6 +205,24 @@ def test_a_failed_script_gives_the_short_comment(world, tmp_path, who, word):
     (tmp_path / ".bureau-pipeline").symlink_to(broken)
     comment, copy = world.post(who, verdict(word), PRIVATE_CASE="no", PIPELINE_DIR=str(broken))
     assert REASON.encode() not in comment and b"VERDICT:" not in comment and copy is None
+    assert "held=true\n" in world.output.read_text()  # and the job goes red
+
+
+@pytest.mark.parametrize("who, word", VERDICTS)
+def test_a_verdict_that_was_posted_holds_nothing(world, who, word):
+    for case in ("no", "private"):
+        world.post(who, verdict(word), PRIVATE_CASE=case)
+        assert "held=true" not in world.output.read_text()
+
+
+def test_a_held_tester_verdict_fails_the_job():
+    job = yaml.safe_load((WORKFLOWS / "verify.yml").read_text())["jobs"]
+    [steps] = [j["steps"] for j in job.values() if runs_a_model(j)]
+    names = [s.get("name") for s in steps]
+    post, fails = names.index("Post verdict or neutral status"), names.index("Fail if the verdict was held back")
+    assert fails > post
+    assert f"steps.{steps[post]['id']}.outputs.held == 'true'" in steps[fails]["if"]
+    assert "exit 1" in steps[fails]["run"] and "continue-on-error" not in steps[fails]
 
 
 @pytest.mark.parametrize("who", ["critic", "tester"])
@@ -308,7 +339,13 @@ def test_a_limit_is_still_named_so_the_recovery_can_read_it(monkeypatch, capsys)
 def test_every_step_that_could_show_them_gets_the_answer(workflow, names):
     for name in names:
         assert step(workflow, name)["env"]["PRIVATE_CASE"] == "${{ steps.private.outputs.case }}"
-    settles = step(workflow, "Is this a private fix?")
+
+
+@pytest.mark.parametrize("workflow, name", [
+    ("qa-review.yml", "Is this a private fix?"), ("verify.yml", "Is this a private fix?"),
+    ("agent-fix.yml", "Is this a private fix?"), ("medic.yml", "Is the failed run a private fix's?")])
+def test_every_settling_step_has_a_time_limit_and_fails_quietly(workflow, name):
+    settles = step(workflow, name)
     assert settles["continue-on-error"] is True and settles["timeout-minutes"] == 5
 
 
@@ -477,6 +514,74 @@ def test_a_follow_up_card_never_holds_a_finding(monkeypatch, capsys, title, comm
         assert {"needs-human", "no-code"} <= set(filed[0][2]["labels"])
 
 
+NOTE = {"user": {"login": "agent-bureau-bot[bot]"}, "body": pf.reread_note(SHA),
+        "created_at": "2026-12-26T01:00:00Z"}
+
+
+@pytest.mark.parametrize("case, word, notes, files", [
+    ("private", "REQUEST_CHANGES", [], True),
+    ("card-missing", "REQUEST_CHANGES", [], True),
+    ("card-unread", "REQUEST_CHANGES", [], False),  # the sweep asks for this review again
+    ("card-unread", "REQUEST_CHANGES", [NOTE], True),  # it has, and still nobody could read it
+    ("pull-unread", "REQUEST_CHANGES", [NOTE], True),
+    ("private", "APPROVE", [], False),
+    (None, "REQUEST_CHANGES", [], False)])  # an ordinary one has its fixer
+def test_an_open_private_fix_sent_back_files_one_card_for_a_person(monkeypatch, capsys, case, word, notes, files):
+    """No fixer starts on it, so nobody else would hear of it."""
+    import review_follow_up as rf
+
+    qa, open_cards, filed = rf.DEFAULT_QA_LOGIN, {}, []
+    body = f"🔎 QA Critic — VERDICT: {word} @{SHA}\n\n{REASON}"
+    record = {"number": 1, "url": "u", "state": "OPEN", "mergedAt": None, "mergeCommit": None,
+              "headRefName": "agent/DRE-1-x", "headRefOid": SHA, "baseRefName": "main",
+              "title": "fix: x", "body": "text"}
+    monkeypatch.setattr(rf, "read_pr", lambda repo, pr: record)
+    monkeypatch.setattr(rf, "read_comments", lambda repo, pr: [
+        {"id": 1, "user": {"login": qa}, "body": pf.shorten(body, case, RUN) if case else body,
+         "created_at": "2026-12-26T00:00:00Z"}, *notes])
+    monkeypatch.setattr(pf, "read_card", lambda c: pytest.fail("the comment says it, so no card is read"))
+    monkeypatch.setattr(rf.linear_ops, "find_open", open_cards.get)
+
+    def create(named, text, **how):
+        filed.append((named, text, how))
+        open_cards[named] = "DRE-9"
+        return {"identifier": "DRE-9", "url": None}
+
+    monkeypatch.setattr(rf.linear_ops, "create_card", create)
+    posted = []
+    monkeypatch.setattr(rf, "post", lambda repo, pr, detail, act=rf.ACT: posted.append(detail))
+    for _ in range(2):  # one card while it is open, however often it is asked
+        assert rf.file("dreadnought-foundry/agent-bureau", "1", qa_login=qa, unreviewed=False) == 0
+    assert len(filed) == (1 if files else 0)
+    assert posted == []  # that act's comment means "filed after the merge"
+    assert REASON not in capsys.readouterr().out + repr(filed)
+    if not files:
+        return
+    named, text, how = filed[0]
+    assert "after it merged" not in named and "#1" in text and "not on the record" not in text
+    assert tuple(how["labels"]) == rf.PERSON_LABELS and how["lane"] == rf.LANE
+    # Merged as it stands: the open card is named, and no second one is filed.
+    record.update(state="MERGED", mergedAt="2026-12-26T02:00:00Z", mergeCommit={"oid": "d" * 40})
+    assert rf.file("dreadnought-foundry/agent-bureau", "1", qa_login=qa, unreviewed=False) == 0
+    assert len(filed) == 1 and len(posted) == 1 and "DRE-9" in posted[0]
+
+
+def test_a_failed_lookup_files_no_card_for_an_open_one(monkeypatch):
+    import review_follow_up as rf
+
+    def down(named):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(rf.linear_ops, "find_open", down)
+    monkeypatch.setattr(rf.linear_ops, "create_card", lambda *a, **k: pytest.fail("filed blind"))
+    monkeypatch.setattr(rf, "read_pr", lambda repo, pr: {
+        "number": 1, "state": "OPEN", "headRefName": "agent/DRE-1-x", "headRefOid": SHA})
+    monkeypatch.setattr(rf, "read_comments", lambda repo, pr: [
+        {"id": 1, "user": {"login": rf.DEFAULT_QA_LOGIN}, "created_at": "2026-12-26T00:00:00Z",
+         "body": pf.shorten(f"🔎 QA Critic — VERDICT: REQUEST_CHANGES @{SHA}\n\nx", "private", RUN)}])
+    assert rf.file("dreadnought-foundry/agent-bureau", "1", qa_login=rf.DEFAULT_QA_LOGIN, unreviewed=False) == 1
+
+
 def test_every_card_the_follow_up_writes_is_behind_the_question():
     text = (ROOT / "scripts" / "review_follow_up.py").read_text()
     for name in ("def file_split(", "def file("):
@@ -488,9 +593,11 @@ def test_every_card_the_follow_up_writes_is_behind_the_question():
     ("private", False, True), ("private", True, True),
     ("card-unread", False, True), ("card-unread", True, False), (None, False, False)])
 def test_the_sweep_sends_no_fixer(monkeypatch, case, conflict, blocked):
+    """An ordinary review that quotes the rule's own sentence still gets one."""
     import reconcile
 
-    full = f"🔎 QA Critic — VERDICT: REQUEST_CHANGES @{SHA}\n\n{REASON}"
+    full = (f"🔎 QA Critic — VERDICT: REQUEST_CHANGES @{SHA}\n\n{REASON}\n\n"
+            "Private fix. Details are in chat. — it says so for a skip too\n")
     monkeypatch.setattr(reconcile, "critic_comment_bodies",
                         lambda pr: ["older", pf.shorten(full, case, RUN) if case else full])
     monkeypatch.setattr(reconcile, "card_parked_for_human", lambda card: False)

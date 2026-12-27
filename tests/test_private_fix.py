@@ -131,7 +131,7 @@ def test_the_first_line_stays_and_one_sentence_follows(marker, word, content):
     assert lines[1] == "" and len(lines) == 3
     assert REASON not in short
     if word in ("APPROVE", "PASS", "SKIP"):  # nothing failed
-        assert lines[2] == "Private fix. Details are in chat."
+        assert lines[2] == "Private fix. Details are in chat. <!-- private-fix-comment: private -->"
     else:
         assert lines[2].startswith("Private fix.")
         assert RUN in lines[2] and "on your own Mac" in lines[2]
@@ -206,6 +206,82 @@ def test_each_case_says_honestly_what_it_is(word):
         assert pf.findings_withheld(short)
     assert not pf.findings_withheld(pf.shorten(_verdict(word), pf.PRIVATE, RUN))
     assert not pf.findings_withheld(_verdict(word))
+
+
+# --- the lines another reader needs ---------------------------------------------------
+
+
+@pytest.mark.parametrize("case", [pf.PRIVATE, pf.CARD_UNREAD, pf.PULL_UNREAD, pf.CARD_MISSING])
+def test_a_proof_record_is_accepted_as_with_the_full_verdict(case):
+    """The merge gate reads the acceptance off the verdict's comment."""
+    import proof_record
+    from test_proof_checker_acceptance import RECORD, acceptance, verdict
+
+    full = verdict(acceptance().replace("The card moved to Done", REASON))
+    assert REASON in full["body"]
+    record = proof_record.Record("p.md", RECORD, "")
+    assert proof_record.shortfall(record, verdict(""), ()) is not None  # it hangs on that line
+    assert proof_record.shortfall(record, full, ()) is None
+    short = pf.shorten(full["body"], case, RUN)
+    assert proof_record.shortfall(record, {**full, "body": short}, ()) is None
+    assert REASON not in short and pf.short_case(short) == case
+
+
+def test_a_provisional_part_stays_on_record_without_its_reasoning():
+    import parts_review
+
+    line = f"{parts_review.PROVISIONAL_MARK} `Notice` at `src/app/(x)/[id]/Notice.tsx` — reasoning: {REASON}"
+    short = pf.shorten(_verdict("APPROVE") + f"\n{line}\n", pf.CARD_UNREAD, RUN)
+    [kept] = parts_review.provisional_records(short)
+    assert (kept.name, kept.path) == ("Notice", "src/app/(x)/[id]/Notice.tsx")
+    assert REASON not in short
+
+
+def test_a_red_verdict_keeps_no_record_line():
+    """Its lines are findings, and nobody acts on a record in one."""
+    from test_proof_checker_acceptance import acceptance
+
+    lines = f"{acceptance()}\n🪴 part-provisional: `Notice` at `src/N.tsx` — reasoning: x\n"
+    assert len(pf.shorten(_verdict("REQUEST_CHANGES") + lines, pf.PRIVATE, RUN).splitlines()) == 3
+
+
+@pytest.mark.parametrize("name, path", [(REASON, "src/N.tsx"), ("Notice", REASON)])
+def test_a_record_line_with_prose_for_a_name_is_dropped(name, path):
+    import parts_review
+
+    line = f"{parts_review.PROVISIONAL_MARK} `{name}` at `{path}` — reasoning: x"
+    assert REASON not in pf.shorten(_verdict("APPROVE") + f"\n{line}\n", pf.PRIVATE, RUN)
+
+
+@pytest.mark.parametrize("case", [pf.PRIVATE, pf.CARD_UNREAD, pf.PULL_UNREAD, pf.CARD_MISSING])
+def test_an_ordinary_verdict_that_quotes_a_short_one_is_not_short(case):
+    """A review of this very rule quotes its sentences and its mark. Taken for a
+    private fix, it would never get a fixer."""
+    short = pf.shorten(_verdict("REQUEST_CHANGES"), case, RUN)
+    said = short.splitlines()[2]
+    for quoted in (said, f"- {said}", f"```\n{short}```", short):
+        full = f"🔎 QA Critic — VERDICT: REQUEST_CHANGES @{SHA}\n\n## For the fixing agent\n\n{quoted}\n"
+        assert not pf.is_short(full) and not pf.findings_withheld(full) and not pf.unread(full)
+    assert pf.is_short(short) and pf.short_case(short) == case
+
+
+@pytest.mark.parametrize("line", ["", REASON, "🧪 QA Verifier — a line of its own"])
+def test_an_unreadable_first_line_keeps_the_badge_of_the_check_that_wrote_it(line):
+    import merge_gate
+
+    tester = pf.shorten(f"{line}\n\nx\n", pf.PRIVATE, RUN, by="tester").splitlines()[0]
+    assert merge_gate.opens_with_marker(tester, merge_gate.VERIFIER_MARKER)
+    assert "NOT a feature rejection" in tester and "made-up" not in tester
+    critic = pf.shorten("x\n", pf.PRIVATE, RUN).splitlines()[0]
+    assert merge_gate.opens_with_marker(critic, merge_gate.CRITIC_MARKER)
+    assert "NOT a code rejection" in critic
+
+
+def test_the_hold_line_is_recognized_by_the_module_that_writes_it():
+    import held_verdict
+
+    assert held_verdict.is_footer(held_verdict.footer(SHA, "12", "1"))
+    assert not held_verdict.is_footer(held_verdict.footer(SHA) + f" · {REASON}")
 
 
 def test_an_ordinary_comment_is_left_byte_for_byte(tmp_path, monkeypatch, capsys):
