@@ -245,6 +245,19 @@ class ThePostedVerdictTest(unittest.TestCase):
                 self.assertNotIn("serious", out)
                 self.assertEqual(left, TODAY, "the check reads this file next")
 
+    def test_the_word_goes_when_its_own_script_cannot_run(self):
+        with tempfile.TemporaryDirectory() as td:
+            # Every script but this one, so only its start fails.
+            (Path(td) / "scripts").mkdir()
+            for f in (ROOT / "scripts").iterdir():
+                if f.name != "serious_word.py":
+                    (Path(td) / "scripts" / f.name).symlink_to(f)
+            (Path(td) / "config").symlink_to(ROOT / "config")
+            posted, out, left = self.post(PIPELINE_DIR=td)
+        self.assertEqual(posted.splitlines()[0], line(serious=None, content=CONTENT))
+        self.assertNotIn("serious", out)
+        self.assertEqual(left, TODAY)
+
     def test_a_comment_that_never_posted_hands_nothing_on(self):
         posted, out, _ = self.post(COMMENT_FAILS="1")
         self.assertIsNone(posted)
@@ -469,6 +482,30 @@ class TheSweepTest(unittest.TestCase):
         return {"number": 7, "headRefName": "agent/DRE-1-a-thing", "headRefOid": HEAD,
                 "mergeStateStatus": "CLEAN", "isDraft": False,
                 "comments": [regate_world.comment(regate_world.QA_BOT, first, minutes)], **over}
+
+    def setUp(self):
+        self.stage("prelaunch")
+
+    def stage(self, stage):
+        patch = mock.patch.object(reconcile.release_stage, "read_repo",
+                                  lambda repo: mock.Mock(stage=stage))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_once_the_project_is_live_the_word_changes_nothing(self):
+        self.stage("live")
+        small = self.pr(line(serious="no"))
+        self.assertEqual(self.dispatches(self.evicted_sweep(), small), 1)
+        self.assertFalse(reconcile.newest_critic_verdict_not_serious(small))
+
+    def test_a_verdict_without_the_word_costs_no_read(self):
+        def read(repo):
+            raise AssertionError("read the stage")
+        with mock.patch.object(reconcile.release_stage, "read_repo", read):
+            for first in (line(serious=None), line(serious="yes"),
+                          f"🔎 QA Critic — VERDICT: APPROVE @{HEAD}"):
+                self.assertFalse(
+                    reconcile.newest_critic_verdict_not_serious(self.pr(first)))
 
     def dispatches(self, sweep, pr, **patches):
         sent = []
