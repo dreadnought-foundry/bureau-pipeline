@@ -14456,7 +14456,7 @@ def retrigger_dead_heads() -> None:
     """
     raw = _gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
-        "--json", "number,headRefName,mergeStateStatus,headRefOid",
+        "--json", "number,headRefName,mergeStateStatus,headRefOid,isCrossRepository",
     )
     try:
         prs = json.loads(raw) if raw else None
@@ -14470,11 +14470,14 @@ def retrigger_dead_heads() -> None:
         print("dead heads: open pull request listing unreadable — "
               "re-pushing nothing this sweep")
         return
-    read = repushed = refused = dirty = 0
+    read = repushed = refused = dirty = other = 0
     for pr in prs:
         if not card_branch(pr["headRefName"]):
             continue
         read += 1
+        if pr.get("isCrossRepository") is not False:
+            other += 1  # read only our own pull requests; unsaid is not ours
+            continue
         if pr.get("mergeStateStatus") == "DIRTY":
             dirty += 1  # unstick_conflicts owns it; a re-push fires nothing
             continue
@@ -14525,6 +14528,7 @@ def retrigger_dead_heads() -> None:
     print(
         f"dead heads: read {read} open agent/* pull request(s) — "
         f"re-pushed {repushed}, refused {refused}, skipped {dirty} DIRTY"
+        + (f", {other} not our own" if other else "")
     )
 
 

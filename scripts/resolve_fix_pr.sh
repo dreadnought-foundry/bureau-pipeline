@@ -16,14 +16,20 @@ set -e
 # stops here with go=false stops the whole job. In order:
 #
 #   1. Reads the pull request once with `gh pr view`: its state, head
-#      branch, head sha, merge state, base branch, draft flag and
-#      description. The head sha goes out
+#      branch, head sha, merge state, base branch, draft flag, changed
+#      files, description and whether it comes from another repository
+#      (`isCrossRepository`). The head sha goes out
 #      as `head_sha` first, because the Report step compares it with the head
 #      after the run to tell a fix that pushed nothing from one that did. The
 #      merge state goes out beside it as `merge_state`: the thread step reads
 #      both to tell a conflict hold a push answered (DRE-10840). The
 #      base branch goes out as `base_ref` for the inherited-failure step,
 #      which used to read the pull request again for it (Stage 2 fix #21).
+#  1a. Refuses a pull request that is not our own, with go=false and one log
+#      line, before any other output is written: anything but a plain false
+#      in `isCrossRepository` is not ours, a blank included. It writes no
+#      no_work and posts nothing. A read that failed has already stopped the
+#      step in 1, so it is never taken for this refusal.
 #  1b. Refuses a proof record, a head ref `proof_dispatch.proof_record_branch`
 #      reads as `agent/DRE-<n>-proof-record`, with go=false, no_work=true
 #      and a `fix-refused:` line, in every mode and on every leg, before
@@ -492,7 +498,11 @@ set -e
 #   declaration read per non-DIRTY dispatch that reaches step 6.
 #
 PR=${PR_NUMBER}
-INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body)
+INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body,isCrossRepository)
+# The fix run reads only our own pull requests (step 1a): anything but a plain false is
+# not ours, a blank included. A read that failed has already stopped the step.
+OWN=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin).get('isCrossRepository') is False)")
+[ "$OWN" = "True" ] || { echo "not our own pull request"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
 STATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['state'])")
 BRANCH=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['headRefName'])")
 MSTATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['mergeStateStatus'])")

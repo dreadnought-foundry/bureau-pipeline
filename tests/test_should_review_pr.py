@@ -528,7 +528,8 @@ def _run_decide(comments, *, action, body_changed, sender_is_bot):
     assert "${{" not in run, "an expression this test does not expand"
     record = {"headRefName": "agent/DRE-5836-proof-record",
               "headRefOid": HEAD, "baseRefName": "main", "changedFiles": 1,
-              "additions": 1, "deletions": 0, "isDraft": False}
+              "additions": 1, "deletions": 0, "isDraft": False,
+              "isCrossRepository": False}
     with tempfile.TemporaryDirectory() as raw:
         td = Path(raw)
         (td / "bin").mkdir()

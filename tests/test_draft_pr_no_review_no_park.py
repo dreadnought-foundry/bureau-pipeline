@@ -162,7 +162,8 @@ def _run_decide(event: str, is_draft: bool) -> dict:
               "deletions": 0, "isDraft": is_draft,
               # Every field the job's one read asks for (PR_RECORD_FIELDS):
               # `state` and `baseRefOid` joined it in DRE-10717.
-              "state": "OPEN", "baseRefOid": "b" * 40}
+              "state": "OPEN", "baseRefOid": "b" * 40,
+              "isCrossRepository": False}
     with tempfile.TemporaryDirectory() as raw:
         td = Path(raw)
         (td / "bin").mkdir()
@@ -245,7 +246,7 @@ def _resolve(merge_state: str, is_draft: bool, thread: list) -> tuple[dict, str]
         (td / ".bureau-pipeline").symlink_to(ROOT)
         info = td / "pr-info.json"
         info.write_text(json.dumps({
-            "state": "OPEN", "headRefName": "agent/DRE-5600-hand-built",
+            "state": "OPEN", "isCrossRepository": False, "headRefName": "agent/DRE-5600-hand-built",
             "headRefOid": "d" * 40, "mergeStateStatus": merge_state,
             "baseRefName": "main", "isDraft": is_draft,
         }))

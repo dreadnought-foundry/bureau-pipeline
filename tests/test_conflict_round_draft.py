@@ -77,7 +77,7 @@ def run_script(td, thread, is_draft=True, head=HEAD, merge_state="DIRTY",
         os.symlink(ROOT, link)
     files = {}
     for name, payload in (
-        ("pr-info.json", {"state": "OPEN", "headRefName": branch,
+        ("pr-info.json", {"state": "OPEN", "isCrossRepository": False, "headRefName": branch,
                           "headRefOid": head, "baseRefName": "main",
                           "mergeStateStatus": merge_state, "isDraft": is_draft,
                           "files": [], "body": ""}),

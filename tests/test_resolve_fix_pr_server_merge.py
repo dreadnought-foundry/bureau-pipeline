@@ -147,7 +147,7 @@ def run(table, *, thread=(), merge_state="CLEAN", branch="agent/DRE-193-designs"
         (td / ".bureau-pipeline").symlink_to(ROOT)
         info = td / "pr-info.json"
         info.write_text(json.dumps({
-            "state": "OPEN", "headRefName": branch, "headRefOid": HEAD,
+            "state": "OPEN", "isCrossRepository": False, "headRefName": branch, "headRefOid": HEAD,
             "baseRefName": BASE_REF, "mergeStateStatus": merge_state,
             "isDraft": False, "files": [], "body": "",
         }))
