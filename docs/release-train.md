@@ -159,7 +159,7 @@ The brake is the repository variable `RELEASE_HOLD`, read the way `INTAKE_HOLD` 
 
 **DRE-4771.** Every run records ONE message per surface it decides about: a GitHub deployment plus its status, whose payload is the decision as data. The `plan` job writes it for every surface it does NOT release — held, every no-op, every refusal, all final for the run — and the `Release <surface>` job writes it for the one it does, whatever that job's own decision turns out to be; the record's `phase` says which of the two wrote it. **The shape is not restated here:** `docs/release-decision.md` is its document, rendered from `scripts/release_decision.py`, and it carries the payload field by field, the state each act maps to and the command a person's hand clears each code with.
 
-It is a REPORT, and the train is not made less reliable by it. The receipt line above is byte for byte what it was — the outcome is its own line, `release-train: [<surface>] decision recorded: …`, never appended to the line the console parses. The write never raises and never retries, so a refused one is a `decision not recorded: …` clause and the run is as green as it was. The caller's stub grants `deployments: write` for it (`standards/release-train.md`); a stub that has not been updated gets `decision not recorded: caller stub lacks deployments: write` on every run, and the tag stays the only record a release or its recovery depends on.
+It is a REPORT, and the train is not made less reliable by it. The receipt line above is byte for byte what it was — the outcome is its own line, `release-train: [<surface>] decision recorded: …`, never appended to the line the console parses. The write never raises and never retries, so a refused one is a `decision not recorded: …` clause and the run is as green as it was. The caller's stub grants `deployments: write` for it (`standards/release-train.md`); a stub that doesn't has no train at all, because the plan job asks for it and GitHub refuses the whole run at startup. The tag stays the only record a release or its recovery depends on.
 
 **Three runs are deliberately not recorded**, because none decides anything per surface. The first is a run whose triggering CI run did not conclude `success`: the train no-ops in the plan job's own shell with an empty matrix, before any surface is read, and the Record already holds that CI run's own failure. The second is the `channel` command `promote-channel.yml` runs — it prints where the channel stands and promotes it, and it is not a train run. The third is a dispatch naming `rollback_to` with no `surface` (DRE-10627): it names no surface to decide about, so the plan prints the refusal naming both inputs and exits 1 before any surface is read.
 
@@ -210,8 +210,13 @@ on:
         default: ""
 
 permissions:
+  contents: read
+  checks: read
   actions: write
+  deployments: write
 ```
+
+Those four are the least a run starts with: what the waiting and planning jobs ask for. The release job needs more, and the full stub is in `standards/release-train.md`.
 
 `workflows: ["CI"]` is the `name:` of the caller's CI workflow, and `branches: [main]` is the branch that CI ran on. On that event the reusable workflow reads the commit from `github.event.workflow_run.head_sha` and proceeds only when `github.event.workflow_run.conclusion` is `success`; a CI run that concluded anything else is a `no-op` that says so, and the commit waits for the repair the medic files. The schedule and the hand dispatch read the head of the branch at that moment, as before.
 
@@ -223,7 +228,7 @@ Which check runs on the commit COUNT is decided in one place — `merge_gate.gat
 
 **DRE-3559.** A run that no-ops on the spacing names the minute the next release may be cut; one that no-ops on the window names the window's next open. Neither is a trigger, so the run re-arms itself: it dispatches the caller's own stub once, `gh workflow run <stub> -f not_before=<UTC minute>`, under the train's own `github.token` — which is why the stub grants `actions: write` and declares the `not_before` dispatch input. The re-armed run's `wait` job sleeps until that minute, never longer than the largest `spacing_minutes` among the `auto: true` surfaces plus 2 minutes (at most 60), and then the ordinary decision runs — green-at-SHA, the spacing, the window and the brake, nothing bypassed. A minute further away than that bound is not re-armed: a sleeping run holds a runner the whole time, and the line says the next CI completion or the stub's own morning cron wakes the train instead.
 
-The no-op's line gains one clause: `— re-armed for HH:MM PT`, `— re-armed for HH:MM PT (already waiting: <run>)` when a run is already armed for that minute, `— not re-armed: …` past the bound, or `— re-arm skipped: caller stub lacks not_before` / `— re-arm skipped: caller stub lacks actions: write` for a stub that cannot be dispatched that way. None of them fails the run. A hold, the brake, `auto: false`, `current`, `ci-pending`, a refusal and a release re-arm nothing: a person, or the next CI completion, owns those.
+The no-op's line gains one clause: `— re-armed for HH:MM PT`, `— re-armed for HH:MM PT (already waiting: <run>)` when a run is already armed for that minute, `— not re-armed: …` past the bound, or `— re-arm skipped: caller stub lacks not_before` / `— re-arm skipped: caller stub lacks actions: write` for a stub that cannot be dispatched that way. None of them fails the run. A stub that grants less than `actions: write` has no train at all, so the last clause is left for a dispatch that GitHub refuses anyway. A hold, the brake, `auto: false`, `current`, `ci-pending`, a refusal and a release re-arm nothing: a person, or the next CI completion, owns those.
 
 **DRE-6005.** A `deferred:` line that ends `— re-arm in <N> minutes` names a minute too — a transient deferral, another writer mid-release, is over in minutes rather than owed to a person — and the surface job re-arms for it the same way: the same bound, the same collapse onto a run already waiting, the same clauses after the `deferred:` sentence, and never a red run.
 
