@@ -20,7 +20,8 @@ THIS FILE IS THE ONE PLACE THAT HOLDS THE RULE. Everything else asks it:
     `death_receipt.py` its last message (`last_words_may_stand`);
   * `review_follow_up.py` files one card for a person after a merge, with fixed
     words, `agent-fix.yml` doesn't start, and the sweep sends no fixer. While the
-    pull request is open, the sweep files that card once per version;
+    pull request is open, the sweep keeps one open card for it, and a note on the
+    pull request names each version;
   * the sweep asks once per commit for a red review that couldn't read the card
     or the pull request (`unread`, `reread_note`);
   * `medic.yml` puts fixed words in place of the diagnosis (`quiet-medic`).
@@ -35,7 +36,10 @@ fix, never like an ordinary one. The sentence then says which of the two it is.
 A card that doesn't exist is asked for once, and the sentence says so.
 A pull request whose branch names no card is judged by its own words.
 
-An ordinary pull request changes in nothing: `shorten` doesn't open its file.
+An ordinary pull request keeps its comments word for word, with one exception.
+Only `shorten` may write the mark that says a comment was shortened (`mark_of`).
+So when an ordinary comment already holds one in the mark's place, `shorten` puts
+it in backticks, and nobody reads the pull request as one no agent may work on.
 
 Nothing here prints a word it read from a pull request, a card or a verdict.
 """
