@@ -199,8 +199,13 @@ jobs:
     # (DRE-2047) is the real review route for dependabot PRs and passes the
     # event_name disjunct untouched. NOT pull_request_target — full secrets
     # are never attached to a dependabot-triggered event.
+    #
+    # The second condition: a review reads only our own pull requests. A run
+    # that carries none is decided in the job, by `card_pr.whose`.
     if: >
-      (github.event_name != 'pull_request' || github.actor != 'dependabot[bot]')
+      (github.event_name != 'pull_request' || github.actor != 'dependabot[bot]') &&
+      (!github.event.pull_request ||
+      github.event.pull_request.head.repo.full_name == github.repository)
     # HEAVY (DRE-4846, DRE-10979). The critic was called "API-bound" until a read
     # of 129 QA Review runs over 09-23 → 09-25 showed it SIGKILLed (exit 137) on a
     # `bureau-mini-light-*` runner — 1 CPU, 2 GB, no swap — three times, on both

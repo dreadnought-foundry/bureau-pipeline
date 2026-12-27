@@ -139,10 +139,14 @@ jobs:
     # branch gate happens to exclude dependabot heads today, but qa-review's
     # gate was equally narrow before DRE-1888 broadened it — the explicit
     # guard pins the invariant against the same drift.
+    # The last condition: a verifier run reads only our own pull requests. A run
+    # that carries none is decided in the job, before its checkout.
     if: >
       (github.event_name != 'pull_request' || github.actor != 'dependabot[bot]') &&
       (github.event_name == 'workflow_dispatch' ||
-      startsWith(github.event.pull_request.head.ref, 'agent/'))
+      startsWith(github.event.pull_request.head.ref, 'agent/')) &&
+      (!github.event.pull_request ||
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
     # 60, raised from 45 WITH the turn budgets (DRE-2429, again DRE-2539). This
     # job runs a 120-turn attempt, a 120s backoff and a 160-turn retry; leaving
