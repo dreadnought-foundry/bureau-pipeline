@@ -625,6 +625,10 @@ CLAUSE_FLAG = "--attempt-clause"
 def main(argv: list[str]) -> int:
     if argv[:1] == [RENEWED_FLAG]:
         values = (list(argv[1:]) + ["", "", "", ""])[:4]
+        if "true" in values[::2]:
+            # DRE-13625: the medic and the sweep read this line off the failed
+            # step's log, and that step asks here.
+            print(credential_rotation.log_line())
         return 0 if renewed_mid_review(*values) else 1
     if argv[:1] == [CLAUSE_FLAG]:
         values = (list(argv[1:]) + [""] * 5)[:5]

@@ -49,6 +49,8 @@ CLI:
 prints `rotation=true` and exits 0 for a rotation; prints `rotation=false` and
 exits 1 for anything else, an unreadable file included — so a workflow can
 write `if python3 … check "$FILE"; then`.
+    python3 credential_rotation.py line
+prints `log_line()`, for a step whose gate already said `rotation=true`.
 """
 
 from __future__ import annotations
@@ -171,8 +173,11 @@ def in_log(text: str) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args == ["line"]:
+        print(log_line())
+        return 0
     if len(args) != 2 or args[0] != "check":
-        print("usage: credential_rotation.py check <execution-file>", file=sys.stderr)
+        print("usage: credential_rotation.py check <execution-file> | line", file=sys.stderr)
         return 2
     rotated = from_file(args[1])
     print(f"rotation={'true' if rotated else 'false'}")

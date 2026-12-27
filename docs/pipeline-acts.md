@@ -1241,6 +1241,9 @@ still there. When that retry dies too, a head with no evidence note and no
 limit marker gets one `reviewer-down` report on its card and a WARN console
 alert, and before this row nothing ever sent its review again.
 
+Since DRE-13625 a review that lost its sign-in starts again once by itself, and
+that start doesn't use up the sweep's one re-run of the head.
+
 Now a head on that path whose review could not run for a rate limit
 (`throttled`), the account's usage limit (`capped`), a refused credential
 (`revoked`) or a token renewed mid-review (`renewed`) is sent again once the

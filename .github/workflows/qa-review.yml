@@ -2100,11 +2100,16 @@ jobs:
             echo "critic attempt 1 did not produce a real verdict — will retry"
           fi
 
+      # A LOST SIGN-IN SKIPS ALL OF THIS (DRE-13625): the wait, the second try
+      # and its gate. This job was handed its sign-in when it started, so a
+      # second try has the same one. The job ends, and the medic starts the
+      # run again once (`medic_retry.RULE_REVIEW`).
+      #
       # Retry once (medic.yml's one-retry pattern, but in-workflow so we
       # don't burn a whole failed run + rerun cycle on a transient critic
       # crash). Clear any stale verdict so the gate re-evaluates honestly.
       - name: Clear stale verdict before retry
-        if: always() && !cancelled() && steps.decide.outputs.review == 'true' && steps.size.outputs.strategy != 'oversized' && steps.gate1.outputs.real != 'true'
+        if: always() && !cancelled() && steps.decide.outputs.review == 'true' && steps.size.outputs.strategy != 'oversized' && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'
         # qa-evidence-hold.md too (DRE-3005): attempt 1's list of
         # unevidenced claims describes attempt 1's verdict, and a retry that
         # writes a clean one must not post the dead list beside it.
@@ -2148,7 +2153,7 @@ jobs:
         # install conjunct — tests/test_gate_pool_and_backoff.py fails if the
         # two ever drift, because a backoff that outlives its retry sleeps
         # 120s on runs that will never retry.
-        if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.decide.outputs.review == 'true' && steps.size.outputs.strategy != 'oversized' && steps.gate1.outputs.real != 'true'
+        if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.decide.outputs.review == 'true' && steps.size.outputs.strategy != 'oversized' && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'
         run: |
           echo "critic attempt 1 produced no verdict — waiting 120s before the retry"
           sleep 120
@@ -2179,7 +2184,7 @@ jobs:
       # not counted as review time. Same `if` as the retry, byte for byte.
       - name: Stamp critic attempt 2 start
         id: a2_start
-        if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.decide.outputs.review == 'true' && steps.size.outputs.strategy != 'oversized' && steps.gate1.outputs.real != 'true'
+        if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.decide.outputs.review == 'true' && steps.size.outputs.strategy != 'oversized' && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'
         run: echo "at=$(date +%s)" >> "$GITHUB_OUTPUT"
 
       - name: Critic review (retry)
@@ -2189,7 +2194,7 @@ jobs:
         # always(), which is this one. Without the install conjunct the retry
         # would start against an executable the install step never produced,
         # and buy a second identical death for the price of a first.
-        if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.decide.outputs.review == 'true' && steps.size.outputs.strategy != 'oversized' && steps.gate1.outputs.real != 'true'
+        if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.decide.outputs.review == 'true' && steps.size.outputs.strategy != 'oversized' && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'
         uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         continue-on-error: true
         with:
@@ -2468,7 +2473,7 @@ jobs:
 
       - name: Gate critic result (attempt 2)
         id: gate2
-        if: always() && !cancelled() && steps.decide.outputs.review == 'true' && steps.size.outputs.strategy != 'oversized' && steps.gate1.outputs.real != 'true'
+        if: always() && !cancelled() && steps.decide.outputs.review == 'true' && steps.size.outputs.strategy != 'oversized' && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'
         continue-on-error: true
         env:
           ATTEMPT_STARTED: ${{ steps.a2_start.outputs.at }}

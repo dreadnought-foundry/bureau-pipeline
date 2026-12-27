@@ -496,6 +496,21 @@ def renewed_mid_review_note(run_url: str = "") -> str:
     )
 
 
+def lost_again_note(run_url: str = "") -> str:
+    """What the medic leaves on the card when a review or a tester's run lost its
+    sign-in after it had been started again once (DRE-13625). It carries neither
+    the renewed-mid-review line nor an `EVIDENCE_MARKER`."""
+    run = f"\n\nThe failed run: {run_url}" if (run_url or "").strip() else ""
+    return (
+        f"{CRITIC_UNAVAILABLE_MARKER} — this run was started again once, and it lost "
+        "its Claude sign-in. Nothing starts it a third time."
+        "\n\n"
+        "It reached no verdict, so nothing in this pull request was judged or "
+        "rejected. Check that the Claude sign-in works, then run the check again."
+        f"{run}"
+    )
+
+
 def evidence_for_head(bodies, sha: str) -> list:
     """The evidence notes on a card that are bound to THIS head sha.
 
@@ -713,20 +728,23 @@ def _cmd_detect(args) -> int:
 
 
 def _cmd_note(args) -> int:
-    """Both of the medic's notes, `note` and `renewed-note` (DRE-10862).
+    """The medic's notes: `note`, `renewed-note` (DRE-10862) and
+    `lost-again-note` (DRE-13625).
 
     One post, so the registry's one `not-an-act` declaration for this file
     names it: the renewed note is the evidence note's sibling, posted in its
     place, and the same report in every sense the declaration gives.
     """
-    signature = None if args.command == "renewed-note" else by_slug(args.signature)
+    others = {"renewed-note": ("renewed-mid-review", renewed_mid_review_note),
+              "lost-again-note": ("lost-again", lost_again_note)}
+    signature = None if args.command in others else by_slug(args.signature)
     _linear_ops().cmd_comment(
         args.card,
         evidence_note(signature, args.sha, args.run_url) if signature
-        else renewed_mid_review_note(args.run_url),
+        else others[args.command][1](args.run_url),
     )
     if signature is None:
-        print(f"reviewer-environment: renewed-mid-review note on {args.card}")
+        print(f"reviewer-environment: {others[args.command][0]} note on {args.card}")
         return 0
     print(f"reviewer-environment: evidence note on {args.card} "
           f"({signature.slug} @{args.sha[:8]})")
@@ -766,6 +784,12 @@ def main(argv=None) -> int:
     r.add_argument("--card", required=True)
     r.add_argument("--run-url", default="")
     r.set_defaults(fn=_cmd_note)
+
+    again = sub.add_parser("lost-again-note",
+                           help="the medic's note for a run that lost its sign-in again")
+    again.add_argument("--card", required=True)
+    again.add_argument("--run-url", default="")
+    again.set_defaults(fn=_cmd_note)
 
     h = sub.add_parser("hold", help="the hold receipt, on the PR and the card")
     h.add_argument("--card", required=True)
