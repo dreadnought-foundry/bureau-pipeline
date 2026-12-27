@@ -133,7 +133,7 @@ def _verdict(minutes_ago):
 
 
 def _pr(number, comments):
-    return {"number": number, "headRefName": f"agent/DRE-{number}-widget",
+    return {"number": number, "isCrossRepository": False, "headRefName": f"agent/DRE-{number}-widget",
             "headRefOid": SHA, "baseRefName": "main",
             "mergeStateStatus": "CLEAN", "isDraft": False,
             "comments": list(comments)}

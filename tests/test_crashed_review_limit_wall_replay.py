@@ -112,7 +112,7 @@ class World:
         listing = []
         for number, pr in STRANDED.items():
             listing.append({
-                "number": number, "headRefName": pr["branch"], "headRefOid": pr["head"],
+                "number": number, "isCrossRepository": False, "headRefName": pr["branch"], "headRefOid": pr["head"],
                 "baseRefName": "main", "mergeStateStatus": "CLEAN", "isDraft": False,
                 "comments": [{
                     "author": {"login": reconcile.WORKER_BOT_LOGIN},
@@ -124,7 +124,7 @@ class World:
         verdicts = [{"author": {"login": reconcile.QA_BOT_LOGIN}, "createdAt": VERDICT_AT,
                      "body": f"🔎 QA Critic — VERDICT: APPROVE @{VERDICT_HEAD}"}]
         listing.append({
-            "number": 4470, "headRefName": "agent/DRE-8600-succeeded",
+            "number": 4470, "isCrossRepository": False, "headRefName": "agent/DRE-8600-succeeded",
             "headRefOid": VERDICT_HEAD, "baseRefName": "main",
             "mergeStateStatus": "CLEAN", "isDraft": False,
             "comments": verdicts if self.verdict else [],

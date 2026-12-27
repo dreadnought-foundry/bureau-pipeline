@@ -449,7 +449,7 @@ def test_the_open_pr_listing_is_read_once_and_shared():
     )
 
 
-def test_the_listing_carries_the_same_seven_fields_as_today():
+def test_the_listing_carries_its_eight_fields():
     """DRE-3431 builds on this helper; the fields it reads are the contract."""
     seen: list = []
 
@@ -467,7 +467,7 @@ def test_the_listing_carries_the_same_seven_fields_as_today():
     fields = args[args.index("--json") + 1].split(",")
     assert fields == [
         "number", "headRefName", "headRefOid", "baseRefName",
-        "mergeStateStatus", "isDraft", "comments",
+        "mergeStateStatus", "isDraft", "comments", "isCrossRepository",
     ]
 
 

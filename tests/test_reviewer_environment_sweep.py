@@ -120,7 +120,7 @@ def _pr(number=2370, sha=SHA, branch=BRANCH, comments=(), mstate="CLEAN",
         draft=False):
     return {
         "number": number,
-        "headRefName": branch,
+        "isCrossRepository": False, "headRefName": branch,
         "headRefOid": sha,
         "mergeStateStatus": mstate,
         "isDraft": draft,

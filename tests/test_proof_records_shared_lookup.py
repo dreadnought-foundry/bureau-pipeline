@@ -226,8 +226,8 @@ def test_only_the_one_that_counts_is_named():
 @pytest.mark.parametrize("said", UNSAID)
 def test_an_unread_answer_names_nothing_and_resolves_nothing(said, capsys):
     at = world(plain(stuck._pr(9), said), closed=[plain(stuck._closed(7), OURS)])
-    at.run()
-    assert at.bodies() == [] and "#9" in capsys.readouterr().out
+    assert ["#9" in line for line in at.run()] == [True]
+    assert at.bodies() == [] and "#9" in capsys.readouterr().err
     at.resolved.assert_not_called()
 
 

@@ -1210,8 +1210,8 @@ def test_a_long_thread_on_a_pull_request_the_refresh_never_acts_on_costs_no_read
 # --------------------------------------------------------------------------
 # 11. DRE-10707 — `_every_open_pr`, the listing shared with DRE-10708
 # --------------------------------------------------------------------------
-SEVEN_FIELDS = ["number", "headRefName", "headRefOid", "baseRefName",
-                "mergeStateStatus", "isDraft", "comments"]
+EIGHT_FIELDS = ["number", "headRefName", "headRefOid", "baseRefName",
+                "mergeStateStatus", "isDraft", "comments", "isCrossRepository"]
 
 
 def _list_with(listing, threads=None):
@@ -1242,7 +1242,7 @@ def _list_with(listing, threads=None):
     return result, seen, printed
 
 
-def test_every_open_pr_asks_for_the_ceiling_and_the_seven_fields():
+def test_every_open_pr_asks_for_the_ceiling_and_the_eight_fields():
     result, seen, printed = _list_with([_pr()])
     assert result == [_pr()]
     assert len(seen) == 1
@@ -1251,7 +1251,7 @@ def test_every_open_pr_asks_for_the_ceiling_and_the_seven_fields():
     assert args[args.index("--state") + 1] == "open"
     assert reconcile.OPEN_PR_LISTING_CEILING == 1000
     assert args[args.index("--limit") + 1] == "1000"
-    assert args[args.index("--json") + 1].split(",") == SEVEN_FIELDS
+    assert args[args.index("--json") + 1].split(",") == EIGHT_FIELDS
     assert not any("WARNING" in line for line in printed)
 
 
@@ -1280,7 +1280,7 @@ def test_every_open_pr_answers_none_on_a_failed_listing():
 
 
 def test_every_open_pr_warns_when_the_listing_is_at_the_ceiling():
-    listing = [{"number": n, "comments": []}
+    listing = [{"number": n, "comments": [], "isCrossRepository": False}
                for n in range(reconcile.OPEN_PR_LISTING_CEILING, 0, -1)]
     result, _, printed = _list_with(listing)
     assert len(result) == reconcile.OPEN_PR_LISTING_CEILING

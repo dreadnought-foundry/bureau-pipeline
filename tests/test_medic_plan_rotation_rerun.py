@@ -691,6 +691,7 @@ class TheDiagnosisStandsDownTest(unittest.TestCase):
     def test_its_other_gates_are_unchanged(self):
         gate = " ".join(_jobs()["diagnose"]["if"].split())
         self.assertEqual(
+            "github.event.workflow_run.head_repository.full_name == github.repository && "
             "(github.event.workflow_run.conclusion == 'failure' || "
             "github.event.workflow_run.conclusion == 'timed_out') && "
             "github.event.workflow_run.run_attempt >= 2 && "

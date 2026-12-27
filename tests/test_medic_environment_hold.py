@@ -514,6 +514,7 @@ def _payload(**overrides) -> dict:
         "github.event.workflow_run.html_url": RUN_URL,
         "github.event.workflow_run.name": "Agent Task (reusable)",
         "github.event.workflow_run.id": RUN_ID,
+        "github.event.workflow_run.head_repository.full_name": "o/r",
         "needs.classify.outputs.class": "environment_crash",
         "needs.classify.outputs.card": "DRE-3416",
         "needs.classify.outputs.signature": "native-binary-missing",

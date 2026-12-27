@@ -81,7 +81,7 @@ def _product_repo(monkeypatch):
 def _pr(number=141, comments=()):
     return {
         "number": number,
-        "headRefName": "agent/DRE-2290-widget",
+        "isCrossRepository": False, "headRefName": "agent/DRE-2290-widget",
         "headRefOid": SHA,
         "mergeStateStatus": "BLOCKED",
         "isDraft": False,
