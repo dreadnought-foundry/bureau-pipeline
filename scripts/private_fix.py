@@ -120,12 +120,19 @@ def card_in(branch: str | None) -> str:
     return m.group(0).upper() if m else ""
 
 
+def untitled(workflow: str | None) -> str:
+    """A workflow's name without the number of a titled run: GitHub gives the
+    name of a run titled "Agent Fix #12" as that title."""
+    return re.sub(r" #[1-9][0-9]*\Z", "", (workflow or "").strip())
+
+
 def pull_in(title: str | None, workflow: str) -> str:
     """The pull request a check's run is titled for, or "" for none. The calling
     file sets it, as in "Agent Fix #12". Any other title is somebody's own words."""
-    if workflow.strip().lower() not in PULL_CHECKS:
+    name = untitled(workflow)
+    if name.lower() not in PULL_CHECKS:
         return ""
-    m = re.fullmatch(re.escape(workflow.strip()) + r" #([1-9][0-9]*)", title or "")
+    m = re.fullmatch(re.escape(name) + r" #([1-9][0-9]*)", title or "")
     return m.group(1) if m else ""
 
 
@@ -292,7 +299,7 @@ def decide_run(repo: str, *, event: str, branch: str, default: str, sha: str, ca
         return PRIVATE
     if not pulls and event.startswith("pull_request"):
         return PULL_UNREAD
-    if not pulls and event != "push" and workflow.strip().lower() in PULL_CHECKS:
+    if not pulls and event != "push" and untitled(workflow).lower() in PULL_CHECKS:
         return RUN_UNNAMED
     cases = {_card_case(read_patiently(lambda c=c: read_card(c))) for c in sorted(cards)}
     return next((c for c in (PRIVATE, CARD_UNREAD, CARD_MISSING) if c in cases), ORDINARY)

@@ -340,6 +340,7 @@
         "<repo>: review never finished on #<pr> after it merged — <card>",
         "<repo>: polish findings on #<pr> — <card>",
         "<repo>: a person reads the review of #<pr> after it merged — <card>",
+        "<repo>: a person reviews #<pr> after it merged — <card>",
         "<repo>: a person changes #<pr> — <card>"
       ],
       "disposition": "kept",

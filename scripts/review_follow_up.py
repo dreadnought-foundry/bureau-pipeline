@@ -180,6 +180,8 @@ FINDINGS_TITLE = "{slug}: review findings on #{pr} after it merged — {card}"
 UNREVIEWED_TITLE = "{slug}: review never finished on #{pr} after it merged — {card}"
 POLISH_TITLE = "{slug}: polish findings on #{pr} — {card}"
 PRIVATE_TITLE = "{slug}: a person reads the review of #{pr} after it merged — {card}"
+#: The same when that review never finished, so there is none to read.
+PRIVATE_UNREVIEWED_TITLE = "{slug}: a person reviews #{pr} after it merged — {card}"
 #: The same while the pull request is open: one open card for each pull
 #: request, and the sweep's note there names each version.
 OPEN_TITLE = "{slug}: a person changes #{pr} — {card}"
@@ -300,7 +302,8 @@ def file_for_a_person(repo: str, pr: str, record: dict, comments: list, slug: st
     if not red:
         print(f"{NONE}the findings of #{pr} aren't shown, and no red review waits on it")
         return 0
-    named = PRIVATE_TITLE.format(slug=slug, pr=record.get("number"), card=card_of(record) or NO_CARD)
+    template = PRIVATE_UNREVIEWED_TITLE if unreviewed else PRIVATE_TITLE
+    named = template.format(slug=slug, pr=record.get("number"), card=card_of(record) or NO_CARD)
     if filed_already(comments, unreviewed=unreviewed):
         print(f"{NONE}#{pr} already carries this act's comment naming its {named!r} card")
         return 0
@@ -321,7 +324,8 @@ def file_for_a_person(repo: str, pr: str, record: dict, comments: list, slug: st
             "## Acceptance criteria", "",
             f"- [ ] {do[1]}", ""]),
             repo_slug=slug, labels=list(PERSON_LABELS), lane=LANE)
-    print(f"follow-up: {card['identifier']} asks a person to read the review of #{pr}")
+    print(f"follow-up: {card['identifier']} asks a person to "
+          f"{'review' if unreviewed else 'read the review of'} #{pr}")
     opener = OPENER.format(mark=MARK, tag=pipeline_act.tag(ACT), card=card["identifier"],
                            pr=record.get("number"))
     try:
