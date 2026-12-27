@@ -663,6 +663,24 @@ def test_refused_that_way_too_it_is_dropped_and_they_go_one_by_one(hub, gate, st
         assert form(hub, gate, leader)["set"] == "none", "it would only be refused again"
 
 
+def test_a_note_that_does_not_post_stops_no_other(hub, gate):
+    pull, _, _ = locked(hub, gate, 3)
+    send, lost = hub.send, []
+
+    def refuse(method, path, body):
+        if method == "PUT":
+            raise run.GitHubError(422, "At least 1 approving review is required.")
+        if "issues/9/comments" in path and run.ALONE in str(body):
+            lost.append(path)
+            raise run.GitHubError(502, "Bad gateway")
+        return send(method, path, body)
+    hub.send = refuse
+    assert land(hub, gate, pull)["set"] == "dropped" and lost
+    assert hub.pulls[pull]["state"] == "closed" and "bot/merge-set" not in hub.refs
+    assert hub.said(3, run.ALONE) and not hub.said(3, run.DROPPED)
+    assert hub.said(9, run.DROPPED), "it hears it the other way"
+
+
 def test_no_answer_to_the_merge_sends_only_the_leader_alone(hub, gate):
     pull, _, _ = locked(hub, gate, 3)
     send = hub.send
