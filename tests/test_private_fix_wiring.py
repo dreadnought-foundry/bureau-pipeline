@@ -515,8 +515,31 @@ def test_a_follow_up_card_never_holds_a_finding(monkeypatch, capsys, title, comm
     if red:
         assert ("review never finished" if unreviewed else "A person reads") in filed[0][1]
         assert ("never finished" if unreviewed else "asked for changes") in said[0]
+        # The title and the text say the same: without a review there is none to read.
+        assert ("a person reviews #1 after" if unreviewed else "a person reads the review of #1") in filed[0][0]
         assert rf.ROLE_LABEL not in filed[0][2]["labels"]
         assert {"needs-human", "no-code"} <= set(filed[0][2]["labels"])
+
+
+def test_polish_of_an_approved_change_asks_no_person(monkeypatch, capsys):
+    """The one case with nothing red: a sorted review that approved."""
+    import review_follow_up as rf
+
+    monkeypatch.setattr(rf, "read_pr", lambda repo, pr: {
+        "number": 1, "url": "u", "state": "MERGED", "mergedAt": "2026-12-26T00:00:00Z",
+        "mergeCommit": {"oid": "d" * 40}, "headRefName": "agent/DRE-1-x", "headRefOid": SHA,
+        "baseRefName": "main", "title": WORDS, "body": "text"})
+    monkeypatch.setattr(pf, "read_card", lambda c: {"title": WORDS, "description": ""})
+    monkeypatch.setattr(rf, "read_comments", lambda repo, pr: [])
+    verdict = {"body": f"🔎 QA Critic — VERDICT: APPROVE @{SHA}"}
+    monkeypatch.setattr(rf, "split_of", lambda *a: (verdict, "", f"- {REASON}"))
+    monkeypatch.setattr(rf.linear_ops, "find_open", lambda named: pytest.fail("a card was looked for"))
+    monkeypatch.setattr(rf.linear_ops, "create_card", lambda *a, **k: pytest.fail("a card was filed"))
+    monkeypatch.setattr(rf, "post", lambda *a, **k: pytest.fail("a comment was posted"))
+    assert rf.file("dreadnought-foundry/agent-bureau", "1", qa_login=rf.DEFAULT_QA_LOGIN,
+                   unreviewed=False) == 0
+    out = capsys.readouterr().out
+    assert "no red review waits on it" in out and REASON not in out
 
 
 def test_every_card_the_follow_up_writes_is_behind_the_question():

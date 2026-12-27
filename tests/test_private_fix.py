@@ -460,10 +460,24 @@ def test_a_check_started_by_hand_belongs_to_a_pull_request_nobody_named(github, 
     (OPEN, pf.NO_SUCH_CARD, "card-missing"), (None, CARD, "pull-unread")])
 @pytest.mark.parametrize("workflow", ["Agent Fix", "QA Review"])
 @pytest.mark.parametrize("event", ["workflow_dispatch", "issue_comment"])
-def test_the_runs_title_names_its_pull_request(github, workflow, event, pull, card, want):
+@pytest.mark.parametrize("titled", ["", " #12"])
+def test_the_runs_title_names_its_pull_request(github, workflow, event, pull, card, want, titled):
     github.update({12: pull, "card": card})
     assert pf.decide_run("o/r", event=event, branch="main", default="main", sha=SHA, card="",
-                         workflow=workflow, title=f"{workflow} #12") == want
+                         workflow=workflow + titled, title=f"{workflow} #12") == want
+
+
+@pytest.mark.parametrize("name", ["QA Review #12", "Verify #12", "agent fix #12"])
+def test_a_titled_name_is_still_a_check_of_a_pull_request(github, name):
+    assert pf.decide_run("o/r", event="workflow_dispatch", branch="main", default="main", sha=SHA,
+                         card="DRE-1", workflow=name) == "run-unnamed"
+
+
+@pytest.mark.parametrize("name, bare", [
+    ("Agent Fix #12", "Agent Fix"), (" Agent Fix #12 ", "Agent Fix"), ("Agent Fix", "Agent Fix"),
+    ("Agent Fix #12 again", "Agent Fix #12 again"), ("Agent Fix #", "Agent Fix #"), ("", ""), (None, "")])
+def test_only_a_number_at_the_end_is_dropped(name, bare):
+    assert pf.untitled(name) == bare
 
 
 @pytest.mark.parametrize("title", [
