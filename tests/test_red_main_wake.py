@@ -189,9 +189,10 @@ class World:
             return _ok("".join(json.dumps(r) + "\n" for r in rows))
         if "/pulls?" in path:
             pulls = ([{"number": 900, "state": "open",
-                       "head": {"ref": f"repair/{MAIN_SHA}", "sha": "ff" * 20},
-                       "base": {"ref": "main"}}] if self.main == "red" else [])
-            return _ok(json.dumps(pulls))
+                       "head": {"ref": f"repair/{MAIN_SHA}", "sha": "ff" * 20,
+                                "repo": {"full_name": "o/r"}},
+                       "base": {"ref": "main", "repo": {"full_name": "o/r"}}}] if self.main == "red" else [])
+            return _ok("".join(json.dumps(p) + "\n" for p in pulls))
         self.unexpected.append(argv)
         return _fail("unmodeled")
 

@@ -58,6 +58,44 @@ def tool(rows, seen=None):
     return run
 
 
+# the record GitHub's REST answers give ------------------------------------ #
+
+def rest(head="o/r", base="o/r"):
+    return {"number": 9, "head": {"ref": REPAIR, "repo": head and {"full_name": head}},
+            "base": {"ref": "main", "repo": {"full_name": base}}}
+
+
+def without(*path):
+    record = rest()
+    at = record
+    for key in path[:-1]:
+        at = at[key]
+    del at[path[-1]]
+    return record
+
+
+def test_a_rest_record_says_whose_it_is():
+    assert card_pr.whose_rest(rest()) == card_pr.OURS
+    assert card_pr.whose_rest(rest(head="O/R")) == card_pr.OURS
+    assert card_pr.whose_rest(rest(head="x/r")) == card_pr.OTHER
+    # The repository was deleted: GitHub says so with a plain null.
+    assert card_pr.whose_rest(rest(head=None)) == card_pr.OTHER
+    assert card_pr.ours_rest(rest()) and not card_pr.ours_rest(rest(head="x/r"))
+
+
+@pytest.mark.parametrize("record", [
+    None, [], "o/r", {}, without("head"), without("head", "repo"),
+    without("head", "repo", "full_name"), without("base"), without("base", "repo"),
+    without("base", "repo", "full_name"), rest(head=" "), rest(base=""), rest(base=None),
+    {**rest(), "head": None}, {**rest(), "head": {"repo": "o/r"}},
+    {**rest(), "base": {"repo": None}}, {**rest(head=None), "base": {}},
+])
+def test_a_rest_record_that_does_not_say_is_unread(record):
+    assert card_pr.whose_rest(record) == card_pr.UNSAID
+    with pytest.raises(card_pr.PrLookupError):
+        card_pr.ours_rest(record)
+
+
 # the two rescues ---------------------------------------------------------- #
 
 def existing(*rows):

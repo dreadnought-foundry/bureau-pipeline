@@ -106,7 +106,8 @@ OURS, OTHER, UNSAID = "ours", "other", "unsaid"
 
 
 def whose(pr: dict | None) -> str:
-    """THE one reading of whose pull request this is, off `isCrossRepository`:
+    """Whose pull request this is, off `gh pr list`'s `isCrossRepository`
+    (`whose_rest` is the same reading off a REST record):
     ours on a plain false, another's on a plain true. Anything else is unsaid,
     a blank and the word "false" included."""
     said = pr.get("isCrossRepository") if isinstance(pr, dict) else None
@@ -120,6 +121,48 @@ def ours(pr: dict) -> bool:
     if said == UNSAID:
         raise PrLookupError(
             f"PR #{pr.get('number')}: GitHub did not say whether it is our own")
+    return said == OURS
+
+
+def rest_branch(pull: dict) -> str:
+    """The head branch a REST record names. One that names none is unreadable
+    (`PrLookupError`), never "not the branch asked for"."""
+    head = pull.get("head") if isinstance(pull, dict) else None
+    ref = head.get("ref") if isinstance(head, dict) else None
+    if not isinstance(ref, str) or not ref:
+        number = pull.get("number") if isinstance(pull, dict) else None
+        raise PrLookupError(f"PR #{number}: GitHub did not name its branch")
+    return ref
+
+
+def whose_rest(pull: dict | None) -> str:
+    """`whose`, off the record GitHub's REST answers give: ours when its branch
+    is in the repository it asks to merge into, another's when it is not, or
+    when that repository is gone (`head.repo` is there, and null). A record
+    that lacks either name is unsaid."""
+    def part(record, key):
+        return record.get(key) if isinstance(record, dict) else None
+
+    def name(end):
+        said = part(part(end, "repo"), "full_name")
+        return said.strip().lower() if isinstance(said, str) else ""
+
+    head, base = part(pull, "head"), name(part(pull, "base"))
+    if not base or not isinstance(head, dict) or "repo" not in head:
+        return UNSAID
+    if head["repo"] is None:
+        return OTHER
+    if not name(head):
+        return UNSAID
+    return OURS if name(head) == base else OTHER
+
+
+def ours_rest(pull: dict) -> bool:
+    """`ours`, off a REST record. One that does not say is unreadable."""
+    said = whose_rest(pull)
+    if said == UNSAID:
+        number = pull.get("number") if isinstance(pull, dict) else None
+        raise PrLookupError(f"PR #{number}: GitHub did not say whether it is our own")
     return said == OURS
 
 
