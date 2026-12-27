@@ -658,6 +658,37 @@ def test_refused_that_way_too_it_is_dropped_and_they_go_one_by_one(hub, gate, st
     assert form(hub, gate)["set"] == "none", "the same set would only be refused again"
 
 
+def test_a_check_that_starts_when_it_is_marked_ready_is_waited_for(hub, gate):
+    """Where the protection requires such a check, GitHub refuses until it has finished."""
+    pull, tip, start = locked(hub, gate, 3)
+    send = hub.send
+
+    def starts_one(method, path, body):
+        if method == "PUT" and hub.checks[tip] != GREEN:
+            raise run.GitHubError(405, "Required status check \"parts\" is expected.")
+        answer = send(method, path, body)
+        if "markPullRequestReady" in str(body):
+            hub.checks[tip] = GREEN + RUNNING
+        return answer
+    hub.send = starts_one
+    assert land(hub, gate, pull)["set"] == "waiting"
+    assert hub.refs["main"] == start and hub.pulls[pull]["state"] == "open"
+    assert hub.said(9, run.ALONE) == hub.said(3, run.DROPPED) == [] and gate.released == []
+    assert land(hub, gate, pull)["set"] == "waiting"
+    hub.checks[tip] = GREEN
+    assert land(hub, gate, pull)["set"] == "landed" and gate.finished == [9, 3]
+
+
+def test_a_check_that_never_finishes_ends_the_wait_and_is_named(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip] = GREEN + [{"name": "Parts", "status": "queued", "conclusion": None}]
+    late = NOW + timedelta(minutes=run.LONGEST_MINUTES + 1)
+    answer = land(hub, gate, pull, now=late)
+    assert answer["set"] == "dropped" and answer["nudge"] == 9
+    assert answer["reason"].endswith("It was still waiting for `Parts`")
+    assert "`Parts`" in str(hub.said(9, run.ALONE)) and "`Parts`" in str(hub.said(3, run.DROPPED))
+
+
 def test_a_main_that_moves_after_the_refusal_is_never_merged_into(hub, gate):
     pull, tip, _ = locked(hub, gate, 3)
     send = hub.send
