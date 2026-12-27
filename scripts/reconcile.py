@@ -355,6 +355,7 @@ import stranded_fix  # noqa: E402
 import structural_repair  # noqa: E402
 import unfixable_checks  # noqa: E402 — DRE-6532: ONE reader of a check-runs payload, every page
 import validate_card  # noqa: E402 — VALID_SLUGS, the canonical routing snapshot
+from verdict_cause import verdict_serious  # noqa: E402
 import verdict_content  # noqa: E402 — the content-binding algorithm
 
 REPO = os.environ["REPO"]
@@ -6868,6 +6869,23 @@ def newest_critic_verdict_approves(pr: dict) -> bool:
     """
     verdicts = critic_comment_bodies(pr)
     return bool(verdicts) and "VERDICT: APPROVE" in verdicts[-1]
+
+
+def _nothing_serious(line: str) -> bool:
+    """Does this verdict line say `serious:no`, in a repo that is prelaunch
+    now (DRE-13702)? The stage is read only when the word is there, and read
+    again each time: once a project is live its gate waits for that verdict,
+    so the fix run it never got is due."""
+    return (verdict_serious(line) == "no"
+            and release_stage.read_repo(REPO).stage == release_stage.PRELAUNCH)
+
+
+def newest_critic_verdict_not_serious(pr: dict) -> bool:
+    """Is the critic's newest word a request for changes that says
+    `serious:no`, in a repo that is prelaunch now (DRE-13702)?"""
+    verdicts = critic_comments(pr)
+    return bool(verdicts) and _nothing_serious(
+        merge_gate.first_line(verdicts[-1].get("body") or ""))
 
 
 def has_verdict(
@@ -16398,7 +16416,10 @@ def fix_approved_but_red() -> None:
         # qa-bot-authored comments only (DRE-1998): a forged APPROVE must
         # not spawn agent-fix dispatches, and a forged trailing non-APPROVE
         # must not mask a genuine one.
-        if not newest_critic_verdict_approves(pr):
+        # DRE-13702: a request for changes that says `serious:no` starts no
+        # fix run of its own, so failing tests beside it get theirs here.
+        if not (newest_critic_verdict_approves(pr)
+                or newest_critic_verdict_not_serious(pr)):
             continue
         sha = pr["headRefOid"]
         runs = _head_check_runs(sha)
@@ -16688,6 +16709,8 @@ def redispatch_standing_verdicts() -> None:
             line = merge_gate.first_line(newest.get("body") or "")
             if merge_gate.verdict_token(line, marker) != token:
                 continue
+            if _nothing_serious(line):
+                continue  # no fix run is due: its findings become a card (DRE-13702)
             # The CURRENT head only — no content carry. A verdict that binds
             # an older commit was written about code this PR no longer
             # proposes, and qa-review / verify own the next word on it.
@@ -16932,9 +16955,13 @@ def _regate_reason(pr: dict) -> str | None:
     if again:
         return None  # sent back twice for this head — never a third time
     verdicts = critic_comments(pr)
-    if not verdicts or merge_gate.verdict_token(
+    # DRE-13702: `serious:no` is not waited for either. Its comment wakes the
+    # gate before its check turns neutral, so on a head that already carried a
+    # red one the gate stops, and nothing wakes it again.
+    small = newest_critic_verdict_not_serious(pr)
+    if not small and (not verdicts or merge_gate.verdict_token(
             merge_gate.first_line(verdicts[-1].get("body") or ""),
-            merge_gate.CRITIC_MARKER) != "APPROVE":
+            merge_gate.CRITIC_MARKER) != "APPROVE"):
         return None
     checked = verifier_comments(pr)
     if checked and merge_gate.verdict_token(
@@ -16968,6 +16995,10 @@ def _regate_reason(pr: dict) -> str | None:
                 f"and every check on the new head finished green at {_pt(last)} "
                 "with the critic's APPROVE standing, so the gate evaluates it "
                 "again now (DRE-9123)")
+    if small:
+        return (f"reviewed with nothing serious, green and CLEAN, and still "
+                f"unmerged {idle} minutes after its last check finished at "
+                f"{_pt(last)}, so the gate evaluates it again (DRE-13702)")
     return (f"approved, verified, green and CLEAN, and still unmerged {idle} "
             f"minutes after its last check finished at {_pt(last)}, so the "
             "gate evaluates it again (DRE-9123)")

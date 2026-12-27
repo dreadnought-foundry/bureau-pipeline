@@ -69,6 +69,20 @@ _LINE_RE = re.compile(
     r"\bVERDICT:\s*([A-Za-z_]+)(?:\s+" + re.escape(CAUSE_PREFIX) + r"([a-z][a-z-]*))?"
 )
 
+#: DRE-13702: the word a `prelaunch` rejection carries right after its cause,
+#: and the only two it may be. `serious_word.py` decides where it is posted.
+SERIOUS_PREFIX = "serious:"
+SERIOUS_WORDS = ("yes", "no")
+
+#: The whole line up to the word, so nothing before or between is skipped: the
+#: marker the pipeline writes (or none, in the critic's own file), the
+#: rejection, one known cause, the word, then `@<sha>` or the line's end.
+_SERIOUS_RE = re.compile(
+    r"\s*(?:🔎 QA Critic — )?VERDICT: REQUEST_CHANGES " + re.escape(CAUSE_PREFIX)
+    + "(?:" + "|".join(map(re.escape, CAUSE_TAGS)) + ") " + re.escape(SERIOUS_PREFIX)
+    + "(" + "|".join(SERIOUS_WORDS) + r")(?: @[0-9a-f]{40}(?: content:[0-9a-f]{64})?)?\s*"
+)
+
 
 def verdict_decision(line: str | None) -> str | None:
     """The verdict WORD on a verdict line, or None when there is none.
@@ -98,3 +112,13 @@ def verdict_cause(line: str | None) -> str | None:
         return None
     tag = m.group(2)
     return tag if tag in CAUSE_TAGS else None
+
+
+def verdict_serious(line: str | None) -> str | None:
+    """`yes` or `no` off a rejection's line, or None (DRE-13702).
+
+    None is every other line: no word, an unknown one, one out of its place,
+    two of them, an unknown cause, an APPROVE. The caller treats None as a
+    fault that holds, so a word nobody can read never lets a merge through."""
+    m = _SERIOUS_RE.fullmatch(line or "")
+    return m.group(1) if m else None

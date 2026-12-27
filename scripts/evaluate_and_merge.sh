@@ -902,10 +902,13 @@ gh api "repos/$REPO_FULL/compare/$BASE...$SHA" > /tmp/compare.json 2>/dev/null \
 # before. DRE-5576 switches the rule on.
 jq -r '.body // ""' /tmp/pr-view.json > /tmp/pr-body.txt 2>/dev/null || : > /tmp/pr-body.txt
 CREATED_AT=$(jq -r '.createdAt // ""' /tmp/pr-view.json 2>/dev/null || true)
-# Every page, slurped; a failed read is "no verdicts yet" (DRE-4139, DRE-2681).
+# Every page, slurped; a failed read is "no verdicts yet" (DRE-4139, DRE-2681),
+# and the gate is told, because a prelaunch merge waits on it (DRE-13702).
+COMMENTS_ARGS=(--comments-unread)
 gh api --paginate --slurp \
   "repos/$REPO_FULL/issues/$PR/comments?per_page=100" \
   > /tmp/comments.json 2>/dev/null \
+  && COMMENTS_ARGS=() \
   || echo '[]' > /tmp/comments.json
 # A blip is an empty record, and the gate waits on it (DRE-2039).
 gh api "repos/$REPO_FULL/pulls/$PR/commits?per_page=100" > /tmp/pr-commits.json 2>/dev/null \
@@ -1035,6 +1038,7 @@ gate_decision() {
     --proof-record-file /tmp/proof-record.json \
     --base-ref "$BASE" \
     --default-branch "$DEFAULT_BRANCH" \
+    ${COMMENTS_ARGS[@]+"${COMMENTS_ARGS[@]}"} \
     ${FILES_ARGS[@]+"${FILES_ARGS[@]}"} \
     ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} \
     ${STAGE_CHANGE_ARGS[@]+"${STAGE_CHANGE_ARGS[@]}"} \

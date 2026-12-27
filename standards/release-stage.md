@@ -46,13 +46,23 @@ malformed, or a read that failed. Every doubt reads `live`, the full gate.
 ## What `prelaunch` changes
 
 - **The gate merges on a green required build.** It does not wait for the
-  critic.
+  critic to finish.
+- **A serious fault holds** (DRE-13702; the CEO, 2026-12-24: "Wait only for a
+  serious fault"). The critic's request for changes says `serious:yes` or
+  `serious:no` right after its cause. Serious means a security gap, lost or
+  wrong data, one company seeing another's data, a broken main flow, or a
+  database step that cannot be undone. `serious:yes`, a missing word and a
+  word nobody can read hold until a newer verdict replaces that one. So do a
+  crashed review and a pull request too large to review, by their red check.
+  With `serious:no` nothing waits and no fix run starts. The word is posted
+  only on an ordinary `agent/` branch that leaves
+  `.github/bureau/release.json` alone (`scripts/serious_word.py`).
 - **A Verifier FAIL of the head still holds.** The gate never merges past a
   Verifier verdict for the head it would merge that does not pass. A Verifier
   verdict for an earlier head, or none, is not waited for: the Verifier checks
   a head after the critic approves it.
-- **The critic still reviews every pull request**, after the merge. Its
-  findings become one follow-up card that blocks nothing.
+- **The critic still reviews every pull request**, often after the merge. The
+  findings of a merged one become one follow-up card that blocks nothing.
 - **CI runs only the suites a pull request's paths can reach**, keeping the
   cross-checks where one area's files gate another's.
 - **A red `main` names the merge that broke it and its author.**

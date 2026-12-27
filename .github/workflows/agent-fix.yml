@@ -144,12 +144,24 @@ jobs:
     # its concurrency group on the comment body, and its CI requires every
     # phrase admitted here to be in that group (DRE-5227) — add a phrase
     # there before adding one here.
+    #
+    # NOTHING SERIOUS (DRE-13702). A verdict posted with `serious:no` starts no
+    # run: nothing waits for its findings, which become a card after the merge.
+    # The word is posted in a prelaunch repo only (scripts/serious_word.py), and
+    # it is read at the start of the comment alone, one line per cause tag
+    # (verdict_cause.CAUSE_TAGS), so findings that quote it change nothing. It
+    # is asked here and not in a step: a run that starts and then stops makes
+    # the merge gate wait (condition F), and nothing wakes the gate after it.
     if: >
       github.event_name == 'workflow_dispatch' ||
       (github.event.issue.pull_request &&
        github.event.comment.user.login == 'agent-bureau-qa-bot[bot]' &&
        (contains(github.event.comment.body, 'VERDICT: REQUEST_CHANGES') ||
-        contains(github.event.comment.body, 'VERDICT: FAIL'))) ||
+        contains(github.event.comment.body, 'VERDICT: FAIL')) &&
+       !(startsWith(github.event.comment.body, '🔎 QA Critic — VERDICT: REQUEST_CHANGES cause:unmet-criteria serious:no @') ||
+          startsWith(github.event.comment.body, '🔎 QA Critic — VERDICT: REQUEST_CHANGES cause:defect serious:no @') ||
+          startsWith(github.event.comment.body, '🔎 QA Critic — VERDICT: REQUEST_CHANGES cause:unverified-claim serious:no @') ||
+          startsWith(github.event.comment.body, '🔎 QA Critic — VERDICT: REQUEST_CHANGES cause:scope serious:no @'))) ||
       (github.event.issue.pull_request &&
        github.event.comment.user.type == 'User')
     # HEAVY (DRE-4846, DRE-10979): a fix run re-runs the product's test suite and
