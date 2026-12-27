@@ -281,7 +281,8 @@ harness run, and its conclusion is the suite's: a red suite reads
 | `harness-run-not-on-main` | a run whose branch is not `main` (before DRE-4149, a PR-head run); it proved a commit that is not on the trunk. Since DRE-6993 such a run no longer starts the promotion, so this receipt is no longer written | nothing — it was never a candidate |
 | `harness-cancelled-by-newer-push` | displaced by a merge train; never started | nothing — it advances when the trunk quietens |
 | `harness-failed` | the harness went red on this commit | a red trunk; the medic and `red-main-repair.yml` own it |
-| `channel-held` | `CHANNEL_HOLD` is set, or could not be read just now; a go-back sets it too, and its text then says who put `stable` back and why | clear the variable when the hold is done — after a go-back, once the fix is on `main` |
+| `channel-held` | `CHANNEL_HOLD` is set; a go-back sets it too, and its text then says who put `stable` back and why | clear the variable when the hold is done — after a go-back, once the fix is on `main` |
+| `channel-hold-unreadable` | `CHANNEL_HOLD` could not be read after five tries, so whether a person paused the channel is unknown and nothing moved | nothing to clear — run Promote Channel again |
 | `by-hand-went-back` | a person put `stable` back to a commit it had been on, and automatic promotion is held | read the reason; once the fix is on `main`, clear `CHANNEL_HOLD` — see "Putting the channel back" below |
 | `harness-blocked-by-sandbox` | the harness never judged this commit — its own sandbox (reconcile/merge-gate/linear-sync) failed first | nothing proven either way; the next run re-proves this trunk |
 | `harness-blocked-by-github-queue` | GitHub left a sandbox run queued with no jobs, and it stayed stuck through the harness's two re-runs (DRE-6147) | nothing proven either way; GitHub's queue, not the code — the next run re-proves this trunk |
@@ -433,16 +434,19 @@ the newer one and its next job reads the older scripts; the run after it is
 whole. Whether a change needs newer data than the older version can read is
 recorded nowhere in this repository, and the run says so rather than guess.
 
-The run refuses, and goes red, for a bot login (a bot's re-run of a person's
-run included), an empty reason, a commit not on `main`, the commit `stable` is
-on, one ahead of it, and one the `pipeline-channel` release records (the
-newest 500) do not show `stable` on. A record it cannot read is a refusal too.
+A `yes` that is refused goes red. A `check` prints the same refusal and stays
+green, because a no is its answer. The run refuses a bot login (a bot's re-run
+of a person's run included), an empty reason, a commit not on `main`, the
+commit `stable` is on, one ahead of it, and one the `pipeline-channel` release
+records (the newest 500) do not show `stable` on. A record it cannot read is a refusal too.
 `force` is not read on this route.
 
 **Going back holds the channel.** Before it moves the tag, the run sets
 `CHANNEL_HOLD` to who put it back and why, and reads it back. If the hold
 cannot be set, nothing moves, and the run prints the command that sets it by
-hand. A crash in between leaves the old version, held. A hold already there
+hand. The one exception is a hold a person has already set, when GitHub does
+not let the run's token write the variable: the run goes on once it has read
+that hold back live, and the hold keeps that person's words alone. A crash in between leaves the old version, held. A hold already there
 keeps its words, in front of the new ones. Every promotion reads the variable
 again before it decides, so one that was queued before the go-back is held
 too. To let `stable` move again, **once the fix is on `main`**:

@@ -218,6 +218,8 @@
 #   Q4 COMMAND LIMITS. A run's `vars` may date from when it was queued, so an
 #      ordinary promotion reads CHANNEL_HOLD again (`hold_now`) before it
 #      decides; otherwise a run queued before the hold could undo the go-back.
+#      The look-back alone keeps the queued value: it runs before the token is
+#      minted, moves nothing, and the decision after it reads the live hold.
 #   Q5 CRASH MID-FLOW. The hold is written and read back before the move, so a
 #      crash leaves the old state or a held one.
 #
@@ -352,11 +354,10 @@ jobs:
           TO_SHA: ${{ steps.plan.outputs.to }}
           REASON: ${{ github.event.inputs.reason }}
           MOVER: ${{ github.triggering_actor }}
-          SEEN: ${{ vars.CHANNEL_HOLD }}
         run: |
           python3 scripts/channel_back.py hold --repo "$GITHUB_REPOSITORY" \
             --from="$FROM_SHA" --to="$TO_SHA" --reason="$REASON" \
-            --by="$MOVER" --seen="$SEEN"
+            --by="$MOVER"
 
       - name: Move stable back
         if: steps.plan.outputs.go == 'true'
@@ -1304,7 +1305,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PROMOTED: ${{ steps.decide.outputs.promote }}
           OUTCOME: ${{ steps.decide.outputs.outcome }}
-          HOLD: ${{ vars.CHANNEL_HOLD }}
+          HOLD: ${{ steps.hold_now.outputs.hold || vars.CHANNEL_HOLD }}
           PYTHONPATH: scripts
         run: |
           SINCE_LINE="$(python3 scripts/channel_hold.py since --repo "$GITHUB_REPOSITORY" || true)"

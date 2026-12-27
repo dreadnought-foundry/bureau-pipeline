@@ -58,7 +58,8 @@ What is needed next is exactly one of `NEXT_STEPS`:
     (it failed with no step failed), or the stuck job's run needs canceling
     and re-running, on attempt 1; or the decision is `harness-inconclusive`
     and the failing job, if any, is the harness's own — GitHub refused it for
-    a rate limit, which no fix clears (DRE-9068);
+    a rate limit, which no fix clears (DRE-9068); or the decision is
+    `channel-hold-unreadable` and no job failed;
   * a fix — a job failed at a step (a test or a harness scenario), or the
     decision is `mirror-tests-failed`;
   * a person — the run is already on attempt 2 or later, the decision is
@@ -228,6 +229,8 @@ OUTCOME_NEXT = {
     pc.OUTCOME_CANCELLED: RERUN,
     pc.OUTCOME_FAILED: FIX,
     pc.OUTCOME_HELD: PERSON,
+    # Nobody is known to have paused it, so there is nothing to clear.
+    pc.OUTCOME_HOLD_UNREAD: RERUN,
     pc.OUTCOME_BLOCKED: RERUN,
     pc.OUTCOME_QUEUE_STALL: RERUN,
     # GitHub's meter refused the harness (DRE-9068): nothing to fix.

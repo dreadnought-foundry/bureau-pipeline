@@ -169,7 +169,7 @@ def hold_now(repo: str) -> str:
                 return ""
         if left:
             pause()
-    return f"{HOLD} could not be read just now, so nothing moves until it can"
+    return pc.HOLD_UNREAD
 
 
 def reads_back(repo: str, text: str) -> bool:
@@ -184,7 +184,7 @@ def reads_back(repo: str, text: str) -> bool:
     return False
 
 
-def set_hold(repo: str, *, frm: str, to: str, reason: str, by: str, seen: str) -> int:
+def set_hold(repo: str, *, frm: str, to: str, reason: str, by: str) -> int:
     today = pacific(datetime.now(timezone.utc)).split()[0]
     mine = (f"who={by} since={today} a person put {pc.CHANNEL} back from {frm[:7]} to "
             f"{to[:7]}, because: {one_line(reason)}")
@@ -194,21 +194,22 @@ def set_hold(repo: str, *, frm: str, to: str, reason: str, by: str, seen: str) -
         done = subprocess.run(["gh", "variable", "set", HOLD, "--repo", repo, "--body", text],
                               capture_output=True, text=True)
         if done.returncode != 0:
-            raise RuntimeError(done.stderr.strip())
+            # A token that may not write variables needs a person to have set
+            # the hold first, and it counts only if it reads back now.
+            if not (already and not_allowed(done.stderr)):
+                raise RuntimeError(done.stderr.strip())
+            text = already
         if not reads_back(repo, text):
-            say(f"::error::{HOLD} was set, and could not be read back as written, so "
-                f"nothing moved. Automatic promotion may be held. Run this again, or:",
-                way_out(repo))
+            was = "was already set, and could not be read again" if text == already else (
+                "was set, and could not be read back as written")
+            say(f"::error::{HOLD} {was}, so nothing moved. Automatic promotion may be "
+                f"held. Run this again, or:", way_out(repo))
             return 1
     except RuntimeError as e:      # GhReadError is one
-        # A token that may not write variables needs a person to have set the
-        # hold first. `seen` may be out of date, so nothing else leans on it.
-        if not (seen.strip() and not_allowed(str(e))):
-            say(f"::error::{HOLD} could not be set, so nothing moved: {one_line(str(e))}. "
-                f"Set it yourself, then run this again: gh variable set {HOLD} --repo "
-                f"{repo} --body \"who=<you> since={today} <why>\"")
-            return 1
-        text = seen
+        say(f"::error::{HOLD} could not be set, so nothing moved: {one_line(str(e))}. "
+            f"Set it yourself, then run this again: gh variable set {HOLD} --repo "
+            f"{repo} --body \"who=<you> since={today} <why>\"")
+        return 1
     say(f"Automatic promotion is held. {HOLD} reads: {text}", way_out(repo))
     return 0
 
@@ -232,7 +233,7 @@ def main(argv=None) -> int:
     parser.add_argument("command", choices=("plan", "hold", "record", "hold-now"))
     parser.add_argument("--repo", required=True)
     parser.add_argument("--mode", default="check")
-    for name in ("--sha", "--reason", "--from", "--to", "--seen"):
+    for name in ("--sha", "--reason", "--from", "--to"):
         parser.add_argument(name, default="", dest=name[2:].replace("from", "frm"))
     parser.add_argument("--by", action="append", default=[])
     args = parser.parse_args(argv)
@@ -254,7 +255,7 @@ def main(argv=None) -> int:
         return 0
     facts = dict(frm=args.frm, to=args.to, reason=args.reason, by=args.by[0])
     if args.command == "hold":
-        return set_hold(args.repo, seen=args.seen, **facts)
+        return set_hold(args.repo, **facts)
     record(args.repo, **facts)
     return 0
 
