@@ -375,6 +375,22 @@ followed by what the card waits on and what releases it. `<reason>` is one of:
   not read and why. Only a sweep that runs this code reads the line, so a
   repo whose sweep rides `@stable` reads it once `stable` carries DRE-10856.
 
+- `in-joined-pull` — any card that another card's pull request in the same
+  project names on its `Batch closes:` line (DRE-13580,
+  `scripts/joined_pull.py`). The card is told once while that pull request is
+  open, and once more if it has merged and the card is still open. A project
+  that isn't live yet closes the card on the merge. In a live project a person
+  closes it. The wait ends when that pull request closes without merging, or
+  when somebody takes the card off its line, before the merge or after it.
+  Once it has merged, moving the card to Planning also gets it built again.
+  Only a merge into the default branch counts. An In Progress or In Review
+  card named that way, with no open pull request of its own and no run alive,
+  goes to Queued under the same notice and is not counted as a dead run. A
+  card the WIP cap, its epic or an open blocker holds is told too. A pull
+  request nobody finishes holds its cards with no alarm. A read that fails
+  moves and promotes nothing, and goes on the read ledger, or is a `DEGRADED:`
+  line for a rate limit. A declared wait, never clocked.
+
 The once-only key is the pair `(card, reason)`: the comment's own head,
 `🧾 promotion-wait: <reason> —`, read back off the card's whole thread through
 `reconcile._surface_once`. A second reason gets its own comment. At the budget

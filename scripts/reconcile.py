@@ -13,7 +13,9 @@ Checks (card must carry **Repo:** atlas, any owner-prefix form):
   In Review   stale >2h: PR merged -> Done; verdict bound to the current
               head (DRE-1990) -> merge-gate; verdict missing OR stale/
               unbound -> re-trigger qa-review; no PR -> requeued,
-              capped by the shared dead-run cap (DRE-2034)
+              capped by the shared dead-run cap (DRE-2034), unless a
+              person's account closed the PR and its branch is kept: the
+              card stays and is told once (DRE-13094)
 
 The old start lane retires (DRE-7129): `drain_retiring_lanes` moves every
 card still in it to In Progress, except an epic, which
@@ -266,6 +268,7 @@ import epic_cap  # noqa: E402
 # count, an epic's initiative and its mandate, each read and printed, never acted on.
 import admission  # noqa: E402
 import auto_start  # noqa: E402
+import base_deleted_note  # noqa: E402 — DRE-13094: ONE window for a close its deleted base caused
 # DRE-10075: the automatic start's switch; live, the admission limit also
 # governs the cap's answers and the start from the line.
 import auto_start_switch  # noqa: E402
@@ -285,6 +288,7 @@ import review_resend  # noqa: E402
 import prose_blockers  # noqa: E402
 # DRE-8646: ONE source for why a Queued card whose blockers are all finished
 # waits — the hold line's predicate, and the comment said once per reason.
+import joined_pull  # noqa: E402
 import promotion_wait  # noqa: E402
 # DRE-6225: ONE reader of the `PROOF:` title — a proof card receives no person
 # marker, so `hand_built` reads it as a person's card by its title.
@@ -524,6 +528,11 @@ REVIEW_NUDGE_CAP_RERUN_KEY = "review-nudge-cap-rerun"
 # `unconverted` row of config/pipeline-acts.json until the console gives it
 # one), and with no `@<head> (` so review_nudges_spent never counts it.
 ORPHAN_DRAFT_READY_KEY = "orphan-draft-ready"
+# A person's account closed the card's pull request without merging it and its
+# branch is kept, so the card stays in the review lane instead of being
+# requeued as a dead run (DRE-13094). Said once per pull request, under
+# `closed-on-purpose #<pr>`. Spelled `_KEY`, not `_TAG`, for the reason above.
+CLOSED_ON_PURPOSE_KEY = "closed-on-purpose"
 #: The Verify stub whose runs the cap reads at the head (DRE-9191).
 VERIFY_WORKFLOW = "verify.yml"
 #: A Verify run that ended with no verdict is re-run once per head, long
@@ -7228,6 +7237,139 @@ def pick_up_orphan_draft(card: dict, pr: dict) -> bool:
     return True
 
 
+#: Whether the pull request is this repository's own, whether its head branch
+#: still exists, and the newest closes and base deletions, in one read. `last`, because only the newest close is judged.
+_CLOSE_TIMELINE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      isCrossRepository
+      headRef { name }
+      timelineItems(itemTypes: [BASE_REF_DELETED_EVENT, CLOSED_EVENT], last: 100) {
+        nodes {
+          __typename
+          ... on BaseRefDeletedEvent { createdAt }
+          ... on ClosedEvent { createdAt actor { __typename login } }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+class CloseRecord(NamedTuple):
+    """GitHub's own record of a pull request's newest close (DRE-13094)."""
+
+    branch_kept: bool
+    base_deleted: bool
+    by_person: bool
+    own: bool = False  # from this repository, not a fork
+
+    @property
+    def on_purpose(self) -> bool:
+        return (self.own and self.branch_kept and not self.base_deleted
+                and self.by_person)
+
+
+def _is_own(pr: dict) -> bool:
+    """Whether `pr` is from this repository and not a fork (`_merge_sets`' rule).
+    Raises ReconcileReadError when GitHub's answer does not say."""
+    crossed = pr.get("isCrossRepository")
+    if not isinstance(crossed, bool):
+        raise ReconcileReadError("the answer does not say whose pull request it is")
+    return not crossed
+
+
+def _close_record(number: int) -> CloseRecord:
+    """How pull request `number` was last closed, read once off its timeline.
+
+    `by_person` is the closing actor's `__typename`, `User` or not: a bot's
+    account, and an actor GitHub no longer names, are not a person.
+    `base_deleted` is `base_deleted_note`'s rule: a base deletion at or up to
+    `WINDOW_SECONDS` before the newest close caused it, whoever deleted the
+    base. Raises ReconcileReadError when the answer cannot be read whole."""
+    owner, _, name = REPO.partition("/")
+    out = gh_read("api", "graphql", "-f", f"query={_CLOSE_TIMELINE_QUERY}",
+                  "-f", f"owner={owner}", "-f", f"name={name}",
+                  "-F", f"number={number}")
+    try:
+        data = json.loads(out or "{}")
+        if data.get("errors"):
+            raise ReconcileReadError(f"PR #{number}'s timeline read answered errors")
+        pull = data["data"]["repository"]["pullRequest"]
+        own = _is_own(pull)
+        branch_kept = pull["headRef"] is not None
+        closes, deletions = [], []
+        for node in pull["timelineItems"]["nodes"]:
+            at = datetime.fromisoformat(node["createdAt"].replace("Z", "+00:00"))
+            if node["__typename"] == "ClosedEvent":
+                closes.append((at, (node["actor"] or {}).get("__typename")))
+            else:
+                deletions.append(at)
+        if not closes:
+            raise ReconcileReadError(f"PR #{number} is closed with no close on its timeline")
+        closed_at, actor_type = max(closes, key=lambda close: close[0])
+        window = timedelta(seconds=base_deleted_note.WINDOW_SECONDS)
+        base_deleted = any(closed_at - window <= at <= closed_at for at in deletions)
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise ReconcileReadError(
+            f"PR #{number}'s timeline answered an unreadable shape ({e!r})") from e
+    return CloseRecord(branch_kept, base_deleted, actor_type == "User", own)
+
+
+def _carried_by_another(identifier: str, number: int) -> bool:
+    """Whether another of this repository's own pull requests on the card, not
+    `number`, is open or merged. Raises ReconcileReadError when unreadable."""
+    out = gh_read("pr", "list", "--repo", REPO, "--state", "all", "--limit", "30",
+                  "--search", f"head:agent/{identifier}",
+                  "--json", "number,headRefName,state,isCrossRepository")
+    try:
+        return any(
+            _is_own(pr) and card_pr.pr_state(pr) in ("OPEN", "MERGED")
+            for pr in json.loads(out or "[]")
+            if pr["number"] != number
+            and card_pr.matches_card(pr.get("headRefName"), identifier))
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise ReconcileReadError(
+            f"{identifier}'s other pull requests answered an unreadable shape ({e!r})") from e
+
+
+def closed_on_purpose(identifier: str, pr: dict | None) -> bool:
+    """Did a person choose to close this pull request and keep its work
+    (DRE-13094), with no other one carrying the card? Asked only of one that is
+    closed and not merged. Raises ReconcileReadError when that cannot be read."""
+    if pr is None or card_pr.pr_state(pr) != "CLOSED":
+        return False
+    return (_close_record(pr["number"]).on_purpose
+            and not _carried_by_another(identifier, pr["number"]))
+
+
+def say_closed_on_purpose(card: dict, pr: dict) -> None:
+    """Tell the card, once per pull request, that it waits in the review lane
+    and how to go on. The hold is the lane itself: no label and no stamp."""
+    ident, number = card["identifier"], pr["number"]
+    # The space after the number keeps #62's line from being read as #629's.
+    opening = f"🧹 Reconcile: {CLOSED_ON_PURPOSE_KEY} #{number} "
+    print(f"{CLOSED_ON_PURPOSE_KEY} #{number}: {ident} stays in {REVIEW_LANE} — "
+          "a person's account closed its pull request and the branch is kept")
+    if linear_ops.count_comments(ident, opening):
+        return
+    linear_ops.cmd_comment(
+        ident,
+        f"🧹 Reconcile: {CLOSED_ON_PURPOSE_KEY} #{number} — a person's GitHub "
+        f"account closed pull request #{number} without merging it, so this card "
+        f"is not sent back to be rebuilt. Its branch is kept, and the card stays "
+        f"in {REVIEW_LANE}.\n\n"
+        "To go on, do one of these:\n"
+        f"- Reopen the pull request, and mark it ready if it's a draft. It is then "
+        f"reviewed as usual: https://github.com/{REPO}/pull/{number}\n"
+        "- Move this card to Planning, and it gets a fresh routing verdict and "
+        "is built again from there.\n\n"
+        "Deleting the branch sends this card back to be built.",
+    )
+
+
 def review_nudge_draft_standing(card: dict, head: str) -> bool:
     """A draft notice for `head` stands on the card newer than its newest
     review or gate receipt for that head, so the draft is already said
@@ -7873,7 +8015,10 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
     verifier FAIL, or a run under a held receipt (`canceled_check.held_at`)
     `canceled_check.HELD_HOURS` old or more. It is `_CAP_WAIT`, nothing
     written, while a run or the Verify run is still going, or under a held
-    receipt younger than that.
+    receipt younger than that: the approved-but-red sweep may still give that
+    run its one re-run (DRE-12430). Once its re-run receipt stands, the run is waited
+    on while it starts and goes, and the question goes when it finished
+    canceled again — never a second re-run from here.
 
     A Verify run `rerun_no_verdict_verify` already re-ran at the head — its
     `verify-no-verdict-rerun @<head>` receipt on the pull request — is not
@@ -7930,10 +8075,14 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
         if run_id is None:
             return ask("a canceled check has no workflow run to re-run")
         held = canceled_check.held_at(worker, head, run_id)
-        if held is not None:
-            if held is canceled_check.HELD_UNTIMED or (
-                    now - held < timedelta(hours=canceled_check.HELD_HOURS)):
-                waits.append(f"run {run_id} is held off its runner service")
+        fresh = held is canceled_check.HELD_UNTIMED or (
+            held is not None
+            and now - held < timedelta(hours=canceled_check.HELD_HOURS))
+        retried = canceled_check.rerun_attempt(worker, head, run_id)
+        if held is not None and retried is None:
+            if fresh:
+                waits.append(f"run {run_id} is held off its runner service, and its "
+                             "one re-run may still come")
                 continue
             return ask(f"run {run_id} was held {canceled_check.HELD_HOURS} or more "
                        "hours ago and is an operator's")
@@ -7943,6 +8092,11 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
         if run.get("status") != "completed":
             waits.append(f"run {run_id} is still {run.get('status') or 'going'}")
             continue
+        if held is not None:
+            if fresh and int(run.get("run_attempt") or 1) <= retried:
+                waits.append(f"run {run_id} was just re-run and has not started")
+                continue
+            return ask(f"run {run_id} was held, re-run once, and canceled again")
         jobs = []
         for check in run_checks:
             name = str(check.get("name") or f"job {check.get('id')}")
@@ -10108,6 +10262,57 @@ def _surface_once(identifier: str, tag: str | None, notice: str) -> None:
         )
 
 
+def _gh_for_joined(*args: str) -> str:
+    return gh_read(*args)
+
+
+def _joined_pulls() -> joined_pull.JoinedPulls:
+    """This repo's pull requests, for one pass over the cards (DRE-13580)."""
+    return joined_pull.JoinedPulls(REPO, _gh_for_joined)
+
+
+def say_in_joined_pull(identifier: str, carrier: joined_pull.Carrier) -> None:
+    """Tell the card which pull request delivers it, once while that one is open
+    and once when it has merged."""
+    said = promotion_wait.notice(promotion_wait.IN_JOINED_PULL, identifier,
+                                 pull=carrier.number, merged=carrier.merged)
+    print(f"promotion: {identifier} is delivered by pull request #{carrier.number}"
+          f"{', which has merged' if carrier.merged else ''} — not built by itself, "
+          f"a declared wait in {QUEUE_LANE} — skipping")
+    # Up to the comma after the number, so #50 is never read as #500.
+    _surface_once(identifier, said[:said.index(",") + 1], said)
+
+
+def left_to_joined_pull(card: dict, lane: str, joined: joined_pull.JoinedPulls) -> bool:
+    """True when another card's pull request delivers this one, or nobody can say: the
+    sweep then starts nothing. Delivered, it goes to the queue, where the merge can close
+    it and promotion holds it, and it is not counted as a dead run (DRE-13580)."""
+    ident = card["identifier"]
+    try:
+        carrier = joined.carrying(ident, card_comment_bodies(card))
+    except (ReconcileReadError, joined_pull.Unread) as e:
+        _joined_unread(ident, e, lane)
+        return True
+    if carrier is None:
+        return False
+    guard = _door_guard(card, labels_absent=(HOLD_LABEL, *routing_verdict.hand_marks()))
+    if linear_ops.cmd_state(ident, QUEUE_LANE, "--park", **guard) is False and _door_guard(card):
+        return True
+    say_in_joined_pull(ident, carrier)
+    return True
+
+
+def _joined_unread(identifier: str, error: Exception, lane: str) -> None:
+    if isinstance(error, ReconcileRateLimited):
+        _degrade(promotion_wait.IN_JOINED_PULL, identifier, error,
+                 then=f"left in {lane}; the next sweep reads it again",
+                 state="rate-limited")
+        return
+    _read_failures.append(f"{promotion_wait.IN_JOINED_PULL} on {identifier}: {error}")
+    print(f"promotion: {identifier} is left in {lane} — whether another pull request "
+          f"delivers it could not be read ({error}) — skipping")
+
+
 def _say_promotion_wait(card: dict, bodies: list[str], reason: str | None,
                         **facts) -> None:
     """Say on the card, once per reason, why it waits (DRE-8646).
@@ -11199,6 +11404,7 @@ def promote_ready(
     # ONE door read in `on`, so a thread past fifty comments is not paged
     # from Linear every pass (DRE-5850). Nothing in `off` and `shadow`.
     _door_epic_threads(gated_epics)
+    joined = _joined_pulls()
     for index, card in enumerate(candidates):
         # The ONE deliberately silent exit in this loop (DRE-2918). The sweep is
         # per-repo over the whole team's Backlog, so speaking here would make
@@ -11218,6 +11424,21 @@ def promote_ready(
         # comprehension, hoisted to the first of them.
         bodies = card_comment_bodies(card)
         blocker = open_agent_blocker(card)
+        # Delivered by another card's pull request (DRE-13580): a declared
+        # wait, never `stand()`-ed. Asked before every gate below, since a card
+        # that was told is read by that pull request's number, however long a
+        # gate holds it. A read that failed is said past them all, where the
+        # card would be promoted; until then the gate that holds it speaks.
+        unread = None
+        if not card_is_epic(card, bodies):
+            try:
+                carrier = joined.carrying(card["identifier"], bodies)
+            except (ReconcileReadError, joined_pull.Unread) as e:
+                unread = e
+            else:
+                if carrier is not None:
+                    say_in_joined_pull(card["identifier"], carrier)
+                    continue
         # The cap, asked PER CARD (DRE-3385). With the budget gone, only a card
         # bound for a person goes on — WORKBENCH or OPERATOR: the sweep moves
         # it and no run is dispatched at it, so it takes no slot. Everything
@@ -11849,6 +12070,11 @@ def promote_ready(
                       "held on it")
                 if reading.told is not None:
                     _surface_once(ident, reading.told[0], "\n\n".join(reading.told))
+        # Whether another card's pull request delivers it, asked above and not
+        # answered (DRE-13580): promoted on a guess, it could be built twice.
+        if unread is not None:
+            _joined_unread(card["identifier"], unread, QUEUE_LANE)
+            continue
         # The card's own `Waits for stable:` line (DRE-10856), asked of every
         # card here, before the live re-check and the sign-in probe: a card
         # that waits for bureau-pipeline's `stable` to carry a named merge
@@ -16142,12 +16368,40 @@ def _read_run_workflow(run: dict) -> tuple[str | None, str, str | None]:
     return out, path, None
 
 
+def _attempt_jobs(run_id, attempt: int) -> tuple[list | None, str | None]:
+    """The jobs of one attempt of a run, as (jobs, why they could not be
+    read). An answer holding fewer jobs than it counts is a failed read."""
+    out, detail = _actions_read((
+        "api", f"repos/{REPO}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"))
+    try:
+        answer = json.loads(out) if detail is None and out else None
+    except ValueError:
+        answer = None
+    jobs = answer.get("jobs") if isinstance(answer, dict) else None
+    if not isinstance(jobs, list):
+        return None, detail or "no jobs in the answer"
+    if int(answer.get("total_count") or 0) > len(jobs):
+        return None, f"{len(jobs)} of {answer['total_count']} jobs in the answer"
+    return jobs, None
+
+
+def _never_ran(pr: dict, run_id, attempt: int) -> bool:
+    """Whether an earlier attempt's canceled jobs never got a runner, so it is
+    not the run's one retry (DRE-12430). One that cannot be read counts."""
+    jobs, why = _attempt_jobs(run_id, attempt)
+    if jobs is None:
+        print(f"canceled-check: PR #{pr['number']} the jobs of run {run_id} attempt "
+              f"{attempt} could not be read ({why}) — it counts as the retry")
+        return False
+    return runner_service.never_ran(jobs)
+
+
 def _runner_gate(pr: dict, run_id, run: dict) -> runner_service.Gate:
     """Whether re-running `run` would send a job back onto the runner service
     it just had a hang, an out-of-memory kill or a lost runner on (DRE-8817).
     Asked by `canceled_check.decide` only for a run it would re-run. Reads,
     in order and only as far as the answer needs: the run's workflow file
-    (which column its jobs read), its attempt-1 jobs, each failed or canceled
+    (which column its jobs read), its current attempt's jobs, each failed or canceled
     job's annotations, and the log of a failed job whose annotations name no
     bad end. Any read that fails is `runner_service.unread`, naming it."""
     text, path, why = _read_run_workflow(run)
@@ -16158,16 +16412,11 @@ def _runner_gate(pr: dict, run_id, run: dict) -> runner_service.Gate:
         print(f"canceled-check: PR #{pr['number']} run {run_id} — {path}: "
               f"{column_why}, so it reads no single runner column and re-runs as before")
         return runner_service.gate((), None, {})
-    out, detail = _actions_read((
-        "api", f"repos/{REPO}/actions/runs/{run_id}/attempts/1/jobs?per_page=100"))
-    try:
-        jobs = (json.loads(out) or {}).get("jobs") if detail is None and out else None
-    except (ValueError, AttributeError):
-        jobs = None
-    if not isinstance(jobs, list):
+    attempt = int(run.get("run_attempt") or 1)
+    jobs, why = _attempt_jobs(run_id, attempt)
+    if jobs is None:
         return runner_service.unread(
-            f"the jobs of run {run_id} attempt 1 could not be read "
-            f"({detail or 'no jobs in the answer'})")
+            f"the jobs of run {run_id} attempt {attempt} could not be read ({why})")
     failed = []
     for job in jobs:
         if not isinstance(job, dict) or job.get("conclusion") not in runner_service.FAILED:
@@ -16200,8 +16449,10 @@ def _tend_canceled_runs(pr: dict, sha: str, unknown: dict) -> bool:
 
     DRE-8817: a run that would be re-run is first asked `_runner_gate`, and
     one whose column still names the service a job just failed on is held —
-    said once with `canceled_check.held_receipt` and re-run on a
-    later pass inside `canceled_check.HELD_HOURS` once the column has moved.
+    said once with `canceled_check.held_receipt` and re-run on a later pass
+    inside `canceled_check.HELD_HOURS` once the column has moved, or, for a job
+    our own machines lost, `canceled_check.HELD_MINUTES` after it was held
+    (DRE-12430).
     A gate read that fails re-runs nothing and posts nothing on this pass.
 
     Returns False when a re-run was refused, so the caller sends no fix agent
@@ -16226,7 +16477,8 @@ def _tend_canceled_runs(pr: dict, sha: str, unknown: dict) -> bool:
         jobs = canceled_check.canceled_jobs(checks)
         step = canceled_check.decide(
             run_id, run, sha, worker, now=now,
-            gate=(lambda r=run, i=run_id: _runner_gate(pr, i, r)))
+            gate=(lambda r=run, i=run_id: _runner_gate(pr, i, r)),
+            never_ran=(lambda n, i=run_id: _never_ran(pr, i, n)))
         print(f"canceled-check: PR #{pr['number']} {step.action} — {step.why} "
               f"({', '.join(jobs)}); no fix agent for it")
         if step.action == "rerun":
@@ -16244,7 +16496,9 @@ def _tend_canceled_runs(pr: dict, sha: str, unknown: dict) -> bool:
                 continue
             _post_pr_note(pr["number"], pipeline_act.receipt(
                 canceled_check.RERUN_ACT,
-                canceled_check.rerun_receipt(pr["number"], sha, run_id, jobs, limit)))
+                canceled_check.rerun_receipt(
+                    pr["number"], sha, run_id, jobs, limit,
+                    attempt=int(run.get("run_attempt") or 1))))
         elif step.action == "tell":
             _post_pr_note(pr["number"], pipeline_act.receipt(
                 canceled_check.AGAIN_ACT,
@@ -16252,7 +16506,8 @@ def _tend_canceled_runs(pr: dict, sha: str, unknown: dict) -> bool:
         elif step.action == "held":
             _post_pr_note(pr["number"], pipeline_act.receipt(
                 canceled_check.AGAIN_ACT,
-                canceled_check.held_receipt(pr["number"], sha, run_id, step.why, now)))
+                canceled_check.held_receipt(
+                    pr["number"], sha, run_id, step.why, now, ours=step.ours)))
     return ok
 
 
@@ -23629,6 +23884,7 @@ def main(
     # work is one question — what is stuck and what does it need — and a
     # line per card is a log nobody greps.
     with _phase("nudge_loop"):
+        joined = _joined_pulls()
         for card in mine:
             ident, state = card["identifier"], card["state"]["name"]
             if held(card) or ident in flagged:
@@ -23859,6 +24115,8 @@ def main(
                     print(f"start-window: {ident} held on the runner line since "
                           f"{_pt(held_since)}")
                     continue
+                if left_to_joined_pull(card, state, joined):
+                    continue
                 # The receipt follows the dispatch's REAL outcome: a 🧹 success
                 # receipt on a 403'd dispatch is the DRE-1254 false-receipt class.
                 # The success note is _TODO_REDISPATCH_NOTE so the watchdog's
@@ -23893,6 +24151,8 @@ def main(
                 # instead of looping forever (DRE-1403).
                 if agent_run_alive(ident):
                     print(f"live: {ident} agent run still going — leaving alone")
+                    continue
+                if left_to_joined_pull(card, state, joined):
                     continue
                 # THE ARTIFACT FACT, BEFORE THE ABSENT PR (DRE-3262). "No pull
                 # request" is the only thing this branch could see, and on
@@ -24027,6 +24287,24 @@ def main(
                             f"{STALE_MINUTES[REVIEW_LANE] // 60}h; review re-triggered.",
                         )
             elif state == REVIEW_LANE and not is_open:
+                if left_to_joined_pull(card, REVIEW_LANE, joined):
+                    continue
+                # A PULL REQUEST A PERSON CLOSED IS NOT A DEAD RUN (DRE-13094).
+                # Ahead of the count, so the planner hand-off at the cap is
+                # skipped with the requeue.
+                try:
+                    on_purpose = closed_on_purpose(ident, pr)
+                except ReconcileReadError as e:
+                    # Unread is not "nobody chose it": act on nothing for this
+                    # card, sweep the rest, exit red (DRE-2034's rule).
+                    _read_failures.append(
+                        f"{ident} who closed PR #{pr['number']}: {e}")
+                    print(f"{CLOSED_ON_PURPOSE_KEY}: {ident} is left in {REVIEW_LANE} "
+                          f"— who closed PR #{pr['number']} could not be read ({e})")
+                    continue
+                if on_purpose:
+                    say_closed_on_purpose(card, pr)
+                    continue
                 # Capped like the In Progress dead-run path (DRE-1403 mechanics,
                 # same shared DEAD_TAG counter): uncapped, a card whose PR keeps
                 # reading as gone laps the review lane → Todo → In Progress → the

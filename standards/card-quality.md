@@ -1283,6 +1283,11 @@ reader (`parse(text) -> BatchLine(ids, problem)`), and
 `card-done` guards the branch's own card passes. In a `live` or unmarked repo
 the line closes nothing.
 
+While that pull request is open, and after it merges, the sweep doesn't build a
+card its line names: the card waits in Queued under one
+`🧾 promotion-wait: in-joined-pull` comment (DRE-13580). A pull request that
+closes without merging ends the wait, and so does taking the card off the line.
+
 Absorb only cards still in Intake.
 Absorb only a card that carries the batch card's repo: label.
 An Intake card with no `repo:` label, which is common (the groomer lists such
