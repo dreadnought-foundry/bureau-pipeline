@@ -198,7 +198,7 @@ class TestDecide:
         decision = self_answer.decide(inputs(verdict=("refused", "it deletes data")))
         assert (decision.answer, decision.condition, decision.name) == (
             self_answer.CEO, 6, "check-agreed")
-        assert "it deletes data" in decision.reason
+        assert decision.reason == "the check refused"
 
     def test_a_question_with_no_recommendation_is_never_answered(self):
         decision = self_answer.decide(inputs(question_body=question(recommendation=None)))
@@ -348,9 +348,9 @@ class TestShadow:
         out = run(capsys, live=live, monkeypatch=monkeypatch)
         assert out[0] == ("self-answer: shadow — 2 questions read, 1 would answer, "
                           "1 left for the CEO")
-        assert f'self-answer: DRE-1 would answer — "{LABEL}"; check agreed: {WHY}' in out
-        assert any(line.startswith("self-answer: DRE-2 left for the CEO — condition 6 "
-                                   "check-agreed: ") for line in out)
+        assert "self-answer: DRE-1 would answer — the check agreed" in out
+        assert not any(LABEL in line or WHY in line for line in out)
+        assert "self-answer: DRE-2 left for the CEO — condition 6 check-agreed: the check refused" in out
         assert stub.comments == [] and stub.moves == []
 
     def test_no_line_opens_the_arms_prefix(self, linear, capsys, monkeypatch):
@@ -368,7 +368,8 @@ class TestThroughTheThread:
         linear([answerable("DRE-1", asked=NOW - timedelta(hours=5),
                            checked=NOW - timedelta(hours=1))])
         out = run(capsys, monkeypatch=monkeypatch)
-        assert f'self-answer: DRE-1 would answer — "{LABEL}"; check agreed: {WHY}' in out
+        assert "self-answer: DRE-1 would answer — the check agreed" in out
+        assert not any(LABEL in line or WHY in line for line in out)
 
     def test_a_refused_receipt_leaves_it_at_condition_6(self, linear, capsys, monkeypatch):
         linear([answerable("DRE-1", verdict="refused")])
@@ -457,7 +458,8 @@ class TestLive:
         out = run(capsys, live="true", monkeypatch=monkeypatch)
         assert order == ["comment", "move"]
         assert out[0] == "self-answer: live — 1 questions read, 1 answered, 0 left for the CEO"
-        assert f'self-answer: DRE-1 answered — "{LABEL}"; check agreed: {WHY}' in out
+        assert "self-answer: DRE-1 answered — the check agreed" in out
+        assert not any(LABEL in line or WHY in line for line in out)
         assert stub.moves == [("DRE-1", "In Progress", "Green Light")]
         assert stub.lanes["DRE-1"] == "In Progress"
 
