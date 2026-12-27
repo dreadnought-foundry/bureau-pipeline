@@ -301,6 +301,7 @@ class GitHub:
         if self.now.pop("stops_the_run", False):  # the runner is lost just after the move
             self.save()
             os.kill(os.getppid(), signal.SIGKILL)
+            os._exit(1)  # nothing waits for this call now, so a later save would race the test
         return self.one_ref(None, branch)
 
     def merge_branch(self, given):

@@ -29,6 +29,7 @@ import fix_context  # noqa: E402
 import fix_convergence  # noqa: E402
 import hygiene_prs_held  # noqa: E402
 import reconcile  # noqa: E402
+import triage_repair  # noqa: E402
 
 WORKER = "agent-bureau-bot[bot]"
 HOLD = "🛑 Fix attempt 5 blocked: which table wins?"
@@ -467,6 +468,9 @@ class SweepTest(unittest.TestCase):
         self.assertIn("could not be read", log)
         self.linear.cmd_advance.assert_not_called()
         self.linear.remove_label.assert_not_called()
+        # The sweep reads it again, so this note parks nothing: whatever puts
+        # the card in Triage later is not answered as if this had.
+        self.assertIsNone(triage_repair.arrival_row({}, [note]))
         # Said once for each answer.
         self.sweep([hold(), says("unreadable", "CONTRIBUTOR")], told=[note])
         self.linear.cmd_comment.assert_not_called()
@@ -499,6 +503,10 @@ class SweepTest(unittest.TestCase):
         self.assertIn("answer again", note)
         self.linear.cmd_advance.assert_called_once_with(
             "DRE-2409", reconcile.PARKED_STATE, reconcile.REVIEW_LANE)
+        # Triage Repair knows who sent the card, and rewrites nothing.
+        row = triage_repair.arrival_row({}, [note])
+        self.assertEqual((row or {}).get("unit"), "reconcile.py#_say_answer_not_read")
+        self.assertEqual(row["repair"], "none")
         self.sweep(thread, told=[note])
         self.linear.cmd_comment.assert_not_called()
         self.linear.cmd_advance.assert_not_called()
