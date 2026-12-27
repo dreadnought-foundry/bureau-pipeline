@@ -114,17 +114,16 @@ the members from the merges on `main` and finishes the rest, once each.
 ## What we turned down
 
 - **GitHub's merge queue**, for the reasons in the earlier record.
-- **Merging the set's pull request with GitHub's button.** That adds a commit nobody
-  tested, and puts the members one step away from `main`'s own line, where the release
-  notes, the sweep and the repair of a red `main` read each merge's number.
+- **Merging the set's pull request everywhere.** That adds one more merge commit, and puts
+  the members one step away from `main`'s own line. Where `main` accepts a direct move, the
+  set still lands that way. Only a protected `main` gets the other one, below.
 
 ## What it asks of a repo
 
-- **`main` must accept a direct move by the qa-bot.** Where branch protection requires a
-  pull request, GitHub refuses the move, and every set would be tested and then dropped.
-  Do not switch sets on in such a repo. Nobody loosens a protection to make sets work: a
-  protected repo needs the set's own pull request merged the ordinary way, which is not
-  built.
+- **`main` must accept a direct move by the qa-bot, or the merge of a pull request by it.**
+  Nobody loosens a protection, or adds an exception to one, to make sets work. The next
+  section says what happens on a protected `main`. A check that the protection requires must
+  be one that runs on the set's draft, or GitHub refuses the merge.
 - **Its merge gate file should pass `gate_minutes: 30`.** Deciding on four and finishing
   four takes longer than one. Every other repo keeps the 10 minutes it had. A landing that
   runs out of time is finished by the next run.
@@ -134,6 +133,34 @@ the members from the merges on `main` and finishes the rest, once each.
 - **GitHub must mark each member as merged** when `main` reaches its commit. The tests
   assume it. A trial in a sandbox repo has to show it before any repo switches sets on. A
   member GitHub did not mark keeps its branch and is named in the gate's log.
+
+## On a protected `main` (DRE-13521)
+
+The trial of December 26, 2026 showed that GitHub refuses the direct move (HTTP 422) where
+a protection asks for a pull request. So:
+
+1. The gate tries the direct move first, as everywhere. A repo that accepts it sees no change.
+2. If GitHub refuses it and `main` has not moved, the gate marks the set's own pull request
+   ready, reads `main` once more, and merges it at the tested commit. GitHub refuses if the
+   branch is at any other commit.
+3. That leaves one merge commit on `main` whose files are the tested ones, because the set
+   was made on `main`'s last commit. The members' own merges are below it.
+4. If GitHub refuses that too, the set is dropped, GitHub's own words are in the note, and
+   the members go on one by one. Nothing stays stuck, and the same set isn't tried again.
+
+`main` can move between the last read and the merge. GitHub compares the set's commit and
+not `main`'s, so the set would land beside a change it was not tested with. The gate says so
+on the set, and `main`'s own checks test the two together. A protection that also asks for an
+up-to-date branch closes that moment: GitHub then refuses, and the set is dropped. The merge
+slot already keeps every other merge by the gate out of it.
+
+The release notes and the repair of a red `main` read the members in place of that one merge
+(`set_landing.py`). The sweep finishes a landing that stopped partway, once per member. The
+critic doesn't review the set's own pull request: every member had its own review.
+
+What the trial must show on a protected `main`: the merge happens at exactly the tested
+commit, every member shows as merged, each card closes once, and `main`'s own checks pass.
+Then, on purpose, move `main` right before the merge.
 
 ## The trial, before any repo switches sets on
 

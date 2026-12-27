@@ -606,11 +606,19 @@ jobs:
           # verdict is never carried (it is the thing being re-measured).
           SHADOW: ${{ inputs.shadow }}
           REPLAY_SHA: ${{ inputs.replay_sha }}
+          # DRE-13521: on a protected `main` a set lands by marking its own pull
+          # request ready. Each member was reviewed by itself, so it is not again.
+          OWN_SET: ${{ github.event.pull_request.head.ref == 'bot/merge-set' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'agent-bureau-qa-bot[bot]' }}
         run: |
           if [ "$SHADOW" = "true" ]; then
             echo "shadow replay of $REPLAY_SHA — reviewed unconditionally"
             echo "review=true" >> "$GITHUB_OUTPUT"
             echo "head_sha=$REPLAY_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$OWN_SET" = "true" ]; then
+            echo "a set's own pull request — each member had its own review, so not reviewed"
+            echo "review=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # A draft is skipped whatever started the run (DRE-5801). An
