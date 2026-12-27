@@ -242,6 +242,7 @@ import hold  # noqa: E402
 import out_of_memory  # noqa: E402
 import pipeline_act  # noqa: E402
 import plan_restart  # noqa: E402
+import private_fix  # noqa: E402 — the name of a titled run
 from routing_verdict import HAND_BUILT_LABEL  # noqa: E402
 import runner_service  # noqa: E402
 import stream_watchdog  # noqa: E402
@@ -318,8 +319,9 @@ RULE_REVIEW = "review-sign-in-rerun"
 RULE_REVIEW_LOST = "review-sign-in-lost"
 
 # The only workflows that rule starts again, by the exact names of their calling
-# stubs, compared the way PLAN_WORKFLOW is. A list and never a pattern: nothing
-# that releases, deploys or writes to a live system can come to match it.
+# stubs, compared the way PLAN_WORKFLOW is, but without a titled run's number. A
+# list and never a pattern: nothing that releases, deploys or writes to a live
+# system can come to match it.
 REVIEW_WORKFLOWS = frozenset({"qa review", "verify"})
 
 # The two events the superseded rule reads. A `push` run on the default branch
@@ -589,7 +591,7 @@ def review_starts_again(*, rotation: bool, workflow, attempt, event: str,
     request started, is left to the sweep."""
     head, tip = (head_sha or "").strip(), (tip_sha or "").strip()
     return bool(
-        rotation and str(workflow or "").strip().lower() in REVIEW_WORKFLOWS
+        rotation and private_fix.untitled(workflow).lower() in REVIEW_WORKFLOWS
         and str(attempt or "").strip() == "1"
         and (event or "").strip() == SUPERSEDED_PR_EVENT and head and head == tip)
 
@@ -1688,7 +1690,7 @@ def _decide_cli(args) -> int:
     if (rotation and card and facts is not None and is_plan_workflow(args.workflow)
             and _attempt(args.run_attempt) in (1, 2)):
         thread = rotation_thread(card, thread)
-    lost = rotation and str(args.workflow or "").strip().lower() in REVIEW_WORKFLOWS
+    lost = rotation and private_fix.untitled(args.workflow).lower() in REVIEW_WORKFLOWS
     decision = decide(
         parked_because=parked,
         execution=execution_from_log(log_text),
