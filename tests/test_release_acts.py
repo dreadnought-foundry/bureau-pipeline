@@ -30,10 +30,9 @@ two different things and both matter:
      are.
 
 WHY THESE ACTS EXIST AT ALL, and why nothing emits them. The train relays the
-surface script's output AFTER the script has exited — `scripts/release_train.py`,
-`run_surface`, runs it with `capture_output=True` and prints the captured lines
-once the process is done — so the run's own log carries no per-stage
-timestamps. The stages are recorded instead by the caller's surface script, as
+surface script's lines as they come (`release_train._run_shown`, DRE-13770), in
+the script's own words: nothing in them says which stage began or ended. The
+stages are recorded instead by the caller's surface script, as
 GitHub deployment statuses (agent-bureau DRE-3519), and the console reads them
 from there. Every row is therefore `adopted: false`: nothing in this tree posts
 a receipt carrying the tag, and nothing will.

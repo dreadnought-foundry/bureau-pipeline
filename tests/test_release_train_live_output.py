@@ -13,6 +13,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -151,6 +152,73 @@ def test_a_line_that_cannot_be_shown_does_not_stop_the_deploy(kind, tmp_path):
         _run(kind, tmp_path,
              "for i in $(seq 1 20000); do echo \"line $i\"; done\ntouch finished\n", out)
     assert (tmp_path / "finished").exists()
+
+
+class _Breaks:
+    """A stream whose reading fails after its first line."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def __iter__(self):
+        yield self._stream.readline()
+        raise OSError("the pipe could not be read")
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def _popen(monkeypatch, change=lambda process: None):
+    """The scripts the train starts; each is stopped after ten seconds, so a
+    train that would wait for one for ever fails here instead."""
+    started = []
+    real = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        process = real(*args, **kwargs)
+        started.append(process)
+        timer = threading.Timer(10, process.kill)
+        timer.daemon = True
+        timer.start()
+        change(process)
+        return process
+
+    monkeypatch.setattr(release_train.subprocess, "Popen", popen)
+    return started
+
+
+@BOTH
+def test_output_that_cannot_be_read_does_not_stop_the_deploy(kind, tmp_path, monkeypatch):
+    def breaks(process):
+        process.stdout = _Breaks(process.stdout)
+
+    _popen(monkeypatch, breaks)
+    lines = []
+    with pytest.raises(OSError, match="the pipe could not be read"):
+        _run(kind, tmp_path, "echo first\nfor i in $(seq 1 50000); do "
+             "echo \"line $i\"; done\ntouch finished\n", lines.append)
+    assert (tmp_path / "finished").exists()
+    assert lines == ["release-train: [site] first"]
+
+
+@BOTH
+def test_a_train_that_cannot_read_the_script_never_leaves_it_running(
+        kind, tmp_path, monkeypatch):
+    started = _popen(monkeypatch)
+
+    class NoThread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    timer = threading.Timer
+    monkeypatch.setattr(release_train, "threading",
+                        SimpleNamespace(Thread=NoThread, Timer=timer))
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        _run(kind, tmp_path, "exec sleep 5", print)
+    assert len(started) == 1 and started[0].poll() is not None
 
 
 # --- what is read from the output afterward ---------------------------------------
