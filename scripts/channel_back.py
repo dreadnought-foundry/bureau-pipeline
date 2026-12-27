@@ -172,6 +172,18 @@ def hold_now(repo: str) -> str:
     return f"{HOLD} could not be read just now, so nothing moves until it can"
 
 
+def reads_back(repo: str, text: str) -> bool:
+    """Whether CHANNEL_HOLD now reads `text`. One failed read is not a no."""
+    for _ in range(READS):
+        try:
+            if live_hold(repo) == text:
+                return True
+        except GhReadError as e:
+            print(f"{HOLD} could not be read: {e}", file=sys.stderr)
+        pause()
+    return False
+
+
 def set_hold(repo: str, *, frm: str, to: str, reason: str, by: str, seen: str) -> int:
     today = pacific(datetime.now(timezone.utc)).split()[0]
     mine = (f"who={by} since={today} a person put {pc.CHANNEL} back from {frm[:7]} to "
@@ -183,12 +195,11 @@ def set_hold(repo: str, *, frm: str, to: str, reason: str, by: str, seen: str) -
                               capture_output=True, text=True)
         if done.returncode != 0:
             raise RuntimeError(done.stderr.strip())
-        for _ in range(READS):
-            if live_hold(repo) == text:
-                break
-            pause()
-        else:
-            raise RuntimeError("it did not read back as written")
+        if not reads_back(repo, text):
+            say(f"::error::{HOLD} was set, and could not be read back as written, so "
+                f"nothing moved. Automatic promotion may be held. Run this again, or:",
+                way_out(repo))
+            return 1
     except RuntimeError as e:      # GhReadError is one
         # A token that may not write variables needs a person to have set the
         # hold first. `seen` may be out of date, so nothing else leans on it.
