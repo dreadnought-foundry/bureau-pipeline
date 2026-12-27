@@ -6313,7 +6313,31 @@ def _answer_never_read(pr: dict) -> bool:
     return not thread or fix_context.never_read(thread, WORKER_REST_LOGIN)
 
 
-def fix_dispatch_blocked(pr: dict, *, red_checks=()) -> bool:
+def _waits_for_a_person(pr: dict) -> bool:
+    """True when no agent may work on this pull request, and says so (DRE-13620).
+
+    It is read off the critic's newest comment, for no request. A private fix is
+    a person's to fix, and so is a red test or a conflict on it. A review that
+    couldn't read the card or the pull request holds no findings, but a red test
+    after its approval and a conflict need none. So for those two it is asked
+    now, one read, whether an agent may start. agent-fix asks `private_fix`
+    itself, so a listing without comments is safe."""
+    newest = (critic_comment_bodies(pr) or [""])[-1]
+    case = private_fix.mark_of(newest) or private_fix.ORDINARY
+    if private_fix.unread(newest) and (
+            pr.get("mergeStateStatus") == "DIRTY" or merge_gate.verdict_token(
+                merge_gate.first_line(newest), merge_gate.CRITIC_MARKER) == "APPROVE"):
+        case = private_fix.case_of(REPO, str(pr["number"]))
+    if case in (private_fix.PRIVATE, private_fix.CARD_MISSING):
+        _ask_a_person(pr)
+        print(f"park-gate: PR #{pr['number']} is a person's to fix — not dispatching agent-fix")
+    elif case != private_fix.ORDINARY:
+        print(f"park-gate: PR #{pr['number']} waits until its card and its pull request can be "
+              "read — not dispatching agent-fix")
+    return case != private_fix.ORDINARY
+
+
+def fix_dispatch_blocked(pr: dict, *, red_checks=(), refresh: bool = False) -> bool:
     """True when the PR's card is human-parked and the caller must NOT
     dispatch agent-fix for it. A ref with no card (repair/*, experiments)
     has no park state to consult and never blocks.
@@ -6325,7 +6349,10 @@ def fix_dispatch_blocked(pr: dict, *, red_checks=()) -> bool:
     passes: the checks `proof_dispatch.record_red_checks` says the record is
     red on (DRE-6571). A failed check is the fix agent's, for the check
     only, so the record refusal lifts and the human park is read as for any
-    card. Imported here, not at the top: proof_dispatch imports this module."""
+    card. Imported here, not at the top: proof_dispatch imports this module.
+
+    `refresh` is the stale-merge-ref sweep's: it brings `main` into the branch
+    and sends no agent, so a private fix gets one like any other (DRE-13652)."""
     import proof_dispatch  # noqa: PLC0415 — the import cycle above
 
     if proof_dispatch.proof_record_branch(pr.get("headRefName")):
@@ -6340,25 +6367,7 @@ def fix_dispatch_blocked(pr: dict, *, red_checks=()) -> bool:
             f"{', '.join(red_checks)} — the fix agent has it, for the check only "
             "(DRE-6571)"
         )
-    # DRE-13620, read off the critic's newest comment, for no request. A private
-    # fix is a person's to fix, and so is a red test or a conflict on it. A review
-    # that couldn't read the card or the pull request holds no findings, but a red
-    # test after its approval and a conflict need none. So for those two it is
-    # asked now, one read, whether an agent may start.
-    # agent-fix asks `private_fix` itself, so a listing without comments is safe.
-    newest = (critic_comment_bodies(pr) or [""])[-1]
-    case = private_fix.mark_of(newest) or private_fix.ORDINARY
-    if private_fix.unread(newest) and (
-            pr.get("mergeStateStatus") == "DIRTY" or merge_gate.verdict_token(
-                merge_gate.first_line(newest), merge_gate.CRITIC_MARKER) == "APPROVE"):
-        case = private_fix.case_of(REPO, str(pr["number"]))
-    if case in (private_fix.PRIVATE, private_fix.CARD_MISSING):
-        _ask_a_person(pr)
-        print(f"park-gate: PR #{pr['number']} is a person's to fix — not dispatching agent-fix")
-        return True
-    if case != private_fix.ORDINARY:
-        print(f"park-gate: PR #{pr['number']} waits until its card and its pull request can be "
-              "read — not dispatching agent-fix")
+    if not refresh and _waits_for_a_person(pr):
         return True
     if _answer_never_read(pr):
         print(
@@ -14130,7 +14139,7 @@ def refresh_stale_merge_refs() -> None:
             break
         walked += 1
         try:
-            if fix_dispatch_blocked(pr):
+            if fix_dispatch_blocked(pr, refresh=True):
                 continue  # human-parked card (DRE-2024); said by the gate
             counted = _refresh_one_merge_ref(pr, decision, lane)
         except Exception as e:  # noqa: BLE001 — one PR must not cost the rest
@@ -17826,6 +17835,8 @@ def restart_answered_blockers() -> None:
             if fix_context.unread_runs_spent(thread, decision, WORKER_REST_LOGIN):
                 _say_answer_not_read(pr, decision, last=True)
             continue
+        if _waits_for_a_person(pr):
+            continue  # agent-fix would stop at once, so nothing says it runs
         if pr.get("mergeStateStatus") == "DIRTY":
             print(
                 f"answered blocker: PR #{pr['number']} is DIRTY — releasing "
@@ -19866,9 +19877,13 @@ _asked_a_person: set = set()
 
 def _ask_a_person(pr: dict) -> None:
     """One card for a person about an open pull request no agent works on
-    (DRE-13620), once per version, by the note's count. A card that can't be
-    filed is recorded, and the next sweep tries again."""
-    sha = pr.get("headRefOid") or ""
+    (DRE-13620), and one note on it for each version, which is the count. A card
+    that is still open stands for the new version too (DRE-13652). A card that
+    can't be filed is recorded, and the next sweep tries again. The count is
+    read off the whole thread, and an unread one waits."""
+    pr = dict(pr)
+    _read_whole_threads([pr], "the card for a person")
+    sha = "" if pr.get(THREAD_UNREADABLE) else pr.get("headRefOid") or ""
     if not sha or (pr["number"], sha) in _asked_a_person or _worker_receipt_count(
             pr, private_fix.PERSON_TAG, by=is_worker_pool_comment):
         return
@@ -19888,9 +19903,11 @@ def _ask_a_person(pr: dict) -> None:
 def _hand_to_a_person(pr: dict) -> None:
     """Ask a person when an open pull request's red verdict is one no agent can
     work from. A critic's verdict that couldn't be read waits for its second try,
-    and for `REREAD_HOURS` at most. A red test or a conflict is
+    and for `REREAD_HOURS` at most, and so does a tester's that couldn't be read
+    while the critic's is on its way. A red test or a conflict is
     `fix_dispatch_blocked`'s to hand over."""
     sha = pr.get("headRefOid") or ""
+    waits = False
     critic, tester = ((found or [{}])[-1] for found in (critic_comments(pr), verifier_comments(pr)))
     for said, marker, red in ((critic, merge_gate.CRITIC_MARKER, "REQUEST_CHANGES"),
                               (tester, merge_gate.VERIFIER_MARKER, "FAIL")):
@@ -19899,11 +19916,14 @@ def _hand_to_a_person(pr: dict) -> None:
         if not private_fix.is_short(body) or merge_gate.verdict_token(line, marker) != red \
                 or not sha or merge_gate.verdict_sha(line) != sha:
             continue
+        if waits and private_fix.unread(body):
+            continue
         if said is critic and private_fix.unread(body):
             asked = _newest_worker_receipt_at(pr, private_fix.REREAD_TAG, by=is_worker_pool_comment)
             overdue = asked and _review_resend_now() - datetime.fromisoformat(
                 asked.replace("Z", "+00:00")) > timedelta(hours=private_fix.REREAD_HOURS)
             if not asked or ((said.get("createdAt") or "") <= asked and not overdue):
+                waits = True
                 continue
         _ask_a_person(pr)
         return
