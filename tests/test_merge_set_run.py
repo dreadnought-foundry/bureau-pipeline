@@ -16,6 +16,7 @@ import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -654,8 +655,74 @@ def test_refused_that_way_too_it_is_dropped_and_they_go_one_by_one(hub, gate, st
     assert "At least 1 approving review is required." in answer["reason"]
     assert hub.refs["main"] == start and gate.finished == [] and gate.released == []
     assert hub.pulls[pull]["state"] == "closed" and "bot/merge-set" not in hub.refs
-    assert hub.said(9, run.ALONE) and hub.said(3, run.DROPPED)
-    assert form(hub, gate)["set"] == "none", "the same set would only be refused again"
+    for number in (9, 3):
+        [note] = hub.said(number, run.ALONE)
+        assert "At least 1 approving review is required." in str(note)
+        assert not hub.said(number, run.DROPPED)
+    for leader in (9, 3):
+        assert form(hub, gate, leader)["set"] == "none", "it would only be refused again"
+
+
+def test_no_answer_to_the_merge_sends_only_the_leader_alone(hub, gate):
+    pull, _, _ = locked(hub, gate, 3)
+    send = hub.send
+
+    def silent(method, path, body):
+        if method == "PUT":
+            raise run.GitHubError(502, "Bad gateway")
+        return send(method, path, body)
+    hub.send = silent
+    assert land(hub, gate, pull)["set"] == "dropped"
+    assert hub.said(9, run.ALONE) and hub.said(3, run.DROPPED) and not hub.said(3, run.ALONE)
+
+
+def test_all_of_githubs_refusal_is_kept_and_none_of_ghs_hint():
+    said = ("gh: Repository rule violations found\n\nRequired status check \"parts\" is "
+            "expected.\n\n (HTTP 405)\nhint: made up\nmore of the hint\n")
+    done = mock.Mock(returncode=1, stdout="", stderr=said)
+    with mock.patch.object(run.subprocess, "run", return_value=done):
+        with pytest.raises(run.GitHubError) as e:
+            run.GitHub().get("repos/o/r/x")
+    assert e.value.status == 405
+    assert str(e.value) == ("repos/o/r/x failed: Repository rule violations found Required "
+                            "status check \"parts\" is expected. (HTTP 405)")
+
+
+def test_a_canceled_check_drops_the_set_and_marks_nobody(hub, gate):
+    pull, tip = formed(hub, gate, 3, 7)
+    canceled = [{**GREEN[0], "name": "unit", "conclusion": "cancelled"}]
+    hub.checks[tip] = GREEN + canceled
+    answer = land(hub, gate, pull)
+    assert answer["set"] == "dropped"
+    assert "`unit` was canceled and none failed" in answer["reason"]
+    for number in (9, 3, 7):
+        assert hub.said(number, run.DROPPED) and not hub.said(number, run.ALONE)
+
+
+def test_a_canceled_check_beside_a_failed_one_is_not_named_as_failed(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip] = GREEN + [{**GREEN[0], "name": "unit", "conclusion": "cancelled"},
+                               {**GREEN[0], "name": "lint", "conclusion": "failure"}]
+    assert land(hub, gate, pull)["set"] == "split"
+    [note] = hub.said(9, run.ALONE)
+    assert "failed `lint`." in str(note)
+
+
+def test_asking_stops_when_forming_has_taken_too_long(hub, gate):
+    hub.pull(9)
+    for number in (3, 5, 7):
+        hub.pull(number, waiting=False)
+    at = [NOW]
+
+    def slow(number):
+        gate.checked.append(number)
+        at[0] += timedelta(seconds=run.FORM_SECONDS)
+        return "merge"
+    gate.check = slow
+    s = sets(hub, gate)
+    s.now = lambda: at[0]
+    assert s.form(9, hub.pulls[9]["head"]["sha"])["set"] == "formed"
+    assert len(gate.checked) == 1, "the set is made of those found in time"
 
 
 def test_a_check_that_starts_when_it_is_marked_ready_is_waited_for(hub, gate):
