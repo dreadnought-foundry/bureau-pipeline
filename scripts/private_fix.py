@@ -20,7 +20,8 @@ THIS FILE IS THE ONE PLACE THAT HOLDS THE RULE. Everything else asks it:
     `death_receipt.py` its last message (`last_words_may_stand`);
   * `review_follow_up.py` files one card for a person after a merge, with fixed
     words, `agent-fix.yml` doesn't start, and the sweep sends no fixer. While the
-    pull request is open, the sweep files that card once per version;
+    pull request is open, the sweep keeps one open card for it, and a note on the
+    pull request names each version;
   * the sweep asks once per commit for a red review that couldn't read the card
     or the pull request (`unread`, `reread_note`);
   * `medic.yml` puts fixed words in place of the diagnosis (`quiet-medic`).
@@ -35,7 +36,10 @@ fix, never like an ordinary one. The sentence then says which of the two it is.
 A card that doesn't exist is asked for once, and the sentence says so.
 A pull request whose branch names no card is judged by its own words.
 
-An ordinary pull request changes in nothing: `shorten` doesn't open its file.
+An ordinary pull request keeps its comments word for word, with one exception.
+Only `shorten` may write the mark that says a comment was shortened (`mark_of`).
+So when an ordinary comment already holds one in the mark's place, `shorten` puts
+it in backticks, and nobody reads the pull request as one no agent may work on.
 
 Nothing here prints a word it read from a pull request, a card or a verdict.
 """
@@ -61,7 +65,8 @@ PRIVATE = "private"
 CARD_UNREAD = "card-unread"
 PULL_UNREAD = "pull-unread"
 CARD_MISSING = "card-missing"
-CASES = (ORDINARY, PRIVATE, CARD_UNREAD, PULL_UNREAD, CARD_MISSING)
+RUN_UNNAMED = "run-unnamed"
+CASES = (ORDINARY, PRIVATE, CARD_UNREAD, PULL_UNREAD, CARD_MISSING, RUN_UNNAMED)
 
 #: What `read_card` answers when Linear says there is no such card. It is an
 #: answer, so nobody asks again.
@@ -117,6 +122,22 @@ def card_in(branch: str | None) -> str:
     """The card a head branch names, or "" for none."""
     m = _CARD.search(branch or "")
     return m.group(0).upper() if m else ""
+
+
+def untitled(workflow: str | None) -> str:
+    """A workflow's name without the number of a titled run: GitHub gives the
+    name of a run titled "Agent Fix #12" as that title."""
+    return re.sub(r" #[1-9][0-9]*\Z", "", (workflow or "").strip())
+
+
+def pull_in(title: str | None, workflow: str) -> str:
+    """The pull request a check's run is titled for, or "" for none. The calling
+    file sets it, as in "Agent Fix #12". Any other title is somebody's own words."""
+    name = untitled(workflow)
+    if name.lower() not in PULL_CHECKS:
+        return ""
+    m = re.fullmatch(re.escape(name) + r" #([1-9][0-9]*)", title or "")
+    return m.group(1) if m else ""
 
 
 def _card_case(card: dict | None) -> str:
@@ -249,7 +270,7 @@ def once_more(settled: str, repo: str, pr: str, card: str) -> str:
 
 
 def decide_run(repo: str, *, event: str, branch: str, default: str, sha: str, card: str,
-               words: str = "", workflow: str = "") -> str:
+               words: str = "", workflow: str = "", title: str = "") -> str:
     """The same question about a failed run, for the medic: the run's own pull
     request, or after a merge the one its commit came from, and every card named.
 
@@ -258,7 +279,8 @@ def decide_run(repo: str, *, event: str, branch: str, default: str, sha: str, ca
     test run's log can quote the words without being about a private fix.
 
     A check of a pull request (`PULL_CHECKS`) that was started by hand or by a
-    comment names no pull request. Then the answer is "can't tell"."""
+    comment stands on no branch of its own. The run's `title` says which pull
+    request it is for (`pull_in`). Without one the answer is "can't tell"."""
     pulls: list[dict] | None = []
     if branch and branch != default:
         pulls = read_patiently(lambda: read_pulls_of_branch(repo, branch))
@@ -269,6 +291,9 @@ def decide_run(repo: str, *, event: str, branch: str, default: str, sha: str, ca
             return PRIVATE
         if message is None:
             pulls = None
+    if pulls == [] and event != "push" and (number := pull_in(title, workflow)):
+        named = read_patiently(lambda: read_pull(repo, number))
+        pulls = None if named is None else [named]
     if pulls is None:
         return PULL_UNREAD
     cards = {c for c in (card.upper(), card_in(branch), *(card_in(p["branch"]) for p in pulls)) if c}
@@ -276,9 +301,10 @@ def decide_run(repo: str, *, event: str, branch: str, default: str, sha: str, ca
         return PRIVATE
     if not cards and not pulls and event != "push" and says_so(words):
         return PRIVATE
-    if not pulls and (event.startswith("pull_request") or (
-            event != "push" and workflow.strip().lower() in PULL_CHECKS)):
+    if not pulls and event.startswith("pull_request"):
         return PULL_UNREAD
+    if not pulls and event != "push" and untitled(workflow).lower() in PULL_CHECKS:
+        return RUN_UNNAMED
     cases = {_card_case(read_patiently(lambda c=c: read_card(c))) for c in sorted(cards)}
     return next((c for c in (PRIVATE, CARD_UNREAD, CARD_MISSING) if c in cases), ORDINARY)
 
@@ -468,6 +494,14 @@ def last_words_may_stand(record: dict | None) -> bool:
 # --- the medic ----------------------------------------------------------------------------
 
 
+_MEDIC_WHY = {
+    CARD_UNREAD: "The card couldn't be read",
+    PULL_UNREAD: "The pull request couldn't be read",
+    CARD_MISSING: "The card this run names doesn't exist",
+    RUN_UNNAMED: "The run doesn't name its pull request",
+}
+
+
 def settle_medic(case: str, run: str, words: Path, files: tuple[Path, Path, Path]) -> None:
     """Put the medic's files back, or fixed words in their place. The step moved
     them into `words` before it asked, so a step that is stopped shows nothing."""
@@ -485,7 +519,7 @@ def settle_medic(case: str, run: str, words: Path, files: tuple[Path, Path, Path
 def quiet_medic(case: str, run: str, *, report: Path, question: Path, choices: Path) -> None:
     """Fixed words in place of the medic's three files."""
     why = "Private fix." if case == PRIVATE else (
-        "The card or the pull request couldn't be read, so the diagnosis isn't shown here.")
+        f"{_MEDIC_WHY.get(case, _MEDIC_WHY[PULL_UNREAD])}, so the diagnosis isn't shown here.")
     said = f"{why} A check failed, and the reason isn't written here."
     do = "Run the same check on your own Mac."
     report.write_text(f"{said} {do}\n\nThe failed run: {run}\n", encoding="utf-8")
@@ -525,7 +559,7 @@ def main(argv: list[str]) -> int:
                    help="the pipeline wrote this status itself: say the case, keep the text")
     mode("withheld", "--file", file=True)
     mode("quiet-medic", "--repo", "--event", "--branch", "--default-branch", "--sha", "--card",
-         "--workflow", "--log", "--run-url", "--words", "--report", "--question", "--choices",
+         "--workflow", "--title", "--log", "--run-url", "--words", "--report", "--question", "--choices",
          "--github-output", repo=True, words=True, report=True, question=True, choices=True)
     args = ap.parse_args(argv)
 
@@ -538,8 +572,13 @@ def main(argv: list[str]) -> int:
     if args.mode == "shorten":
         settled = settled_case({} if args.settled is None else {CASE_ENV: args.settled})
         case = once_more(settled, args.repo, args.pr, args.card)
-        if case != ORDINARY and not args.whole:
-            path = Path(args.file)
+        path = Path(args.file)
+        if case == ORDINARY:
+            said = path.read_bytes().decode("utf-8", errors="surrogateescape")
+            if mark_of(said):  # only `shorten` puts a mark there
+                was = said.splitlines()[2]
+                path.write_bytes(said.replace(was, f"`{was}`", 1).encode("utf-8", errors="surrogateescape"))
+        elif not args.whole:
             body = path.read_text(encoding="utf-8", errors="replace")
             path.write_text(shorten(body, case, args.run_url,
                                     lambda: read_change(args.repo, args.pr), by=args.by), encoding="utf-8")
@@ -550,7 +589,7 @@ def main(argv: list[str]) -> int:
                       for f in (Path(args.log or os.devnull), kept / files[0].name) if f.is_file())
     case = decide_run(args.repo, event=args.event, branch=args.branch,
                       default=args.default_branch, sha=args.sha, card=args.card,
-                      words=words, workflow=args.workflow)
+                      words=words, workflow=args.workflow, title=args.title)
     settle_medic(case, args.run_url, kept, files)
     return _say(case, args.github_output)
 

@@ -92,15 +92,16 @@ def refused_by_the_tester(word: str = "FAIL", case: str = pf.PRIVATE, sha: str =
 
 @pytest.mark.parametrize("comment", [review(pf.PRIVATE), review(pf.CARD_MISSING), refused_by_the_tester(), refused_by_the_tester(case=pf.CARD_UNREAD)])
 @pytest.mark.parametrize("merge_state", ["CLEAN", "DIRTY"])
-def test_a_refused_private_fix_gets_one_card_for_each_version(comment, merge_state, monkeypatch, cards):
+def test_a_refused_private_fix_gets_one_card_and_a_note_for_each_version(comment, merge_state, monkeypatch, cards):
     def pull(*comments, sha=SHA):
         return {**_pr(sha=sha, comments=comments), "mergeStateStatus": merge_state}
 
     running(monkeypatch, "completed")
+    monkeypatch.setattr(reconcile, "active_cards", lambda *a, **k: [])  # the last version's nudge reads it
     pr = pull(comment)
     [note] = map(_body, _run([pr])["receipts"])
     [(title, text, how)] = cards
-    assert "#141" in title and SHA[:8] in title and "A person" in text
+    assert "#141" in title and SHA in text and "A person" in text
     assert REASON not in title + text + note and SHA in note and "DRE-90" in note
     assert {"needs-human", "no-code"} <= set(how["labels"]) and how["lane"] == "Intake"
     note = said("agent-bureau-bot-2", note)
@@ -112,8 +113,14 @@ def test_a_refused_private_fix_gets_one_card_for_each_version(comment, merge_sta
     _run([pr])
     assert len(cards) == 1
     new = dict(comment, body=comment["body"].replace(SHA, NEW))
+    [told] = map(_body, _run([pull(comment, note, new, sha=NEW)])["receipts"])
+    assert len(cards) == 1 and NEW in told and "DRE-90" in told  # the open card stands for both
+    cards.clear()  # that card is closed
+    _run([pull(comment, note, new, sha="c" * 40)])
+    assert cards == []  # and nobody refused this version
+    reconcile._asked_a_person.clear()
     _run([pull(comment, note, new, sha=NEW)])
-    assert len(cards) == 2
+    assert len(cards) == 1
 
 
 @pytest.mark.parametrize("comments", [
@@ -148,6 +155,19 @@ def test_a_review_that_could_not_read_gets_its_card_after_the_second_try(monkeyp
     assert len(cards) == 1
 
 
+@pytest.mark.parametrize("tester, waits", [(pf.CARD_UNREAD, True), (pf.PULL_UNREAD, True), (pf.PRIVATE, False)])
+def test_a_tester_who_could_not_read_waits_for_the_second_review_too(tester, waits, monkeypatch, cards):
+    running(monkeypatch, "completed")
+    first, refused = review(pf.CARD_UNREAD), refused_by_the_tester(case=tester)
+    _run([_pr(comments=[refused, first])])
+    assert len(cards) == (0 if waits else 1)
+    if waits:
+        note = said("agent-bureau-bot-2", pf.reread_note(SHA))
+        again = dict(review(pf.PRIVATE, "APPROVE"), createdAt="2026-12-26T02:00:00Z")
+        _run([_pr(comments=[refused, first, note, again])])
+        assert len(cards) == 1
+
+
 def test_a_card_that_cannot_be_filed_is_recorded_and_asked_for_again(monkeypatch, cards):
     import review_follow_up as rf
 
@@ -167,6 +187,49 @@ def test_a_card_that_cannot_be_filed_is_recorded_and_asked_for_again(monkeypatch
 def test_a_verdict_on_an_older_version_gets_no_card(cards):
     reconcile._hand_to_a_person(_pr(comments=[review(pf.PRIVATE, sha=NEW), refused_by_the_tester(sha=NEW)]))
     assert cards == []
+
+
+@pytest.mark.parametrize("comment, dispatches", [(review(pf.PRIVATE), 0), (review(None), 1)])
+@pytest.mark.parametrize("merge_state", ["CLEAN", "DIRTY"])
+def test_an_answer_says_the_fixer_runs_only_when_it_does(comment, dispatches, merge_state, monkeypatch, cards):
+    import json
+
+    sent, said_there, released = [], [], []
+    pr = {**_pr(comments=[comment]), "mergeStateStatus": merge_state}
+    monkeypatch.setattr(reconcile, "_actions_runs_busy", lambda workflow: False)
+    monkeypatch.setattr(reconcile, "_gh_as_reader", lambda *a: json.dumps([pr]))
+    monkeypatch.setattr(reconcile, "_thread_worth_fetching", lambda pr: True)
+    monkeypatch.setattr(reconcile, "_pr_thread", lambda number: [{"body": "an answer"}])
+    monkeypatch.setattr(reconcile.fix_context, "operator_decision", lambda *a: {"body": "an answer"})
+    monkeypatch.setattr(reconcile.fix_context, "decision_consumed", lambda *a: False)
+    monkeypatch.setattr(reconcile, "fix_agent_absent_hold", lambda pr: False)
+    monkeypatch.setattr(reconcile, "gh_dispatch", lambda *a: sent.append(a))
+    monkeypatch.setattr(reconcile, "_post_pr_note", lambda number, body: said_there.append(body))
+    monkeypatch.setattr(reconcile, "_release_card", lambda pr, body: released.append(body))
+    reconcile.restart_answered_blockers()
+    assert len(released) == dispatches and len(cards) == 1 - dispatches
+    assert len(sent) == (dispatches if merge_state == "CLEAN" else 0)
+    assert len(said_there) == 1 and (pf.PERSON_TAG in said_there[0]) is (dispatches == 0)
+
+
+@pytest.mark.parametrize("reads", [True, False])
+def test_the_count_is_read_from_the_whole_thread(monkeypatch, cards, reads):
+    import json
+
+    first = [review(pf.PRIVATE), *[said("somebody", "hello")] * (reconcile.GH_LIST_COMMENT_PAGE - 1)]
+    note = said("agent-bureau-bot-2", pf.person_note(SHA, "DRE-1"))
+
+    def read(*args):
+        if not reads:
+            raise RuntimeError("no answer")
+        return json.dumps({"comments": [*first, note]})
+
+    monkeypatch.setattr(reconcile, "gh_read", read)
+    monkeypatch.setattr(reconcile, "_post_pr_note", lambda *a: pytest.fail("said twice"))
+    reconcile._ask_a_person(_pr(comments=first))
+    assert cards == []
+    if not reads:
+        assert "no answer" in reconcile._write_failures.pop()
 
 
 def test_a_note_from_outside_does_not_stop_the_card(monkeypatch, cards):

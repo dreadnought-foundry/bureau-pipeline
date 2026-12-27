@@ -180,8 +180,11 @@ FINDINGS_TITLE = "{slug}: review findings on #{pr} after it merged — {card}"
 UNREVIEWED_TITLE = "{slug}: review never finished on #{pr} after it merged — {card}"
 POLISH_TITLE = "{slug}: polish findings on #{pr} — {card}"
 PRIVATE_TITLE = "{slug}: a person reads the review of #{pr} after it merged — {card}"
-#: The same while the pull request is open: one card for each version.
-OPEN_TITLE = "{slug}: a person changes #{pr} at {sha} — {card}"
+#: The same when that review never finished, so there is none to read.
+PRIVATE_UNREVIEWED_TITLE = "{slug}: a person reviews #{pr} after it merged — {card}"
+#: The same while the pull request is open: one open card for each pull
+#: request, and the sweep's note there names each version.
+OPEN_TITLE = "{slug}: a person changes #{pr} — {card}"
 NO_CARD = "no card"
 #: The polish card's first line, which the epic's proof (DRE-10843) reads.
 POLISH_FIRST = "Polish list: findings on #{pr} the critic sorted under Polish."
@@ -276,7 +279,7 @@ def read_comments(repo: str, pr: str) -> list:
     return [c for c in merge_gate.flatten_pages(pages) if isinstance(c, dict)]
 
 
-def kept_back(record: dict, verdict_body: str | None) -> str | None:
+def kept_back(record: dict, verdict_body: str | None, *, unreviewed: bool = False) -> str | None:
     """None to go on and file the findings. Else why they stay out of a card
     (DRE-13620), in the words the card for a person opens with. The review's own
     comment answers first, because it was shortened if the reviewer couldn't
@@ -286,19 +289,22 @@ def kept_back(record: dict, verdict_body: str | None) -> str | None:
     if private_fix.findings_withheld(verdict_body):
         return f"The review of #{pr} asked for changes, and its findings aren't shown."
     if private_fix.is_short(verdict_body) or private_fix.case_of_record(record) == private_fix.PRIVATE:
-        return f"Private fix #{pr} has a red verdict."
+        return (f"Private fix #{pr} merged, and its review never finished." if unreviewed
+                else f"Private fix #{pr} has a red verdict.")
     return None
 
 
 def file_for_a_person(repo: str, pr: str, record: dict, comments: list, slug: str, why: str,
-                      *, red: bool) -> int:
-    """One card with fixed words after a red review of a merged pull request.
-    Nothing else would show that it is red, and no agent can fix it from here."""
+                      *, red: bool, unreviewed: bool = False) -> int:
+    """One card with fixed words after a merged pull request's red review, or a
+    review that never finished. Nothing else would show it, and no agent can fix
+    it from here."""
     if not red:
         print(f"{NONE}the findings of #{pr} aren't shown, and no red review waits on it")
         return 0
-    named = PRIVATE_TITLE.format(slug=slug, pr=record.get("number"), card=card_of(record) or NO_CARD)
-    if filed_already(comments, unreviewed=False):
+    template = PRIVATE_UNREVIEWED_TITLE if unreviewed else PRIVATE_TITLE
+    named = template.format(slug=slug, pr=record.get("number"), card=card_of(record) or NO_CARD)
+    if filed_already(comments, unreviewed=unreviewed):
         print(f"{NONE}#{pr} already carries this act's comment naming its {named!r} card")
         return 0
     try:
@@ -306,21 +312,25 @@ def file_for_a_person(repo: str, pr: str, record: dict, comments: list, slug: st
     except Exception as e:  # noqa: BLE001 — any Linear or transport failure
         print(f"{NONE}the lookup for an open {named!r} failed, so nothing was filed ({e})")
         return 1
+    do = ("A person reviews the merged change.", "A person has reviewed the merged change, and what "
+          "it found is fixed or answered in chat.") if unreviewed else (
+          "A person reads the run's private log.", "A person has read the review in the run's "
+          "private log, and what it asked for is fixed or answered in chat.")
     if found:
         card = {"identifier": found, "url": None}
     else:
         card = linear_ops.create_card(named, "\n".join([
-            f"{why} A person reads the run's private log.", "", *_facts(record, repo), "",
+            f"{why} {do[0]}", "", *_facts(record, repo), "",
             "## Acceptance criteria", "",
-            "- [ ] A person has read the review in the run's private log, and what it asked "
-            "for is fixed or answered in chat.", ""]),
+            f"- [ ] {do[1]}", ""]),
             repo_slug=slug, labels=list(PERSON_LABELS), lane=LANE)
-    print(f"follow-up: {card['identifier']} asks a person to read the review of #{pr}")
+    print(f"follow-up: {card['identifier']} asks a person to "
+          f"{'review' if unreviewed else 'read the review of'} #{pr}")
     opener = OPENER.format(mark=MARK, tag=pipeline_act.tag(ACT), card=card["identifier"],
                            pr=record.get("number"))
     try:
-        post(repo, pr, f"{opener}{SAID[False]}, and {card['identifier']} in {LANE} asks a "
-                       "person to read it.")
+        post(repo, pr, f"{opener}{SAID[unreviewed]}, and {card['identifier']} in {LANE} asks a "
+                       f"person to {'review the change' if unreviewed else 'read it'}.")
     except ReadError as e:
         print(f"follow-up: {card['identifier']} is filed and the comment on #{pr} failed ({e})")
         return 1
@@ -331,7 +341,7 @@ def card_for_an_open_one(repo: str, record: dict, slug: str, sha: str) -> str:
     """The card that asks a person to fix an open pull request no agent fixes,
     found or filed, with fixed words. A failed lookup raises and files nothing."""
     number, card = record.get("number"), card_of(record) or NO_CARD
-    named = OPEN_TITLE.format(slug=slug, pr=number, sha=sha[:8], card=card)
+    named = OPEN_TITLE.format(slug=slug, pr=number, card=card)
     found = linear_ops.find_open(named)
     if found:
         return found
@@ -340,11 +350,11 @@ def card_for_an_open_one(repo: str, record: dict, slug: str, sha: str) -> str:
         "tester refused it, a test is red, or it conflicts with main. A review's run doesn't "
         "show the reason, so run the same check on your own Mac.", "",
         f"- Pull request: #{number} in {repo} — https://github.com/{repo}/pull/{number}",
-        f"- The version: {sha}",
+        f"- The version when this was filed: {sha}. The notes on the pull request name any later one.",
         f"- The pull request's card: {card}", "",
         "## Acceptance criteria", "",
-        f"- [ ] A person has pushed a new version of #{number}, or answered in chat why "
-        "none is needed.", ""]),
+        f"- [ ] #{number} has merged or is closed, or a person has answered in chat why it "
+        "needs no change.", ""]),
         repo_slug=slug, labels=list(PERSON_LABELS), lane=LANE)["identifier"]
 
 
@@ -791,8 +801,10 @@ def file(repo: str, pr: str, *, qa_login: str, unreviewed: bool) -> int:
               "nothing was filed")
         return 1
 
-    if (why := kept_back(record, None if unreviewed else verdict.get("body"))) is not None:
-        return file_for_a_person(repo, pr, record, comments, slug, why, red=not unreviewed)
+    if (why := kept_back(record, None if unreviewed else verdict.get("body"),
+                         unreviewed=unreviewed)) is not None:
+        return file_for_a_person(repo, pr, record, comments, slug, why, red=True,
+                                 unreviewed=unreviewed)
     named = title(record, slug, unreviewed=unreviewed)
     if filed_already(comments, unreviewed=unreviewed):
         print(f"{NONE}#{pr} already carries this act's comment naming its {named!r} card")

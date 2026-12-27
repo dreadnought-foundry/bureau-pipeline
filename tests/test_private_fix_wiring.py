@@ -509,12 +509,37 @@ def test_a_follow_up_card_never_holds_a_finding(monkeypatch, capsys, title, comm
     monkeypatch.setattr(rf, "post", lambda repo, pr, detail, act=rf.ACT: said.append(detail))
     for _ in range(2):  # and one card only, however often it is asked
         assert rf.file("dreadnought-foundry/agent-bureau", "1", qa_login=qa, unreviewed=unreviewed) == code
-    red = word == "REQUEST_CHANGES" and not unreviewed
+    red = word == "REQUEST_CHANGES" or unreviewed
     assert len(filed) == (1 if red else 0) and bool(said) is red
     assert REASON not in capsys.readouterr().out + repr(filed) + repr(said)
     if red:
-        assert "A person reads" in filed[0][1] and rf.ROLE_LABEL not in filed[0][2]["labels"]
+        assert ("review never finished" if unreviewed else "A person reads") in filed[0][1]
+        assert ("never finished" if unreviewed else "asked for changes") in said[0]
+        # The title and the text say the same: without a review there is none to read.
+        assert ("a person reviews #1 after" if unreviewed else "a person reads the review of #1") in filed[0][0]
+        assert rf.ROLE_LABEL not in filed[0][2]["labels"]
         assert {"needs-human", "no-code"} <= set(filed[0][2]["labels"])
+
+
+def test_polish_of_an_approved_change_asks_no_person(monkeypatch, capsys):
+    """The one case with nothing red: a sorted review that approved."""
+    import review_follow_up as rf
+
+    monkeypatch.setattr(rf, "read_pr", lambda repo, pr: {
+        "number": 1, "url": "u", "state": "MERGED", "mergedAt": "2026-12-26T00:00:00Z",
+        "mergeCommit": {"oid": "d" * 40}, "headRefName": "agent/DRE-1-x", "headRefOid": SHA,
+        "baseRefName": "main", "title": WORDS, "body": "text"})
+    monkeypatch.setattr(pf, "read_card", lambda c: {"title": WORDS, "description": ""})
+    monkeypatch.setattr(rf, "read_comments", lambda repo, pr: [])
+    verdict = {"body": f"🔎 QA Critic — VERDICT: APPROVE @{SHA}"}
+    monkeypatch.setattr(rf, "split_of", lambda *a: (verdict, "", f"- {REASON}"))
+    monkeypatch.setattr(rf.linear_ops, "find_open", lambda named: pytest.fail("a card was looked for"))
+    monkeypatch.setattr(rf.linear_ops, "create_card", lambda *a, **k: pytest.fail("a card was filed"))
+    monkeypatch.setattr(rf, "post", lambda *a, **k: pytest.fail("a comment was posted"))
+    assert rf.file("dreadnought-foundry/agent-bureau", "1", qa_login=rf.DEFAULT_QA_LOGIN,
+                   unreviewed=False) == 0
+    out = capsys.readouterr().out
+    assert "no red review waits on it" in out and REASON not in out
 
 
 def test_every_card_the_follow_up_writes_is_behind_the_question():
@@ -551,6 +576,10 @@ def test_the_sweep_sends_no_fixer(monkeypatch, case, word, conflict, now, blocke
           "mergeStateStatus": "DIRTY" if conflict else "BEHIND"}
     assert reconcile.fix_dispatch_blocked(pr) is blocked
     assert bool(asked) is asks
+    # A refresh brings `main` in and sends no agent, so it asks nobody and waits for nothing.
+    asked.clear()
+    monkeypatch.setattr(pf, "case_of", lambda *a: pytest.fail("nobody needs that read"))
+    assert reconcile.fix_dispatch_blocked(pr, refresh=True) is False and asked == []
 
 
 # --- the medic ---------------------------------------------------------------------------------
@@ -560,7 +589,7 @@ MEDIC = "Is the failed run a private fix's?"
 
 
 def medic(world, *, event="pull_request", branch="agent/DRE-1-x", target="DRE-1", question=True,
-          workflow="Pipeline Tests", dies=False):
+          workflow="Pipeline Tests", title="", dies=False):
     files = {n: world.pipeline / n for n in
              ("medic-report.md", "medic-question.json", "medic-question-choices.json")}
     for f in files.values():
@@ -570,7 +599,8 @@ def medic(world, *, event="pull_request", branch="agent/DRE-1-x", target="DRE-1"
         assert "python3 scripts/private_fix.py" in shell
         shell = shell.replace("python3 scripts/private_fix.py", "kill -9 $$; false")
     done = world.run(shell, TRIGGER_EVENT=event, HEAD_BRANCH=branch,
-                     DEFAULT_BRANCH="main", HEAD_SHA=SHA, TARGET=target, FAILED_WORKFLOW=workflow)
+                     DEFAULT_BRANCH="main", HEAD_SHA=SHA, TARGET=target, FAILED_WORKFLOW=workflow,
+                     RUN_TITLE=title)
     assert dies or done.returncode == 0, done.stderr
     left = "".join(f.read_text() for f in files.values() if f.exists())
     for f in files.values():
@@ -595,6 +625,21 @@ def test_the_medic_says_fixed_words_about_a_check_nobody_named_a_pull_request_fo
     assert (REASON in left) is shown and REASON not in log
 
 
+def test_the_medic_keeps_its_words_when_the_title_names_an_ordinary_one(world):
+    left, _ = medic(world, event="workflow_dispatch", branch="main", target="",
+                    workflow="Agent Fix", title="Agent Fix #1")
+    assert left == json.dumps({"finding": REASON}) * 3
+    env = step("medic.yml", MEDIC)["env"]
+    assert env["RUN_TITLE"] == "${{ github.event.workflow_run.display_title }}"
+
+
+@pytest.mark.parametrize("stub, workflow", [("self-agent-fix.yml", "Agent Fix"), ("pr-review.yml", "QA Review")])
+def test_the_calling_file_names_each_run_for_its_pull_request(stub, workflow):
+    calling = yaml.safe_load((WORKFLOWS / stub).read_text())
+    assert calling["name"] == workflow and calling["run-name"].startswith(f"{workflow} #${{{{")
+    assert calling["run-name"].endswith("inputs.pr_number }}")
+
+
 def test_a_stopped_medic_leaves_the_fixed_words(world):
     left, _ = medic(world, dies=True)
     assert REASON not in left and RUN in left
@@ -610,7 +655,7 @@ def test_the_medics_own_receipt_gets_the_answer(world, pull, want, wrote):
     if wrote:
         report.write_text(REASON)
     done = world.run(step("medic.yml", MEDIC)["run"], TRIGGER_EVENT="pull_request", HEAD_SHA=SHA,
-                     HEAD_BRANCH="agent/DRE-1-x", DEFAULT_BRANCH="main", TARGET="", FAILED_WORKFLOW="Verify")
+                     HEAD_BRANCH="agent/DRE-1-x", DEFAULT_BRANCH="main", TARGET="", FAILED_WORKFLOW="Verify", RUN_TITLE="")
     assert done.returncode == 0, done.stderr
     assert world.output.read_text() == want
     assert report.exists() is wrote  # no report stays no report

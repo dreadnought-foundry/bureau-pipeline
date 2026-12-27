@@ -379,7 +379,8 @@ class TheCriticsCompletionIsNotAWakeTest(unittest.TestCase):
     leg above); its run finishing a few seconds later woke the gate a second
     time for the same answer. Every stub that lists `QA Review` in its
     workflow_run triggers — the scaffold's, agent-bureau's, this repo's own —
-    names it exactly that, and the gate never waits on the critic's run:
+    names it that, or that and the pull request's number where the stub titles
+    its runs, and the gate never waits on the critic's run:
     its check runs and the run itself sit at a review path, excluded from
     condition 1 by verified origin (DRE-1994, DRE-5045).
 
@@ -405,6 +406,17 @@ class TheCriticsCompletionIsNotAWakeTest(unittest.TestCase):
             with self.subTest(branch=branch):
                 event = workflow_run_event(branch, pr=PR, name="QA Review")
                 self.assertFalse(evaluate_runs(event))
+
+    def test_a_titled_run_of_the_critic_does_not_run_the_gate_either(self):
+        """pr-review.yml titles each run for its pull request, and GitHub then
+        gives the title as the run's name."""
+        for pr, needs in ((PR, None), (None, _needs("success", str(PR)))):
+            with self.subTest(pr=pr):
+                event = workflow_run_event("agent/DRE-1-x", pr=pr, name="QA Review #12")
+                self.assertFalse(evaluate_runs(event, needs))
+        for name in ("QA Review deploy", "QA Reviewer", "Verify #12"):
+            with self.subTest(name=name):
+                self.assertTrue(evaluate_runs(workflow_run_event("agent/DRE-1-x", name=name)))
 
     def test_the_verifiers_completion_still_runs_the_gate(self):
         self.assertTrue(evaluate_runs(workflow_run_event("agent/DRE-1-x", pr=PR,
