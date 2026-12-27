@@ -69,7 +69,8 @@ CAP_OPENING = "🛑 Fix attempt 2 finished its fix and GitHub refused the push a
 
 
 def rest(login: str, body: str) -> dict:
-    return {"user": {"login": login,
+    return {"author_association": "NONE" if login.endswith("[bot]") else "MEMBER",
+            "user": {"login": login,
                      "type": "Bot" if login.endswith("[bot]") else "User"},
             "body": body, "created_at": "2026-10-08T10:00:00Z"}
 

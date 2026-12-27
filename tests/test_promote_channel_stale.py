@@ -148,6 +148,16 @@ class TheVerdictTest(unittest.TestCase):
                 self.assertFalse(verdict(since=ago(hours),
                                          outcome=pc.OUTCOME_HELD).stale)
 
+    def test_an_unread_hold_is_a_warning_and_never_a_persons_pause(self):
+        for kw in ({"outcome": pc.OUTCOME_HOLD_UNREAD},
+                   {"hold": pc.HOLD_UNREAD}):
+            with self.subTest(**kw):
+                v = verdict(since=ago(72), **kw)
+                self.assertFalse(v.stale)
+                self.assertEqual(v.level, "warning")
+                self.assertIn("could not be read", v.line)
+                self.assertNotIn("on purpose", v.line)
+
     def test_stable_not_behind_main_is_never_stale(self):
         for hours in (25, 72, 24 * 30):
             with self.subTest(hours=hours):
@@ -301,7 +311,9 @@ class TheWorkflowTest(unittest.TestCase):
         env = self.step["env"]
         self.assertEqual(env["PROMOTED"], "${{ steps.decide.outputs.promote }}")
         self.assertEqual(env["OUTCOME"], "${{ steps.decide.outputs.outcome }}")
-        self.assertEqual(env["HOLD"], "${{ vars.CHANNEL_HOLD }}")
+        # The hold the decision weighed, not only the one the run was queued with.
+        self.assertEqual(env["HOLD"],
+                         "${{ steps.hold_now.outputs.hold || vars.CHANNEL_HOLD }}")
         run = self.step["run"]
         for flag in ("-m promote_channel stale", "--promote", "--outcome",
                      "--hold", "--hold-since", "--hold-proven"):

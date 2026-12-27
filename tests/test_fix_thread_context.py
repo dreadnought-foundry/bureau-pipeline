@@ -91,7 +91,9 @@ def comment(login, body, created="2026-07-11T00:00:00Z"):
     else:
         kind = "Bot" if login.endswith("[bot]") else "User"
         user = {"login": login, "type": kind}
-    return {"user": user, "body": body, "created_at": created}
+    ours = login is not None and not login.endswith("[bot]")
+    return {"user": user, "body": body, "created_at": created,
+            "author_association": "MEMBER" if ours else "NONE"}
 
 
 def src() -> str:

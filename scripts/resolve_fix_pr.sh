@@ -16,14 +16,20 @@ set -e
 # stops here with go=false stops the whole job. In order:
 #
 #   1. Reads the pull request once with `gh pr view`: its state, head
-#      branch, head sha, merge state, base branch, draft flag and
-#      description. The head sha goes out
+#      branch, head sha, merge state, base branch, draft flag, changed
+#      files, description and whether it comes from another repository
+#      (`isCrossRepository`). The head sha goes out
 #      as `head_sha` first, because the Report step compares it with the head
 #      after the run to tell a fix that pushed nothing from one that did. The
 #      merge state goes out beside it as `merge_state`: the thread step reads
 #      both to tell a conflict hold a push answered (DRE-10840). The
 #      base branch goes out as `base_ref` for the inherited-failure step,
 #      which used to read the pull request again for it (Stage 2 fix #21).
+#  1a. Refuses a pull request that is not our own, with go=false and one log
+#      line, before any other output is written: anything but a plain false
+#      in `isCrossRepository` is not ours, a blank included. It writes no
+#      no_work and posts nothing. A read that failed has already stopped the
+#      step in 1, so it is never taken for this refusal.
 #  1b. Refuses a proof record, a head ref `proof_dispatch.proof_record_branch`
 #      reads as `agent/DRE-<n>-proof-record`, with go=false, no_work=true
 #      and a `fix-refused:` line, in every mode and on every leg, before
@@ -492,7 +498,11 @@ set -e
 #   declaration read per non-DIRTY dispatch that reaches step 6.
 #
 PR=${PR_NUMBER}
-INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body)
+INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body,isCrossRepository)
+# The fix run reads only our own pull requests (step 1a): anything but a plain false is
+# not ours, a blank included. A read that failed has already stopped the step.
+OWN=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin).get('isCrossRepository') is False)")
+[ "$OWN" = "True" ] || { echo "not our own pull request"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
 STATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['state'])")
 BRANCH=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['headRefName'])")
 MSTATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['mergeStateStatus'])")
@@ -519,6 +529,8 @@ read_thread() {
   python3 .bureau-pipeline/scripts/gh_read_retry.py --out "$TMPD/thread.json" \
     gh api --paginate --slurp \
     "repos/${REPO}/issues/$PR/comments?per_page=100"
+  python3 .bureau-pipeline/scripts/comment_access.py --thread "$TMPD/thread.json" \
+    --repo "$REPO" --unread stop --pr "$PR" --worker-login "$WORKER_LOGIN"
 }
 RECORD_NOTE=""
 if [ "$IS_RECORD" = "true" ]; then
@@ -817,7 +829,7 @@ first = fc.first_line(body)
 parents = re.search(r"carries the head of open pull requests? ((?:#\d+(?:, )?)+)", first)
 answer = "unknown" if first.startswith(prefix + " could not read") else ("stacked:" + ",".join(sorted(re.findall(r"\d+", parents.group(1)), key=int)) if parents else "")
 newer = comments[notes[-1] + 1:] if notes else []
-print(str(bool(notes) and bool(at) and at.group(1) == sys.argv[2] and answer == sys.argv[3] and not any(fc._is_human(c) and fc.is_decision_body(c.get("body")) for c in newer)).lower())' \
+print(str(bool(notes) and bool(at) and at.group(1) == sys.argv[2] and answer == sys.argv[3] and not fc.answered(newer)).lower())' \
       "$TMPD/thread.json" "$HEAD_SHA" "$ANSWER")
     if [ "$STANDING" = "true" ]; then
       echo "conflict round not started, already said at $SHA8 with the same answer ($ANSWER) — this run posts nothing (DRE-10760)" \
@@ -888,7 +900,7 @@ prefix = fc.BLOCKER_PREFIX + " " + sys.argv[2]
 holds = [i for i, c in enumerate(comments) if (c.get("user") or {}).get("type") == "Bot" and fc.first_line(c.get("body")).startswith(prefix)]
 at = re.search(r"^Held at commit ([0-9a-f]{40})\.", comments[holds[-1]].get("body") or "", re.M) if holds else None
 newer = comments[holds[-1] + 1:] if holds else []
-print(str(bool(at) and at.group(1) == sys.argv[3] and not any(fc._is_human(c) and fc.is_decision_body(c.get("body")) for c in newer)).lower())' \
+print(str(bool(at) and at.group(1) == sys.argv[3] and not fc.answered(newer)).lower())' \
   "$TMPD/thread.json" "$HOLD_WORDS" "$HEAD_SHA")
 if [ "$STANDING" = "true" ]; then
   echo "hold already standing: the $HOLD_WORDS hold on #$PR was posted at $SHA8 and no Operator decision is newer — this run posts nothing (DRE-7506)" \
@@ -907,14 +919,14 @@ if [ "$MODE" = "conflict" ] && [ "$STOPPED_BY" = "refused" ]; then
   gh pr comment "$PR" --repo ${REPO} \
     --body "🛑 Conflict rounds refused ($REFUSED rounds) — $REFUSED conflict-resolution rounds on this branch were refused before anything was pushed, and each round's ⛔ line names the commit and why: either not a real merge with its base, or a result that fails the repo's declared check; holding for a human decision.
 
-To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognised as a decision the run skips instead of starting the loop, and the pipeline posts a note here telling you how to re-post it. A skip means the wording was not recognised, never that your answer was rejected. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.$NO_CARD_TAIL
+To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognized as a decision, or you are not a member of the project, the run skips instead of starting the loop, and the pipeline posts a note here that says which. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.$NO_CARD_TAIL
 
 Held at commit $HEAD_SHA."
 elif [ "$MODE" = "conflict" ]; then
   gh pr comment "$PR" --repo ${REPO} \
     --body "🛑 Conflict-resolution budget exhausted ($ATTEMPTS rounds) — main keeps moving under this branch; holding for a human decision.
 
-To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognised as a decision the run skips instead of starting the loop, and the pipeline posts a note here telling you how to re-post it. A skip means the wording was not recognised, never that your answer was rejected. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.$NO_CARD_TAIL
+To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognized as a decision, or you are not a member of the project, the run skips instead of starting the loop, and the pipeline posts a note here that says which. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.$NO_CARD_TAIL
 
 Held at commit $HEAD_SHA."
 else
@@ -932,7 +944,7 @@ else
 
 $CLASSIFICATION
 
-To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognised as a decision the run skips instead of starting the loop, and the pipeline posts a note here telling you how to re-post it. A skip means the wording was not recognised, never that your answer was rejected. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.$NO_CARD_TAIL
+To release this PR, comment here with a first line that starts with the words Operator decision, for example: **Operator decision** — <your answer here>. Any casing works and your answer can continue on that line. What happens next: your comment starts the fix loop on its own, normally within a minute. If that run never arrives, the pipeline sweep picks your answer up on its next pass, normally within about 15 minutes. You do not need to run anything by hand. If your wording is not recognized as a decision, or you are not a member of the project, the run skips instead of starting the loop, and the pipeline posts a note here that says which. Dispatching the fix workflow by hand is not a second way out: with the budget spent it cannot add an attempt, and while your answer is standing it deliberately does nothing rather than post over it.$NO_CARD_TAIL
 
 Held at commit $HEAD_SHA."
 fi

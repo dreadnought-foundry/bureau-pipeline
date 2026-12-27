@@ -346,7 +346,8 @@ QA_REVIEW = ROOT / ".github" / "workflows" / "qa-review.yml"
 
 
 def _rest(login, body):
-    return {"user": {"login": login,
+    return {"author_association": "NONE" if login.endswith("[bot]") else "MEMBER",
+            "user": {"login": login,
                      "type": "Bot" if login.endswith("[bot]") else "User"},
             "body": body}
 

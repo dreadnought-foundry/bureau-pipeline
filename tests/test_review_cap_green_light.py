@@ -439,7 +439,8 @@ class TestAnUnfinishedParkIsFinished:
 
 
 def _rest(login, kind, body):
-    return {"user": {"login": login, "type": kind}, "body": body}
+    return {"user": {"login": login, "type": kind}, "body": body,
+            "author_association": "MEMBER" if kind == "User" else "NONE"}
 
 
 class TestAnOperatorDecisionAnswersTheBlocker:

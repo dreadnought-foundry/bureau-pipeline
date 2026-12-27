@@ -79,6 +79,7 @@ CONVERGING = "new-finding prior-fixes-held in-scope"
 
 def rest(login, body):
     return {
+        "author_association": "NONE" if login.endswith("[bot]") else "MEMBER",
         "user": {"login": login,
                  "type": "Bot" if login.endswith("[bot]") else "User"},
         "body": body,

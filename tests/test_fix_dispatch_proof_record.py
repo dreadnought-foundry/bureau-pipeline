@@ -141,7 +141,7 @@ def _resolve_full(branch, event, actor, merge_state="CLEAN", *, checks=None,
         (td / ".bureau-pipeline").symlink_to(ROOT)
         info = td / "pr-info.json"
         info.write_text(json.dumps({
-            "state": "OPEN", "headRefName": branch,
+            "state": "OPEN", "isCrossRepository": False, "headRefName": branch,
             "headRefOid": head, "mergeStateStatus": merge_state,
             "files": files if files is not None else REPLAY_FILES,
         }))

@@ -1670,6 +1670,22 @@ token on this route too, so `release-gate.yml` fires and validates it. The
 full record, the receipt vocabulary and the incident are in
 `docs/self-hosting.md`, "Moving the channel by hand".
 
+**A person can also put `stable` back** to a commit it has been on, in a
+minute or two, with no proof run again. `-f go_back=check` says what that would
+undo and moves nothing; `-f go_back=yes` does it:
+
+```bash
+gh workflow run promote-channel.yml \
+  --repo dreadnought-foundry/bureau-pipeline \
+  -f go_back=yes -f sha=<earlier-sha> \
+  -f reason="<why>"
+```
+
+It sets `CHANNEL_HOLD` before it moves the tag, so nothing brings the bad
+version back. Once the fix is on `main`, let `stable` move again with
+`gh variable delete CHANNEL_HOLD --repo dreadnought-foundry/bureau-pipeline`.
+The refusals are in `docs/self-hosting.md`, "Putting the channel back".
+
 **agent-bureau's mirror tests are part of the proof (DRE-6496).** On
 2026-10-09 the `operator-step` vocabulary reached `stable` and broke
 agent-bureau's CI three times in one day, because each of its mirrors of this

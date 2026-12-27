@@ -144,11 +144,12 @@ def write_decision(decision: ChannelDecision, *, repo: str, candidate: str,
 # --------------------------------------------------------------------------- #
 
 
-def release_body(*, from_sha: str, to_sha: str, env) -> dict:
+def release_body(*, from_sha: str, to_sha: str, env, went_back=None) -> dict:
     """`POST /repos/{repo}/deployments` — DRE-5099's contract, plus the shas.
 
     `auto_merge: false` and `required_contexts: []` or GitHub answers 409;
     both leave here as real JSON types because the body is posted on stdin.
+    `went_back` marks a move backwards (`channel_back.py`): who, and why.
     """
     return {
         "ref": to_sha,
@@ -165,6 +166,7 @@ def release_body(*, from_sha: str, to_sha: str, env) -> dict:
             "from": version(from_sha),
             "from_sha": from_sha or None,
             "to_sha": to_sha,
+            **({"went_back": went_back} if went_back else {}),
         },
     }
 
@@ -187,12 +189,13 @@ def _refused(why, out) -> str:
 
 
 def write_release(*, repo: str, from_sha: str, to_sha: str, env,
-                  out=print) -> str:
+                  out=print, went_back=None) -> str:
     """Post the deployment, then its status. Never raises, never retries."""
     try:
         post = release_decision.gh
         created = post(f"repos/{repo}/deployments",
-                       release_body(from_sha=from_sha, to_sha=to_sha, env=env))
+                       release_body(from_sha=from_sha, to_sha=to_sha, env=env,
+                                    went_back=went_back))
         identifier = created.get("id") if isinstance(created, dict) else None
         if not identifier:
             return _refused(f"GitHub's answer named no deployment ({created!r})", out)

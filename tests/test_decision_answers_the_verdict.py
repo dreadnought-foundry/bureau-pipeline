@@ -78,6 +78,7 @@ def comment(login, body, created="2026-09-13T18:00:00Z"):
     """A GitHub issue comment in REST shape — what fix_context parses and the
     sweep fetches (the helper shape tests/test_fix_context.py uses)."""
     return {
+        "author_association": "NONE" if login.endswith("[bot]") else "MEMBER",
         "user": {
             "login": login,
             "type": "Bot" if login.endswith("[bot]") else "User",

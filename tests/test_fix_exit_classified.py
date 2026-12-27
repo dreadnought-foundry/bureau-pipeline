@@ -78,7 +78,8 @@ def verifier(token: str, sha: str) -> str:
 
 
 def rest(login: str, body: str) -> dict:
-    return {"user": {"login": login,
+    return {"author_association": "NONE" if login.endswith("[bot]") else "MEMBER",
+            "user": {"login": login,
                      "type": "Bot" if login.endswith("[bot]") else "User"},
             "body": body, "created_at": "2026-10-06T22:13:00Z"}
 

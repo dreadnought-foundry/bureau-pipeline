@@ -481,7 +481,7 @@ def conflict_escalation(base: str) -> str:
         (td / ".bureau-pipeline").symlink_to(ROOT)
         info = td / "pr-info.json"
         info.write_text(json.dumps({
-            "state": "OPEN", "headRefName": "agent/DRE-8281-send-to-planning-pr",
+            "state": "OPEN", "isCrossRepository": False, "headRefName": "agent/DRE-8281-send-to-planning-pr",
             "headRefOid": "8281" * 10, "mergeStateStatus": "DIRTY",
             "baseRefName": base, "isDraft": False,
         }))

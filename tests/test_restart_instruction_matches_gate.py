@@ -105,6 +105,7 @@ def rest(login, body):
     """A comment in REST shape — what fix_context parses and the sweep
     fetches."""
     return {
+        "author_association": "NONE" if login.endswith("[bot]") else "MEMBER",
         "user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"},
         "body": body,
         "created_at": "2026-08-19T20:00:43Z",
@@ -211,14 +212,36 @@ class PrintedInstructionDrivesTheGateTest(unittest.TestCase):
 
 
 class AuthorshipAgreementTest(unittest.TestCase):
-    """The copy demands a person, not a bot — and the gate that consumes it
-    must want the same thing. Contradicting halves are what made following
-    the instruction correctly guarantee the skip."""
+    """The copy asks for a member of the project, not a bot — and the gate
+    that consumes it must want the same thing. Contradicting halves are what
+    made following the instruction correctly guarantee the skip."""
 
-    def test_the_copy_asks_for_a_human_author(self):
-        self.assertIn("written by a person, not a bot", fix_context.ANSWER_FORMAT)
+    def test_the_copy_asks_for_a_member_of_the_project(self):
+        self.assertIn("written by a member of the project (an owner, a member "
+                      "or anyone who can write to it), not a bot",
+                      fix_context.ANSWER_FORMAT)
+        self.assertNotIn("written by a person", fix_context.ANSWER_FORMAT)
 
-    def test_a_human_authored_answer_is_accepted(self):
+    def test_the_skip_notice_names_both_reasons(self):
+        self.assertIn("not a member of the project", fix_context.SKIP_NOTICE)
+        self.assertIn("not recognized", fix_context.SKIP_NOTICE)
+
+    def test_the_recovery_guide_asks_for_the_same(self):
+        with open(os.path.join(REPO_ROOT, "docs", "held-pr-recovery.md"),
+                  encoding="utf-8") as fh:
+            guide = " ".join(fh.read().split())
+        self.assertIn("written by a member of the project", guide)
+        self.assertNotIn("written by a person, not a bot", guide)
+        self.assertIn(fix_context.REFUSED_TAG, guide)
+
+    def test_an_answer_from_someone_else_restarts_nothing(self):
+        answer = {**rest(HUMAN, printed_answer()), "author_association": "NONE",
+                  "project_access": "read"}
+        with mock.patch.object(reconcile.comment_access, "annotate",
+                               side_effect=lambda comments, _read: comments):
+            self.assertEqual(sweep([rest(WORKER, BLOCKER), answer]), [])
+
+    def test_a_members_answer_is_accepted(self):
         self.assertEqual(
             len(sweep([rest(WORKER, BLOCKER), rest(HUMAN, printed_answer())])), 1
         )

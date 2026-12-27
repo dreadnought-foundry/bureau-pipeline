@@ -299,7 +299,8 @@ def run_jq(expr: str, data, *, page_size: int = 100) -> str:
 
 
 def comment(login: str, body: str) -> dict:
-    return {"user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"}, "body": body}
+    return {"author_association": "NONE" if login.endswith("[bot]") else "MEMBER",
+            "user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"}, "body": body}
 
 
 def count_budget(comments, mode: str) -> int:

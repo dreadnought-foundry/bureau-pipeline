@@ -297,7 +297,7 @@ def run_resolve(td: str, comments: list, merge_state: str = "CLEAN"):
     with open(info, "w") as f:
         json.dump(
             {
-                "state": "OPEN",
+                "state": "OPEN", "isCrossRepository": False,
                 "headRefName": BRANCH,
                 "headRefOid": SHA,
                 "mergeStateStatus": merge_state,

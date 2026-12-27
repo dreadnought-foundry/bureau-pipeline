@@ -201,6 +201,28 @@
 #      `continue-on-error`: a crash leaves no candidate, and the run judges
 #      its own commit exactly as before.
 #
+# GOING BACK. The decision below only moves `stable` forward, so a bad
+# promotion could be undone only by a revert and the wait for its proof. The
+# `go-back` job is the other direction, for a person, in a minute or two:
+# scripts/channel_back.py, no proof run again, only to a commit `stable` has
+# been on. It holds the channel first, then moves the tag.
+#
+#   Q1 WHO INITIATES. A dispatch by a person. Both `github.actor` and
+#      `github.triggering_actor` are weighed, because a bot's re-run of a
+#      person's run keeps the person as the actor.
+#   Q2 WHICH SECRETS STORE. The one the tag move already reads. The hold is set
+#      with that same App token, which asks for no permission subset; the
+#      workflow's own token cannot write a repository variable.
+#   Q3 RETRY / RE-RUN. A bot's re-run is refused, in a concurrency group of its
+#      own. A person's finds `stable` already there and changes nothing.
+#   Q4 COMMAND LIMITS. A run's `vars` may date from when it was queued, so an
+#      ordinary promotion reads CHANNEL_HOLD again (`hold_now`) before it
+#      decides; otherwise a run queued before the hold could undo the go-back.
+#      The look-back alone keeps the queued value: it runs before the token is
+#      minted, moves nothing, and the decision after it reads the live hold.
+#   Q5 CRASH MID-FLOW. The hold is written and read back before the move, so a
+#      crash leaves the old state or a held one.
+#
 # The decision lives in scripts/promote_channel.py (unit-tested red and green
 # in tests/test_promote_channel.py and tests/test_promote_channel_by_hand.py)
 # and the check in scripts/mirror_check.py (tests/test_mirror_check.py); this
@@ -247,15 +269,29 @@ on:
         type: boolean
         required: false
         default: false
+      go_back:
+        description: >-
+          Put stable BACK to `sha`, a commit it has been on, and hold
+          automatic promotion. A person only. `check` says what that would
+          undo and moves nothing; `yes` does it, and stops a promotion that
+          is running. `force` is not read here.
+        type: choice
+        options: ["no", "check", "yes"]
+        required: false
+        default: "no"
 
 # One mover at a time. Two harness runs finishing close together must not race
 # to write the same ref; the ancestry check refuses a backwards move, but only
 # if it reads a settled channel head. Declared at WORKFLOW level, so since
 # DRE-4111 it covers the by-hand dispatch too — a person and the automatic
-# mover queue for the ref rather than racing for it.
+# mover queue for the ref rather than racing for it. A go-back does not wait
+# out a promotion that may take 46 minutes: it cancels it, and starts once it
+# has stopped. A go-back check moves nothing, so it queues for nobody. Nor does
+# a `yes` a bot started (the medic re-runs a failed run once): the job refuses
+# it, and until then it must not cancel or displace the person's next try.
 concurrency:
-  group: promote-channel
-  cancel-in-progress: false
+  group: ${{ (inputs.go_back == 'check' || (inputs.go_back == 'yes' && endsWith(github.triggering_actor, '[bot]'))) && format('promote-channel-check-{0}', github.run_id) || 'promote-channel' }}
+  cancel-in-progress: ${{ inputs.go_back == 'yes' && !endsWith(github.triggering_actor, '[bot]') }}
 
 permissions:
   contents: read
@@ -269,6 +305,89 @@ permissions:
   deployments: write
 
 jobs:
+  # Put `stable` back (see GOING BACK above). Never beside `promote`.
+  go-back:
+    name: Put stable back
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.go_back == 'check' || inputs.go_back == 'yes')
+    runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Reads only. `go=true` comes out of a `yes` that nothing refused.
+      - name: Say what going back would do
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.inputs.sha }}
+          REASON: ${{ github.event.inputs.reason }}
+          MODE: ${{ github.event.inputs.go_back }}
+          ACTOR: ${{ github.actor }}
+          RERUN_BY: ${{ github.triggering_actor }}
+        run: |
+          python3 scripts/channel_back.py plan --repo "$GITHUB_REPOSITORY" \
+            --mode="$MODE" --sha="$SHA" --reason="$REASON" \
+            --by="$ACTOR" --by="$RERUN_BY"
+
+      # The mint of the promote job: a tag moved with `github.token` would
+      # start no release-gate.yml.
+      - name: Mint bot token
+        id: app
+        if: steps.plan.outputs.go == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BUREAU_APP_ID }}
+          private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+
+      # BEFORE the move, and the move needs it.
+      - name: Hold automatic promotion
+        id: hold
+        if: steps.plan.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          FROM_SHA: ${{ steps.plan.outputs.from }}
+          TO_SHA: ${{ steps.plan.outputs.to }}
+          REASON: ${{ github.event.inputs.reason }}
+          MOVER: ${{ github.triggering_actor }}
+        run: |
+          python3 scripts/channel_back.py hold --repo "$GITHUB_REPOSITORY" \
+            --from="$FROM_SHA" --to="$TO_SHA" --reason="$REASON" \
+            --by="$MOVER"
+
+      - name: Move stable back
+        if: steps.plan.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TO_SHA: ${{ steps.plan.outputs.to }}
+        run: |
+          gh api --method PATCH \
+            "repos/${GITHUB_REPOSITORY}/git/refs/tags/stable" \
+            -f sha="${TO_SHA}" -F force=true
+
+      - name: Say stable did not move
+        if: failure() && steps.hold.outcome == 'success'
+        run: |
+          echo "::error::stable did NOT move, and automatic promotion is held. Run this again to go back, or let it move forward again: gh variable delete CHANNEL_HOLD --repo ${GITHUB_REPOSITORY}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Best-effort, as on every move: no record fails or undoes one.
+      - name: Record the go-back
+        if: steps.plan.outputs.go == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM_SHA: ${{ steps.plan.outputs.from }}
+          TO_SHA: ${{ steps.plan.outputs.to }}
+          REASON: ${{ github.event.inputs.reason }}
+          MOVER: ${{ github.triggering_actor }}
+        run: |
+          python3 scripts/channel_back.py record --repo "$GITHUB_REPOSITORY" \
+            --from="$FROM_SHA" --to="$TO_SHA" --reason="$REASON" --by="$MOVER"
+
   promote:
     # EVERY completed harness run on main reaches the decision (DRE-3070;
     # a run on any other branch has not started this workflow since DRE-6993,
@@ -299,8 +418,9 @@ jobs:
     # gets this repository's secrets whatever started it — so a starting run
     # whose event is `pull_request` is turned away before any step.
     if: >-
+      (inputs.go_back || 'no') == 'no' && (
       github.event_name == 'workflow_dispatch' ||
-      github.event.workflow_run.event != 'pull_request'
+      github.event.workflow_run.event != 'pull_request')
     runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
     # 10 until DRE-6496. The mirror check's own step is capped at 26 (15
     # until DRE-11042), and the clone and the install before it take minutes
@@ -423,6 +543,20 @@ jobs:
         with:
           app-id: ${{ secrets.BUREAU_APP_ID }}
           private-key: ${{ secrets.BUREAU_APP_PRIVATE_KEY }}
+
+      # The hold as it stands NOW (see GOING BACK, Q4). Empty when none is
+      # set, and the decision is then handed what it always was.
+      - name: Read the hold as it stands now
+        id: hold_now
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          steps.lookback.outputs.candidate != '' ||
+          (github.event.workflow_run.head_branch == 'main' &&
+           (github.event.workflow_run.conclusion == 'success' ||
+            github.event.workflow_run.name == 'Pipeline Tests'))
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 scripts/channel_back.py hold-now --repo "$GITHUB_REPOSITORY"
 
       # `{}` on a fetch blip: promote_channel.py fails closed on it — never
       # promote on unverifiable data.
@@ -573,7 +707,7 @@ jobs:
           # default. A hold that persists stops the channel, and the console's
           # channel-health monitor alarms on that (DRE-6050), because an
           # un-alarmed hold recreates the very condition this wave removes.
-          HOLD: ${{ vars.CHANNEL_HOLD }}
+          HOLD: ${{ steps.hold_now.outputs.hold || vars.CHANNEL_HOLD }}
           ANCESTRY: ${{ steps.ancestry.outputs.status }}
           # What THIS harness run did, as GitHub concluded it. Distinct from
           # the commit status, which says whether the sha was ever proved by
@@ -1171,7 +1305,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PROMOTED: ${{ steps.decide.outputs.promote }}
           OUTCOME: ${{ steps.decide.outputs.outcome }}
-          HOLD: ${{ vars.CHANNEL_HOLD }}
+          HOLD: ${{ steps.hold_now.outputs.hold || vars.CHANNEL_HOLD }}
           PYTHONPATH: scripts
         run: |
           SINCE_LINE="$(python3 scripts/channel_hold.py since --repo "$GITHUB_REPOSITORY" || true)"

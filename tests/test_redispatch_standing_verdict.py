@@ -582,6 +582,7 @@ DECISION_REST = (
 def _rest_comment(login: str, body: str) -> dict:
     """A comment in the REST shape `_pr_thread` returns and fix_context reads."""
     return {
+        "author_association": "NONE" if login.endswith("[bot]") else "MEMBER",
         "user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"},
         "body": body,
         "created_at": "2026-09-18T00:00:00Z",
