@@ -41,7 +41,9 @@ CLI (what the workflows call):
     card_pr.py find <CARD> [--branch <B>] [--repo <owner/name>]
     card_pr.py find --branch <B> [--repo <owner/name>]      # card-less refs
 
-Prints "<STATE>\\t<URL>" when a counting PR exists, nothing when there is
+    card_pr.py whose < record.json    # `ours`, `other` or `unsaid`
+
+`find` prints "<STATE>\\t<URL>" when a counting PR exists, nothing when there is
 definitively none. Exit 0 either way; exit 3 when the answer is unreadable.
 """
 
@@ -94,6 +96,33 @@ def matches_card(head_ref: str | None, identifier: str) -> bool:
     return re.search(rf"\b{re.escape(identifier)}\b", head_ref, re.IGNORECASE) is not None
 
 
+OURS, OTHER, UNSAID = "ours", "other", "unsaid"
+
+
+def whose(pr: dict | None) -> str:
+    """THE one reading of whose pull request this is, off `isCrossRepository`:
+    ours on a plain false, another's on a plain true. Anything else is unsaid,
+    a blank and the word "false" included."""
+    said = pr.get("isCrossRepository") if isinstance(pr, dict) else None
+    return {False: OURS, True: OTHER}[said] if isinstance(said, bool) else UNSAID
+
+
+def ours(pr: dict) -> bool:
+    """Is this one of our own pull requests? A listing that does not say is
+    unreadable (`PrLookupError`), never "no"."""
+    said = whose(pr)
+    if said == UNSAID:
+        raise PrLookupError(
+            f"PR #{pr.get('number')}: GitHub did not say whether it is our own")
+    return said == OURS
+
+
+def full(prs: list[dict]) -> bool:
+    """Is this listing at its limit, with a pull request in it that is not our
+    own? Then ours may be past its end, and finding none is not "none"."""
+    return len(prs) >= int(_LIST_LIMIT) and any(whose(pr) == OTHER for pr in prs)
+
+
 def newest(prs: list[dict]) -> dict | None:
     """The newest (highest-numbered) PR of a candidate list, or None."""
     return max(prs, key=lambda pr: pr.get("number") or 0) if prs else None
@@ -115,6 +144,8 @@ def _list(args: list[str], *, repo: str | None, fields: str, run) -> list[dict]:
     cmd = ["pr", "list"]
     if repo:
         cmd += ["--repo", repo]
+    if "isCrossRepository" not in fields.split(","):
+        fields += ",isCrossRepository"
     # --state all: the DRE-2316 fix. Never rely on gh's default (open only).
     cmd += ["--state", "all", "--limit", _LIST_LIMIT, "--json", fields, *args]
     try:
@@ -138,21 +169,28 @@ def find(
     deletes it) or never resolved locally. Candidates from either query must
     survive the same attribution confirm.
 
-    Raises PrLookupError if any query could not be read.
+    Raises PrLookupError if any query could not be read, or came back `full`
+    and the card's own was in neither.
     """
     run = run or _gh_json
     candidates: list[dict] = []
     if branch:
         candidates += _list(["--head", branch], repo=repo, fields=fields, run=run)
+    cut_off = full(candidates)
     if identifier and not _matching(candidates, identifier, branch):
-        candidates += _list(
+        searched = _list(
             ["--search", f"head:agent/{identifier}"], repo=repo, fields=fields, run=run
         )
-    return newest(_matching(candidates, identifier, branch))
+        cut_off = cut_off or full(searched)
+        candidates += searched
+    found = newest(_matching(candidates, identifier, branch))
+    if found is None and cut_off:
+        raise PrLookupError(f"{identifier or branch}: the listing is full and holds none of ours")
+    return found
 
 
 def _matching(prs: list[dict], identifier: str | None, branch: str | None) -> list[dict]:
-    """Candidates that both BELONG to this card/branch and count as work.
+    """Candidates of our own that BELONG to this card/branch and count as work.
 
     With an identifier the head ref must carry it (anchored). Without one —
     red-main-repair's `repair/*` refs have no card — the head ref must equal
@@ -162,7 +200,7 @@ def _matching(prs: list[dict], identifier: str | None, branch: str | None) -> li
     for pr in prs:
         head = pr.get("headRefName") or ""
         owned = matches_card(head, identifier) if identifier else head == (branch or "")
-        if owned and has_work_pr(pr):
+        if owned and has_work_pr(pr) and ours(pr):
             out.append(pr)
     return out
 
@@ -174,10 +212,17 @@ def main(argv: list[str]) -> int:
     find_p.add_argument("card", nargs="?", default="")
     find_p.add_argument("--branch", default="")
     find_p.add_argument("--repo", default="")
+    sub.add_parser("whose", help="a record on stdin: print ours, other or unsaid")
     if not argv:
         parser.print_usage()
         return 2
     ns = parser.parse_args(argv)
+    if ns.cmd == "whose":
+        try:
+            print(whose(json.load(sys.stdin)))
+        except ValueError:  # an empty or cut-off record says nothing
+            print(UNSAID)
+        return 0
     if ns.cmd != "find" or not (ns.card or ns.branch):
         parser.print_usage()
         return 2

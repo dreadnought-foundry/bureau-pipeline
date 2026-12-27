@@ -6355,24 +6355,30 @@ def pr_for(identifier: str) -> dict | None:
     # isDraft: the review lane nudges no draft (DRE-6423).
     # author: a draft the worker bot opened and no run owns is marked ready
     # (DRE-11613); a person's draft is left alone.
-    fields = "number,url,headRefName,state,comments,headRefOid,baseRefName,isDraft,author"
+    # isCrossRepository: only our own pull request is the card's.
+    fields = ("number,url,headRefName,state,comments,headRefOid,baseRefName,isDraft,author,"
+              "isCrossRepository")
 
     def newest_match(out: str) -> dict | None:
-        return card_pr.newest([
-            pr for pr in json.loads(out or "[]")
-            if card_pr.matches_card(pr.get("headRefName"), identifier)
-        ])
+        try:
+            return card_pr.newest([
+                pr for pr in json.loads(out or "[]")
+                if card_pr.matches_card(pr.get("headRefName"), identifier) and card_pr.ours(pr)
+            ])
+        except card_pr.PrLookupError as e:
+            raise ReconcileReadError(f"{identifier}: {e}") from e
 
-    found = newest_match(gh_read(
+    searched = gh_read(
         "pr", "list", "--repo", REPO, "--state", "all", "--limit", "30",
         "--search", f"head:agent/{identifier}", "--json", fields,
-    ))
-    if found:
-        return found
-    return newest_match(gh_read(
+    )
+    found = newest_match(searched) or newest_match(gh_read(
         "pr", "list", "--repo", REPO, "--state", "all", "--limit", "100",
         "--json", fields,
     ))
+    if found is None and card_pr.full(json.loads(searched or "[]")):
+        raise ReconcileReadError(f"{identifier}: the listing is full and holds none of ours")
+    return found
 
 
 def agent_run_alive(identifier: str) -> bool:
@@ -13381,11 +13387,11 @@ def unstick_conflicts() -> None:
         # statusCheckRollup since DRE-10898: a BEHIND, red one is asked the
         # drawing reader.
         "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft,comments,"
-                  "baseRefName,statusCheckRollup",
+                  "baseRefName,statusCheckRollup,isCrossRepository",
     ) or "[]")
     pending = []  # agent PRs whose mergeable GitHub hasn't computed yet
     for pr in prs:
-        if not card_branch(pr["headRefName"]):
+        if not card_branch(pr["headRefName"]) or card_pr.whose(pr) != card_pr.OURS:
             continue
         status = pr.get("mergeStateStatus")
         if status == "UNKNOWN":
@@ -14486,7 +14492,7 @@ def retrigger_dead_heads() -> None:
         if not card_branch(pr["headRefName"]):
             continue
         read += 1
-        if pr.get("isCrossRepository") is not False:
+        if card_pr.whose(pr) != card_pr.OURS:
             other += 1  # read only our own pull requests; unsaid is not ours
             continue
         if pr.get("mergeStateStatus") == "DIRTY":
@@ -17177,7 +17183,7 @@ def _merge_sets(state: str, most: int, fields: str) -> list[dict]:
         "--limit", str(most), "--json", f"{fields},author,isCrossRepository") or "[]")
     if not isinstance(listed, list):
         raise ValueError(f"the listing is {type(listed).__name__}, not a list")
-    return [pr for pr in listed if pr["isCrossRepository"] is False
+    return [pr for pr in listed if card_pr.whose(pr) == card_pr.OURS
             and (pr["author"] or {}).get("login") == f"app/{QA_BOT_LOGIN}"]
 
 

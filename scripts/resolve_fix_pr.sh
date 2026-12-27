@@ -501,8 +501,8 @@ PR=${PR_NUMBER}
 INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,mergeStateStatus,baseRefName,isDraft,files,body,isCrossRepository)
 # The fix run reads only our own pull requests (step 1a): anything but a plain false is
 # not ours, a blank included. A read that failed has already stopped the step.
-OWN=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin).get('isCrossRepository') is False)")
-[ "$OWN" = "True" ] || { echo "not our own pull request"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
+OWN=$(echo "$INFO" | python3 .bureau-pipeline/scripts/card_pr.py whose)
+[ "$OWN" = "ours" ] || { echo "not our own pull request"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
 STATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['state'])")
 BRANCH=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['headRefName'])")
 MSTATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['mergeStateStatus'])")

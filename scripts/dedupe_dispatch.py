@@ -260,13 +260,15 @@ def heartbeat_run_id(comment_bodies: list) -> Optional[str]:
 def agent_pr(prs: list, identifier: str) -> Optional[dict]:
     """The card's newest agent PR, WHATEVER its state: head branch
     agent/<DRE-N>… with the identifier \\b-anchored so DRE-205 never matches
-    agent/DRE-2053-*. Repair/* and other non-agent branches never gate a build.
+    agent/DRE-2053-*. Repair/* and other non-agent branches never gate a build,
+    and neither does a pull request that GitHub says is not our own.
 
     The state is the caller's to read (`card_pr.pr_state`): since DRE-4830 OPEN
     and MERGED both refuse and CLOSED still rebuilds, so a list filtered to open
     PRs before it got here would hide half the answer."""
     rx = re.compile(rf"^agent/{re.escape(identifier)}\b")
-    matches = [pr for pr in prs if rx.match(pr.get("headRefName") or "")]
+    matches = [pr for pr in prs if rx.match(pr.get("headRefName") or "")
+               and card_pr.whose(pr) != card_pr.OTHER]
     return max(matches, key=lambda pr: pr["number"]) if matches else None
 
 
@@ -773,7 +775,7 @@ def _run_status(run_id: str) -> str:
 #: DRE-4830: OPEN and MERGED are different decisions, and `gh pr list` defaults
 #: to open-only — the DRE-2316 blindness, which is exactly how a merged PR came
 #: to be invisible to this guard.
-_PR_FIELDS = "number,headRefName,state"
+_PR_FIELDS = "number,headRefName,state,isCrossRepository"
 
 
 def _pr_list(*args: str) -> list:
@@ -808,8 +810,7 @@ def _card_prs(identifier: str) -> list:
     quo, never strands the card).
     """
     prs = _pr_list("--limit", "100")
-    if any(card_pr.matches_card(pr.get("headRefName"), identifier)
-           for pr in prs):
+    if agent_pr(prs, identifier):
         return prs
     return prs + _pr_list("--limit", "30", "--search", f"head:agent/{identifier}")
 
