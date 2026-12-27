@@ -3387,6 +3387,100 @@ def comment_parts(body: str, limit: int) -> list[str]:
             for i, chunk in enumerate(chunks, 1)]
 
 
+#: `PART_HEADER`, read back: both of its totals have to agree.
+_PART_LINE = re.compile("^" + re.escape(PART_HEADER).replace(
+    re.escape("{i}"), "(?P<i>[1-9][0-9]*)", 1).replace(
+    re.escape("{n}"), "(?P<n>[1-9][0-9]*)", 1).replace(
+    re.escape("{n}"), "(?P=n)") + r"(?:\n|$)")
+
+
+def _join_chunks(chunks: list[str]) -> str:
+    """The chunks of one body, in order, as one text.
+
+    Linear drops the newline a comment ends with, so two lines could run
+    together at a seam: where neither side has one, it is put back. A chunk
+    with no newline in it at all is a piece of one line `_chunks` cut at the
+    size, and is joined as it is."""
+    out = []
+    for k, chunk in enumerate(chunks):
+        out.append(chunk)
+        after = chunks[k + 1] if k + 1 < len(chunks) else None
+        if (after is not None and "\n" in chunk and not chunk.endswith("\n")
+                and not after.startswith("\n")):
+            out.append("\n")
+    return "".join(out)
+
+
+def join_parts(records: list[dict]) -> list[dict]:
+    """`comment_records`, with every body `comment_parts` split put back
+    together (DRE-13232) — the inverse every reader of a thread uses before it
+    parses anything.
+
+    A series is the pipeline's own parts 1 to n of one n, in thread order;
+    comments between them stay where they are, and a part anybody else wrote
+    is a comment like any other. A whole series is ONE record: the first
+    part's, with the whole text as its body.
+
+    A series with a part missing is never joined. Its parts stay as they are,
+    each under its header line, so none of them reads as the thing they were
+    part of, and the first one present also carries `missing_parts` (the
+    numbers), `of_parts` (n) and `opening` (part 1's text, or "" when part 1
+    is the missing one), so a reader can say what it could not read. Two
+    series posted into each other are both that: nothing in a part says which
+    of the two it belongs to.
+    """
+    series: list[dict] = []
+    current = None
+    for at, record in enumerate(records):
+        found = (_PART_LINE.match(record.get("body") or "")
+                 if record.get("authored_by_pipeline") else None)
+        if not found:
+            continue
+        i, n = int(found["i"]), int(found["n"])
+        if current is None or n != current["n"] or i <= current["last"]:
+            cut_off = current is not None
+            current = {"n": n, "last": 0, "parts": {}, "mixed": False,
+                       "cut_off": cut_off}
+            if i > 1 and series and series[-1]["cut_off"]:
+                # Parts left over right after a series that began inside
+                # another one: the two were posted at the same moment.
+                series[-1]["mixed"] = current["mixed"] = True
+            series.append(current)
+        current["parts"][i] = at
+        current["last"] = i
+        if i >= n:
+            current = None
+
+    out: list[dict | None] = [dict(record) for record in records]
+    for found in series:
+        places = [found["parts"][i] for i in sorted(found["parts"])]
+        chunks = {i: _PART_LINE.sub("", records[at]["body"], count=1)
+                  for i, at in found["parts"].items()}
+        missing = [i for i in range(1, found["n"] + 1) if i not in chunks]
+        first = out[places[0]]
+        if missing or found["mixed"]:
+            first.update(missing_parts=missing, of_parts=found["n"],
+                         opening=chunks.get(1, ""))
+            continue
+        first["body"] = _join_chunks([chunks[i] for i in sorted(chunks)])
+        for at in places[1:]:
+            out[at] = None
+    return [record for record in out if record is not None]
+
+
+def parts_missing(record: dict) -> str | None:
+    """What is missing of the series `record` opens, in words, or None when
+    `join_parts` found nothing missing."""
+    if "missing_parts" not in record:
+        return None
+    n, missing = record["of_parts"], record["missing_parts"]
+    if not missing:
+        return f"its {n} parts are mixed with another note's"
+    which = ", ".join(str(i) for i in missing)
+    return (f"part {which} of {n} is missing" if len(missing) == 1
+            else f"parts {which} of {n} are missing")
+
+
 def _chunks(body: str, room: int) -> list[str]:
     """`body` in pieces of at most `room` UTF-8 bytes, cut after a `\\n`
     wherever the line fits and at the size where one line does not."""
