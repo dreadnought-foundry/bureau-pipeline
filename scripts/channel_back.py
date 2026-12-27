@@ -34,7 +34,7 @@ import channel_hold as ch  # noqa: E402
 import channel_record  # noqa: E402
 import promote_channel as pc  # noqa: E402
 from dead_run import pacific  # noqa: E402
-from gh_read_retry import GhReadError, read as gh_read  # noqa: E402
+from gh_read_retry import GhReadError, is_rate_limit_refusal, read as gh_read  # noqa: E402
 
 HOLD = "CHANNEL_HOLD"
 RECORD_PAGES = 5        # 100 moves a page, newest first
@@ -133,6 +133,11 @@ def plan(reader, repo: str, *, wanted: str, reason: str, by: list) -> tuple[str,
     return stable, to
 
 
+def not_allowed(error: str) -> bool:
+    """GitHub says this token may not, ever; a throttle is a 403 too, and is not."""
+    return "HTTP 403" in error and not is_rate_limit_refusal(error)
+
+
 def live_hold(repo: str) -> str:
     """CHANNEL_HOLD as it stands now; `""` when it is not set."""
     try:
@@ -152,7 +157,7 @@ def hold_now(repo: str) -> str:
         return " ".join(live_hold(repo).split())
     except GhReadError as e:
         print(f"{HOLD} could not be read: {e}", file=sys.stderr)
-        if "HTTP 403" in e.stderr and not e.rate_limited:
+        if not_allowed(e.stderr):
             return ""
         return f"{HOLD} could not be read just now, so nothing moves until it can"
 
@@ -175,7 +180,9 @@ def set_hold(repo: str, *, frm: str, to: str, reason: str, by: str, seen: str) -
         else:
             raise RuntimeError("it did not read back as written")
     except RuntimeError as e:      # GhReadError is one
-        if not seen.strip():
+        # A token that may not write variables needs a person to have set the
+        # hold first. `seen` may be out of date, so nothing else leans on it.
+        if not (seen.strip() and not_allowed(str(e))):
             say(f"::error::{HOLD} could not be set, so nothing moved: {one_line(str(e))}. "
                 f"Set it yourself, then run this again: gh variable set {HOLD} --repo "
                 f"{repo} --body \"who=<you> since={today} <why>\"")

@@ -422,6 +422,10 @@ gh workflow run promote-channel.yml \
   -f reason="<why>"
 ```
 
+Run the check first: a `yes` cancels a promotion that is running, even when it
+then refuses. If the run itself ends canceled, a newer one took its place in
+the queue; run it again.
+
 Both print the merged changes it undoes and the workflow files that change
 back. Whether a change needs newer data than the older version can read is
 recorded nowhere in this repository, and the run says so rather than guess.
