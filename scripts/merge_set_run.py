@@ -869,10 +869,11 @@ class Sets:
         number, tip = pull["number"], pull["head"]["sha"]
         named = ", ".join(f"#{m.number}" for m in members)
         try:
-            answer = self.github.send("POST", "graphql", {
-                "query": _READY, "variables": {"id": pull["node_id"]}})
-            if answer.get("errors"):
-                raise GitHubError(0, f"#{number} stayed a draft: {_line(answer['errors'])}")
+            if pull["draft"]:  # a run that stopped here has taken the mark off already
+                answer = self.github.send("POST", "graphql", {
+                    "query": _READY, "variables": {"id": pull["node_id"]}})
+                if answer.get("errors"):
+                    raise GitHubError(0, f"#{number} stayed a draft: {_line(answer['errors'])}")
             if self._tip() != tested_on:
                 return self._drop(pull, f"{self.base} moved while it was landing", members)
             self._send("PUT", f"pulls/{number}/merge", {

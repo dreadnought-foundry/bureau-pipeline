@@ -32,6 +32,7 @@ from typing import Any, Optional
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import proof_record  # noqa: E402 — the one reader of a record's branch name
+import set_landing  # noqa: E402 — the branch's name, and how its merge is known
 from order_sensitive_refresh import current_main_on  # noqa: E402
 
 #: The setting, beside `require_current_main` in `.github/bureau/merge-recheck.json`.
@@ -41,7 +42,7 @@ MOST = 4
 
 #: The one branch a set is made on. One name is enough: the merge slot lets one set
 #: exist at a time, and GitHub refuses to make a branch that is already there.
-BRANCH = "bot/merge-set"
+BRANCH = set_landing.BRANCH
 #: GitHub's own subject for a merge. The release notes, the sweep and the repair of
 #: a red `main` each read a merge's number from it.
 _SUBJECT = re.compile(r"Merge pull request #([1-9][0-9]*) from ")

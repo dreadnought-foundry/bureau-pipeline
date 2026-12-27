@@ -228,6 +228,7 @@ import github_output
 import medic_classify
 import pipeline_act
 import promote_channel
+import set_landing
 
 # The full infra fingerprint set for the repair trigger: the medic's
 # rate-limit/auth signatures are the single source of truth (a signature
@@ -1428,15 +1429,35 @@ def mainline(commits, base_sha: str, head_sha: str) -> list[str]:
     landed through the merge; following first parents names each merge,
     squash or rebased commit once, and spends one read per landing rather
     than one per commit on every merged branch.
+
+    A set that landed through its own pull request (DRE-13521) is followed by
+    its members' merges: the same walk from that merge's second parent.
     """
     by_sha = {c.get("sha"): c for c in commits if isinstance(c, dict)}
-    chain, sha = [], head_sha
-    while sha in by_sha and sha != base_sha and sha not in chain:
-        chain.append(sha)
-        parents = by_sha[sha].get("parents") or []
-        first = parents[0] if parents and isinstance(parents[0], dict) else {}
-        sha = first.get("sha") or ""
+
+    def walk(sha: str, seen: set) -> list[str]:
+        chain: list[str] = []
+        while sha in by_sha and sha != base_sha and sha not in seen:
+            seen.add(sha)
+            chain.append(sha)
+            sha = (_parents(by_sha[sha]) or [""])[0]
+        return chain
+
+    seen: set = set()
+    chain = walk(head_sha, seen)
+    for sha in list(chain):
+        commit, parents = by_sha[sha], _parents(by_sha[sha])
+        if set_landing.is_sets_merge(
+                (commit.get("commit") or {}).get("message"), parents):
+            at = chain.index(sha) + 1
+            chain[at:at] = walk(parents[1], seen)
     return list(reversed(chain))
+
+
+def _parents(commit: dict) -> list[str]:
+    """The shas of a commit's parents, in order; an unreadable one is ""."""
+    return [(p.get("sha") or "") if isinstance(p, dict) else ""
+            for p in commit.get("parents") or []]
 
 
 def _merged_pulls(payload, landed: set, default_branch: str) -> list:
@@ -1544,11 +1565,17 @@ def name_breakers(*, repo: str, workflow_id, default_branch: str,
             return nobody(f"the pull requests of commit {sha[:SHA_CHARS]} "
                           "could not be read (not a list)")
         for pull in merged:
-            named.setdefault(pull["number"], _named(pull))
+            named.setdefault(pull["number"], {
+                **_named(pull), "is_set": ((pull.get("head") or {}).get("ref")
+                                           == set_landing.BRANCH)})
     if not named:
         return nobody(f"no merged pull request landed between run "
                       f"{green.get('id')}'s commit {base[:SHA_CHARS]} and "
                       f"{head_sha[:SHA_CHARS]}")
+    # A set's own pull request is named only when none of its members is.
+    of_sets = {n for n, p in named.items() if p.pop("is_set")}
+    if set(named) - of_sets:
+        named = {n: p for n, p in named.items() if n not in of_sets}
     ordered = sorted(named.values(),
                      key=lambda p: (str(p["merged_at"]), p["number"]))
     say("broke main: " + ", ".join(f"#{p['number']}" for p in ordered))
