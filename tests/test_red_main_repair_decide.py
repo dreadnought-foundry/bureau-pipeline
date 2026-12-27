@@ -1148,6 +1148,13 @@ class CliTest(unittest.TestCase):
                 self.assertEqual(self._decided(*pulls)[:2],
                                  ("false", "records-unreadable"))
 
+    def test_a_record_without_a_branch_name_is_unreadable(self):
+        for head in (None, {}, {"ref": None}, {"ref": ""}, {"ref": 7}, "x"):
+            with self.subTest(head=head):
+                self.assertEqual(
+                    self._decided({**rest_pull("x", "open"), "head": head})[:2],
+                    ("false", "records-unreadable"))
+
     def test_another_branch_that_does_not_say_changes_nothing(self):
         unsaid = rest_pull("agent/DRE-1-x", "open")
         del unsaid["head"]["repo"], unsaid["base"]["repo"]

@@ -192,7 +192,7 @@ class World:
                        "head": {"ref": f"repair/{MAIN_SHA}", "sha": "ff" * 20,
                                 "repo": {"full_name": "o/r"}},
                        "base": {"ref": "main", "repo": {"full_name": "o/r"}}}] if self.main == "red" else [])
-            return _ok(json.dumps(pulls))
+            return _ok("".join(json.dumps(p) + "\n" for p in pulls))
         self.unexpected.append(argv)
         return _fail("unmodeled")
 
