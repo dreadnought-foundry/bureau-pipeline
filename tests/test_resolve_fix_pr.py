@@ -135,7 +135,7 @@ class TheFileRunsAsAFileTest(unittest.TestCase):
             (td / ".bureau-pipeline").symlink_to(ROOT)
             info = td / "pr-info.json"
             info.write_text(json.dumps({
-                "state": "OPEN", "headRefName": "agent/DRE-2721-x",
+                "state": "OPEN", "isCrossRepository": False, "headRefName": "agent/DRE-2721-x",
                 "headRefOid": "d9f2c1ab" + "0" * 32, "mergeStateStatus": "CLEAN",
             }))
             comments = td / "comments.json"
@@ -205,7 +205,7 @@ def _run(thread, merge_state="CLEAN", head=HEAD, branch="agent/DRE-6487-x",
         (td / ".bureau-pipeline").symlink_to(ROOT)
         info = td / "pr-info.json"
         pr = {
-            "state": "OPEN", "headRefName": branch,
+            "state": "OPEN", "isCrossRepository": False, "headRefName": branch,
             "headRefOid": head, "mergeStateStatus": merge_state,
         }
         if body is not None:

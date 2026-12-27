@@ -122,6 +122,7 @@ record = {
     "mergeStateStatus": "CLEAN",
     "baseRefName": "main",
     "isDraft": False,
+    "isCrossRepository": False,
     # The merge gate's one read (Stage 2 #19) asks for these too.
     "body": "",
     # The critic's one read of the record (Stage 2 #21) asks for these too.

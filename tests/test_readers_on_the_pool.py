@@ -1069,7 +1069,8 @@ class SweepReadsOnThePoolTest(unittest.TestCase):
             if argv[1:3] == ["pr", "list"]:
                 return 0, json.dumps([{
                     "number": 7, "headRefName": "agent/DRE-1-x",
-                    "mergeStateStatus": "CLEAN", "headRefOid": "deadbeef1234"}]), ""
+                    "mergeStateStatus": "CLEAN", "headRefOid": "deadbeef1234",
+                    "isCrossRepository": False}]), ""
             if "check-runs" in joined:
                 return 0, json.dumps([{"total_count": 0, "check_runs": []}]), ""
             if "-X" in argv and "POST" in argv:
