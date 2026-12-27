@@ -395,8 +395,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR: ${{ inputs.replay_pr }}
         run: |
-          OURS=$(gh pr view "$PR" --json isCrossRepository | python3 -c 'import json, sys; print(json.load(sys.stdin).get("isCrossRepository") is False)' || true)
-          if [ "$OURS" != "True" ]; then
+          for TRY in 1 2 3; do
+            OTHER=$(gh pr view "$PR" --json isCrossRepository | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin).get("isCrossRepository")))' || true)
+            case "$OTHER" in true|false) break ;; esac
+            [ "$TRY" = 3 ] || sleep 5
+          done
+          if [ "$OTHER" != false ]; then
             echo "::error::not our own pull request, or GitHub did not say — nothing is run on it"
             exit 1
           fi

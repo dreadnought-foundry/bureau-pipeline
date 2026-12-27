@@ -812,7 +812,11 @@ def _card_prs(identifier: str) -> list:
     prs = _pr_list("--limit", "100")
     if agent_pr(prs, identifier):
         return prs
-    return prs + _pr_list("--limit", "30", "--search", f"head:agent/{identifier}")
+    searched = _pr_list("--limit", "100", "--search", card_pr.head_search(identifier))
+    if not agent_pr(searched, identifier) and card_pr.full(searched, 100):
+        print(f"PR read for {identifier}: the listing is full and holds none of ours — "
+              "proceeding on fail-open", file=sys.stderr)
+    return prs + searched
 
 
 def _gh_json(*args: str):

@@ -68,6 +68,12 @@ PR_FIELDS = "number,url,headRefName,state"
 _LIST_LIMIT = "30"
 
 
+def head_search(identifier: str) -> str:
+    """The search for a card's head branches, newest first: a search that names
+    no order may leave the newest one past its end."""
+    return f"head:agent/{identifier} sort:created-desc"
+
+
 class PrLookupError(RuntimeError):
     """The PR list could not be read (403, rate limit, network, bad JSON).
 
@@ -117,18 +123,18 @@ def ours(pr: dict) -> bool:
     return said == OURS
 
 
-def full(prs: list[dict]) -> bool:
-    """Is this listing at its limit, with a pull request in it that is not our
+def full(prs: list[dict], limit: int = int(_LIST_LIMIT)) -> bool:
+    """Is this listing at its `limit`, with a pull request in it that is not our
     own? Then ours may be past its end, and finding none is not "none"."""
-    return len(prs) >= int(_LIST_LIMIT) and any(whose(pr) == OTHER for pr in prs)
+    return len(prs) >= limit and any(whose(pr) == OTHER for pr in prs)
 
 
-def our_own(prs: list[dict]) -> list[dict]:
+def our_own(prs: list[dict], limit: int = int(_LIST_LIMIT)) -> list[dict]:
     """The pull requests of one listing that are our own, in its order. Raises
     PrLookupError when one does not say, or when the listing is `full` and
     holds none of ours."""
     kept = [pr for pr in prs if ours(pr)]
-    if not kept and full(prs):
+    if not kept and full(prs, limit):
         raise PrLookupError("the listing is full and holds none of ours")
     return kept
 
@@ -189,7 +195,7 @@ def find(
     cut_off = full(candidates)
     if identifier and not _matching(candidates, identifier, branch):
         searched = _list(
-            ["--search", f"head:agent/{identifier}"], repo=repo, fields=fields, run=run
+            ["--search", head_search(identifier)], repo=repo, fields=fields, run=run
         )
         cut_off = cut_off or full(searched)
         candidates += searched

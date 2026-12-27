@@ -5306,15 +5306,14 @@ def _open_pr_for(run, owner: str, identifier: str, token: str,
     `owner/repo#number`, or None. Two searches, on `owner`'s own token: the
     card's id in the text, and the `agent/<card>-` head branch. Each hit is
     confirmed by `groom_verify._pr_is_for` — a closing line in its
-    description, or the card's own branch, read off the pull request when
-    the search result does not carry it. Raises whatever a read raises."""
+    description, or the card's own branch — and by the pull request itself,
+    read once: only one of the repository's own counts (`_own_head`). Raises
+    whatever a read raises."""
     for query in (f'"{identifier}" is:pr is:open user:{owner}',
                   f"head:agent/{identifier}- is:pr is:open user:{owner}"):
         for item in groom_verify._search(run, query, token):
             if (item.get("state") or "open") != "open":
                 continue
-            if groom_verify._pr_is_for(identifier, item):
-                return _open_pr_name(item)
             url = item.get("html_url") or ""
             parts = groom_verify._PR_URL.match(url)
             if not parts:
@@ -5324,10 +5323,23 @@ def _open_pr_for(run, owner: str, identifier: str, token: str,
                 doc = groom_context._api(
                     run, [f"repos/{pr_owner}/{repo}/pulls/{number}"],
                     "the pull request", token=token)
-                heads[url] = ((doc.get("head") or {}).get("ref")) or ""
-            if groom_verify._pr_is_for(identifier, item, branch=heads[url]):
+                heads[url] = _own_head(doc, f"{pr_owner}/{repo}", number)
+            if heads[url] is not None and groom_verify._pr_is_for(
+                    identifier, item, branch=heads[url]):
                 return _open_pr_name(item)
     return None
+
+
+def _own_head(doc: dict, repo: str, number: str) -> str | None:
+    """The head branch of a pull request of `repo`'s own, or None when it is not
+    its own. `PrLookupError` when the record does not say."""
+    head = doc.get("head") or {}
+    home = head.get("repo", {})
+    name = "" if home is None else home.get("full_name")
+    if home is not None and not name:
+        raise card_pr.PrLookupError(
+            f"PR #{number}: GitHub did not say whether it is our own")
+    return (head.get("ref") or "") if name.lower() == repo.lower() else None
 
 
 class OpenPrReader:
@@ -6402,7 +6414,7 @@ def pr_for(identifier: str) -> dict | None:
 
     searched = gh_read(
         "pr", "list", "--repo", REPO, "--state", "all", "--limit", "30",
-        "--search", f"head:agent/{identifier}", "--json", fields,
+        "--search", card_pr.head_search(identifier), "--json", fields,
     )
     found = newest_match(searched) or newest_match(gh_read(
         "pr", "list", "--repo", REPO, "--state", "all", "--limit", "100",
@@ -14627,7 +14639,7 @@ def resync_desynced_heads() -> None:
     try:
         prs = json.loads(_gh_as_reader(
             "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
-            "--json", "number,headRefName,headRefOid,comments",
+            "--json", "number,headRefName,headRefOid,comments,isCrossRepository",
         ) or "[]")
     except ValueError as e:
         _read_failures.append(f"head-desync: PR listing unreadable: {e}")
@@ -14638,12 +14650,14 @@ def resync_desynced_heads() -> None:
         if not card_branch(pr.get("headRefName")):
             continue
         try:
-            _resync_one_head(pr)
+            if card_pr.ours(pr):
+                _resync_one_head(pr)
         except ReconcileRateLimited as e:
             print(f"{head_desync.TAG}: PR #{number} UNKNOWN — {e}")
             _degrade(head_desync.TAG, f"PR #{number}", e,
                      then="no resync this sweep; the next sweep reads it again")
-        except (ReconcileReadError, ValueError, KeyError, TypeError) as e:
+        except (ReconcileReadError, card_pr.PrLookupError, ValueError, KeyError,
+                TypeError) as e:
             print(f"{head_desync.TAG}: PR #{number} UNKNOWN — unreadable, "
                   f"nothing done: {e}")
             _read_failures.append(f"head-desync on PR #{number}: {e}")
@@ -14976,7 +14990,8 @@ def flag_no_checks_prs() -> None:
     try:
         prs = json.loads(_gh_as_reader(
             "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
-            "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft",
+            "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft,"
+                      "isCrossRepository",
         ) or "[]")
     except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
         _write_failures.append(f"no-checks watchdog: PR listing failed: {e}")
@@ -14984,7 +14999,8 @@ def flag_no_checks_prs() -> None:
         return
     for pr in prs:
         try:
-            _flag_one_silent_pr(pr)
+            if card_pr.ours(pr):
+                _flag_one_silent_pr(pr)
         except Exception as e:  # noqa: BLE001 — isolate the one PR, sweep the rest
             _write_failures.append(
                 f"no-checks watchdog on PR #{pr.get('number')}: {e}"
@@ -15136,7 +15152,7 @@ def pr_head_refs() -> dict[str, int | None] | None:
     try:
         raw = _gh_as_reader(
             "pr", "list", "--repo", REPO, "--state", "all",
-            "--limit", "100", "--json", "headRefName,number",
+            "--limit", "100", "--json", "headRefName,number,isCrossRepository",
         )
     except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
         _write_failures.append(f"unlanded watchdog: PR listing failed: {e}")
@@ -15150,7 +15166,11 @@ def pr_head_refs() -> dict[str, int | None] | None:
         return None
     refs: dict[str, int | None] = {}
     for pr in prs:
-        if isinstance(pr, dict):
+        if card_pr.whose(pr) == card_pr.UNSAID:
+            _write_failures.append(
+                "unlanded watchdog: GitHub did not say whose a listed PR is")
+            return None
+        if card_pr.ours(pr):
             # Newest first, as gh lists them: a ref's first PR is its newest.
             refs.setdefault(pr.get("headRefName") or "", pr.get("number"))
     return refs
@@ -22640,17 +22660,15 @@ class _RepairSettleOps:
         try:
             raw = gh_read(
                 "pr", "list", "--repo", REPO, "--state", "open",
-                "--limit", "100", "--json", "headRefName",
+                "--limit", "100", "--json", "number,headRefName,isCrossRepository",
             )
             listing = json.loads(raw or "[]")
         except Exception as e:  # noqa: BLE001 — an unreadable answer is UNKNOWN
             _degrade("repair settle", "the open pull requests", e,
                      then=_SETTLE_DEGRADE_THEN)
             return None
-        if not isinstance(listing, list):
-            return None
-        self._refs = [pr.get("headRefName") or "" for pr in listing
-                      if isinstance(pr, dict)]
+        own = self._own("the open pull requests", listing, 100)
+        self._refs = None if own is None else [pr.get("headRefName") or "" for pr in own]
         return self._refs
 
     def workflow_runs(self, workflow_name: str):
@@ -22690,6 +22708,16 @@ class _RepairSettleOps:
         self._runs[workflow_name] = runs
         return runs
 
+    def _own(self, what: str, listing, limit: int = 30):
+        """The pull requests of a listing that are our own, or None."""
+        if not isinstance(listing, list):
+            return None
+        try:
+            return card_pr.our_own([pr for pr in listing if isinstance(pr, dict)], limit)
+        except card_pr.PrLookupError as e:
+            _degrade("repair settle", what, e, then=_SETTLE_DEGRADE_THEN)
+            return None
+
     def _settle_json(self, what: str, *args: str):
         """One `gh_read` parsed, or None with a `DEGRADED:` line saying so."""
         try:
@@ -22722,10 +22750,10 @@ class _RepairSettleOps:
             listing = self._settle_json(
                 f"the pull requests on {branch!r}",
                 "pr", "list", "--repo", REPO, "--head", branch,
-                "--state", "all", "--json", "state")
+                "--state", "all", "--json", "number,state,isCrossRepository")
+            own = self._own(f"the pull requests on {branch!r}", listing)
             self._pulls[branch] = (
-                [pr.get("state") or "" for pr in listing if isinstance(pr, dict)]
-                if isinstance(listing, list) else None)
+                None if own is None else [pr.get("state") or "" for pr in own])
         return self._pulls[branch]
 
     def compare(self, base: str, head: str):

@@ -414,7 +414,7 @@ jobs:
             echo "This pull request changes \`config/unit-test-durations.json\` and nothing else."
           } > "$RUNNER_TEMP/durations-pr.md"
           EXISTING=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base main --state open \
-            --json number --jq '.[0].number // ""')
+            --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].number // ""')
           if [ -n "$EXISTING" ]; then
             gh pr edit "$EXISTING" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/durations-pr.md"
             echo "updated the open pull request #$EXISTING — not opening a second"
