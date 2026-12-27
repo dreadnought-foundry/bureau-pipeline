@@ -141,8 +141,42 @@ def test_two_lists_posted_at_the_same_moment_are_never_mixed():
     assert len(a) == len(b) == n
     for order in ([a[0], b[0], *[x for k in range(1, n) for x in (a[k], b[k])]],
                   [a[0], b[0], *a[1:], *b[1:]], [a[0], b[0], b[1], *a[1:], *b[2:]]):
-        for found in parsed(linear_ops.join_parts(order)):
-            assert found in parsed([fleet(body_of(OLD, 12), T0), fleet(body_of(NEW, 12, cancel=1), T0)])
+        joined = groomer.join_lists(order)
+        assert parsed(joined) == []
+        assert groomer.unreadable_newest(joined, "Intake")
+
+
+def test_a_list_that_ends_in_another_lists_part_is_no_list():
+    """Two posted into each other, and the second one's last part is not there:
+    the first one's stands where it would."""
+    def cut(body, *at):
+        lines = body.splitlines()
+        return [fleet(linear_ops.PART_HEADER.format(i=k, n=3) + "\n" + "\n".join(lines[x:y]), T0)
+                for k, (x, y) in enumerate(zip((0, *at), (*at, None)), 1)]
+
+    a, b = cut(body_of(OLD), 12, 18), cut(body_of(NEW, 30), 15, 30)
+    assert parsed(groomer.join_lists([*a, *b])) == [
+        groomer.parse_proposal_comment(body_of(OLD)), groomer.parse_proposal_comment(body_of(NEW, 30))]
+    joined = groomer.join_lists([a[0], a[1], b[0], b[1], a[2]])
+    assert parsed(joined) == []
+    assert NEW in groomer.unreadable_newest(joined, "Intake")
+
+
+@pytest.mark.parametrize("row", ["| 3 | DRE-103 ", "| 2 | DRE-402 "], ids=["planning", "cancel"])
+def test_a_split_list_with_fewer_rows_than_it_says_is_no_list(row):
+    body = "\n".join(line for line in body_of(NEW).splitlines() if not line.startswith(row))
+    joined = groomer.join_lists(posted(body))
+    assert parsed(joined) == []
+    assert "it says 14 cards and 13 can be read" in groomer.unreadable_newest(joined, "Intake")
+    lops = drain_world([*posted(body), approved(NEW)])
+    with pytest.raises(groomer.NoProposalRecord, match="13 can be read"):
+        groomer.drain(lops, card=CARD, sleep=lambda _s: None)
+    assert not [w for w in lops.writes if w[0] == "state"]
+
+
+def test_a_list_in_one_comment_is_not_counted():
+    records = [fleet(body_of(NEW).replace("14 cards of", "15 cards of"), T0)]
+    assert groomer.join_lists(records) == records
 
 
 @pytest.mark.parametrize("gone", ["first", "middle", "last"])
@@ -168,6 +202,14 @@ def test_a_part_somebody_else_wrote_is_not_used():
 
 CARD = intake_world.CARD
 LATER = T0 + timedelta(hours=1)
+
+
+def another_accounts(pid, before):
+    """An old whole list, a newer one with its last part missing, and a whole
+    one the pipeline did not write, posted before or after the broken one."""
+    theirs = fleet(body_of(pid), LATER + timedelta(minutes=-9 if before else 9), by=False)
+    broken = posted(body_of(NEW), LATER)[:-1]
+    return [fleet(body_of(OLD), T0), *([theirs, *broken] if before else [*broken, theirs])]
 
 
 def intake(records, capsys, mandates):
@@ -201,6 +243,14 @@ def test_a_whole_list_after_a_broken_one_is_read(mandates, capsys):  # noqa: F81
     lops, lines = intake([*posted(body_of(OLD), T0)[:-1], fleet(body_of(NEW, 2), LATER)],
                          capsys, mandates)
     assert any(f"proposal {NEW}" in line for line in lines) and lops.card_writes()
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["before", "after"])
+@pytest.mark.parametrize("pid", [NEW, "cccccc333333"])
+def test_a_list_from_another_account_does_not_lift_the_stop(pid, before, mandates, capsys):  # noqa: F811
+    lops, lines = intake(another_accounts(pid, before), capsys, mandates)
+    assert lops.card_writes() == []
+    assert len(lines) == 1 and "is missing" in lines[0]
 
 
 def test_a_broken_list_for_another_lane_stops_nothing(mandates, capsys):  # noqa: F811
@@ -247,6 +297,14 @@ def test_with_a_part_missing_nothing_is_canceled(k, monkeypatch):
     assert ops.moves == [] and ops.posted == []
     said = [line for line in lines if f"part {number} of" in line]
     assert len(said) == 1 and "nothing canceled" in said[0]
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["before", "after"])
+@pytest.mark.parametrize("pid", [NEW, "cccccc333333"])
+def test_a_list_from_another_account_cancels_nothing(pid, before, monkeypatch):
+    ops, lines = cancel_pass(another_accounts(pid, before), monkeypatch)
+    assert ops.moves == [] and ops.posted == []
+    assert any("is missing" in line and "nothing canceled" in line for line in lines)
 
 
 def test_the_cancellation_reads_the_body_of_the_whole_list():
