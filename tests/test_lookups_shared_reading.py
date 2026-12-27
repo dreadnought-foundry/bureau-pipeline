@@ -156,6 +156,7 @@ def sweeper(monkeypatch, *rows):
     monkeypatch.setattr(reconcile, "gh_read", read)
     monkeypatch.setattr(reconcile, "_gh_as_reader", read)
     monkeypatch.setattr(reconcile, "_degraded", [])
+    monkeypatch.setattr(reconcile, "_read_failures", [])  # or a later whole-sweep test stops on them
     return reconcile._RepairSettleOps()
 
 
