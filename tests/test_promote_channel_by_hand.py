@@ -474,10 +474,10 @@ class WorkflowWiringTest(unittest.TestCase):
         # stops the promotion that is running; every other run still queues.
         self.assertEqual(
             self.wf["concurrency"]["group"],
-            "${{ inputs.go_back == 'check' && format('promote-channel-check-{0}',"
+            "${{ (inputs.go_back == 'check' || (inputs.go_back == 'yes' && endsWith(github.triggering_actor, '[bot]'))) && format('promote-channel-check-{0}',"
             " github.run_id) || 'promote-channel' }}")
         self.assertEqual(self.wf["concurrency"]["cancel-in-progress"],
-                         "${{ inputs.go_back == 'yes' }}")
+                         "${{ inputs.go_back == 'yes' && !endsWith(github.triggering_actor, '[bot]') }}")
         self.assertNotIn("concurrency", self.wf["jobs"]["promote"])
 
     def test_the_app_token_still_pushes_a_by_hand_promote(self):
