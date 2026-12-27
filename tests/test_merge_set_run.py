@@ -145,6 +145,8 @@ class Hub:
         if (method, path) == ("POST", "graphql") and "markPullRequestReadyForReview" in body["query"]:
             self.writes.append((method, "ready", body["variables"]))
             [one] = [p for p in self.pulls.values() if p["node_id"] == body["variables"]["id"]]
+            if not one["draft"]:
+                return {"errors": [{"message": "Pull request is not a draft"}]}
             one["draft"] = False
             return {"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": False}}}}
         if (method, path) == ("POST", "graphql"):  # a read: when each comment was edited
@@ -699,6 +701,23 @@ def test_a_merge_github_made_but_did_not_confirm_is_finished(hub, gate):
         return answer
     hub.send = lost
     assert land(hub, gate, pull)["set"] == "landed" and gate.finished == [9, 3]
+
+
+def test_a_run_that_stops_before_that_merge_is_tried_again(hub, gate):
+    pull, tip, _ = locked(hub, gate, 3)
+    send = hub.send
+
+    def end(method, path, body):
+        if method == "PUT":
+            raise Stopped
+        return send(method, path, body)
+    hub.send = end
+    with pytest.raises(Stopped):
+        land(hub, gate, pull)
+    assert not hub.pulls[pull]["draft"]
+    hub.send = send
+    assert land(hub, gate, pull)["set"] == "landed" and hub.holds(hub.refs["main"], tip)
+    assert gate.finished == [9, 3] and gate.released == [9]
 
 
 def test_a_run_that_stops_after_that_merge_is_finished_by_the_next(hub, gate):

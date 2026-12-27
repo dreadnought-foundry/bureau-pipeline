@@ -272,7 +272,7 @@ def test_a_set_that_landed_through_its_pull_request_is_read_member_by_member(tmp
     direct = release_linear.changes_since(repo, base, tested)
     assert len(direct) == 3
     assert release_linear.changes_since(repo, base, head) == direct
-    mine = release_linear.changes_since(repo, base, head, ["client/**"])
+    mine = release_linear.changes_since(repo, base, head, ["client/"])
     assert [m.splitlines()[0] for _, m in mine] == [
         "Merge pull request #102 from o/agent/DRE-102-x"], "only the one that touched it"
 
