@@ -318,6 +318,7 @@ import groom_sandbox  # noqa: E402 — the sandbox groom proposal's card and sco
 import groom_verify  # noqa: E402 — the check before posting (DRE-4966)
 import intake_controls  # noqa: E402 — ONE reading of the operator's Intake switch
 import linear_ops  # noqa: E402
+from linear_ops import join_parts, parts_missing  # noqa: E402 — pure, whatever Linear a caller hands in (DRE-13232)
 import planning_classify  # noqa: E402 — the model receipt, one definition
 import planning_escalation  # noqa: E402 — the plain-English write guard
 import sanitize_untrusted  # noqa: E402 — ONE defang prefix for untrusted text
@@ -3085,7 +3086,7 @@ def accepted_draft(lops, identifier: str,
     issue = (lops.gql(DESCRIPTION_QUERY, {"id": identifier})
              or {}).get("issue") or {}
     previous = issue.get("description") or ""
-    records = lops.comment_records(identifier, whole_thread=True)
+    records = join_lists(lops.comment_records(identifier, whole_thread=True))
     if pid:
         resumed = resumed_draft(records, pid, previous)
         if resumed:
@@ -3189,7 +3190,7 @@ def post_proposal(lops, card: str, proposal: dict,
               "(a proposal of 0 cards is not a decision)")
         return False
     if records is None:
-        records = lops.comment_records(card)
+        records = join_lists(lops.comment_records(card))
     if already_proposed(proposal, records):
         print(f"proposal {proposal['id']} is already on {card} — not posting again")
         return False
@@ -4667,10 +4668,14 @@ def vouch(records: list[dict], *, card: str,
 def decision_records(lops, card: str, *, whole_thread: bool = False) -> list[dict]:
     """`lops.comment_records(card)`, vouched — the ONE read of a thread the
     CEO's decisions are taken from. The window read is asked for exactly as
-    it always was, so a caller's reader sees the same call it did before."""
+    it always was, so a caller's reader sees the same call it did before.
+
+    A comment posted in parts is one record again (`join_lists`,
+    DRE-13232) before anything reads it. Vouching comes first: who wrote a
+    comment is asked of every part."""
     raw = (lops.comment_records(card, whole_thread=True) if whole_thread
            else lops.comment_records(card))
-    return vouch(raw, card=card)
+    return join_lists(vouch(raw, card=card))
 
 
 def read_decisions(records: list[dict]) -> dict:
@@ -4714,7 +4719,8 @@ def read_decisions(records: list[dict]) -> dict:
         body = record.get("body") or ""
         mine = not _decides(record)
 
-        drain = decision_match(DRAINED_TAG, body)
+        # A drained record with a part missing still says the batch was drained.
+        drain = decision_match(DRAINED_TAG, record.get("opening") or body)
         if drain:
             drained.append(drain.group(1))
             continue
@@ -5447,6 +5453,12 @@ def _drain(lops, *, card: str, lane: str = "Intake", to: str = DRAIN_TO,
             f"{pid}` record stands on {card}, and that record is the receipt "
             f"for cards that have already moved; re-propose if the lane needs "
             f"draining again", batch=named)
+    broken = broken_proposal(pid, records) if record is None else None
+    if broken:
+        raise NoProposalRecord(
+            f"the approval on {card} names batch {pid}, which was posted in "
+            f"parts, and {broken} — a list is never read short, so nothing "
+            f"moved; re-post the proposal and approve it again", batch=named)
     if record is None:
         raise NoProposalRecord(
             f"the approval on {card} names batch {pid}, and no proposal comment "
@@ -5829,12 +5841,91 @@ def _marker_why(mark: dict) -> str:
     return f"{why} — {mark['reason']}" if mark.get("reason") else why
 
 
+#: The opening sentence's own count: every card on the Planning and Cancel lists.
+_CARDS_LINE = re.compile(r"^(\d+)[ \t]+cards?[ \t]+of[ \t]+\d+[ \t]+in[ \t]+.+?[ \t]+are proposed", re.M)
+
+
+def join_lists(records: list[dict]) -> list[dict]:
+    """`linear_ops.join_parts`, and a proposal it joined has to hold as many
+    cards as its opening sentence says (DRE-13232). One that does not is read
+    as a series with a part missing is: another list's part stands in it, or a
+    row was lost on the way. A proposal in one comment is not counted."""
+    out = join_parts(records)
+    for record in out:
+        n = record.get("joined_parts")
+        parsed = parse_proposal_comment(record["body"]) if n else None
+        if parsed is None:
+            continue
+        said = _CARDS_LINE.search(record["body"])
+        read = len(parsed["batch"]) + len(parsed["cancel"])
+        if said and int(said.group(1)) == read:
+            continue
+        text = record["body"]
+        record.update(
+            body=f"{linear_ops.PART_HEADER.format(i=1, n=n)}\n{text}",
+            missing_parts=[], of_parts=n, opening=text,
+            miscounted=(f"it says {said.group(1)} cards and {read} can be read"
+                        if said else "it does not say how many cards it holds"))
+    return out
+
+
+def broken_proposal(pid: str, records: list[dict]) -> str | None:
+    """What is missing of the proposal `pid`, when it was posted in parts and
+    not all of them are on the card, or None."""
+    for record in records:
+        parsed = parse_proposal_comment(record.get("opening"))
+        if parsed and parsed["id"] == pid:
+            return parts_missing(record)
+    return None
+
+
+def _posted_at(record: dict) -> str:
+    """When a comment was posted, in Pacific time, for a sentence."""
+    try:
+        when = datetime.fromisoformat(str(record.get("created_at")).replace("Z", "+00:00"))
+    except ValueError:
+        return "a time nobody read"
+    return dead_run.pacific(when)
+
+
+def unreadable_newest(records: list[dict], lane: str) -> str | None:
+    """Why the newest proposal for `lane` cannot be read, or None when it can
+    (DRE-13232). An older one is never the answer in its place: a caller that
+    gets a sentence here moves nothing.
+
+    Unreadable is a series `join_lists` could not put together, and no whole
+    proposal of the pipeline's own for the lane after it: a list any other
+    account posted lifts nothing. One whose part 1 is missing says
+    neither its id nor its lane, so it counts, named by when it was posted.
+    One that opens as anything else, or names another lane, does not; nor
+    does a second posting of a list that is on the card whole."""
+    whole, why = set(), None
+    for record in records:
+        parsed = parse_proposal_comment(record.get("body"))
+        if parsed:
+            if parsed["lane"] == lane and record.get("authored_by_pipeline"):
+                whole.add(parsed["id"])
+                why = None
+            continue
+        missing = parts_missing(record)
+        if missing is None:
+            continue
+        if not record["opening"]:
+            at = _posted_at(record)
+            why = f"a note posted at {at} may be the newest proposal, and {missing}"
+            continue
+        parsed = parse_proposal_comment(record["opening"])
+        if parsed and parsed["lane"] in (lane, None) and parsed["id"] not in whole:
+            why = f"proposal {parsed['id']} cannot be read: {missing}"
+    return why
+
+
 def _newest_proposal_id(records: list[dict]) -> str | None:
     """The id of the newest proposal comment on the card, for a refusal that
     has no approval to name a batch with."""
     found = None
     for entry in records:
-        parsed = parse_proposal_comment(entry.get("body"))
+        parsed = parse_proposal_comment(entry.get("opening") or entry.get("body"))
         if parsed:
             found = parsed["id"]
     return found
@@ -6765,7 +6856,8 @@ def _drafts_to_post(lops, proposal: dict) -> list[dict]:
             bureau_read.note_fallback("cards", held.reason)
             found = door_reads.linear_cards([row["identifier"]], comments=1, lops=lops)
         issue = found[0] if found else {}
-        standing = standing_draft(lops.comment_records(row["identifier"]),
+        standing = standing_draft(join_lists(
+                                      lops.comment_records(row["identifier"])),
                                   body_digest(issue.get("description")))
         if standing is None:
             out.append(row)

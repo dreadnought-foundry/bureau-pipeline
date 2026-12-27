@@ -424,6 +424,10 @@ def _canceled_before(card: str) -> str | None:
 def _cancel_pass(lops, card: str, records: list[dict], all_tallies: list[Tally],
                  knobs: dict, now: datetime, live: bool) -> None:
     mode = _mode(live)
+    unreadable = groomer.unreadable_newest(records, PROPOSAL_LANE)
+    if unreadable:
+        _say(f"{mode} — {unreadable}; nothing canceled")
+        return
     found = newest_proposal(records)
     if found is None:
         _say(f"{mode} — no Intake proposal on {card}; nothing canceled")

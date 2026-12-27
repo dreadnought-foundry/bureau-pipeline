@@ -197,12 +197,26 @@ def newest_intake_proposal(records: list[dict]) -> dict | None:
     """The newest proposal on the thread whose lane is `Intake`, parsed by the
     drain's own reader, or None. A proposal for any other lane is skipped
     however new it is."""
-    newest = None
+    text = newest_intake_text(records)
+    return groomer.parse_proposal_comment(text) if text is not None else None
+
+
+def newest_intake_text(records: list[dict]) -> str | None:
+    """The whole text of the proposal `newest_intake_proposal` reads, or None:
+    the first comment on the thread that carries the newest one's id, as
+    `groomer.proposal_record` picks it. `records` are
+    `groomer.decision_records`', where a proposal posted in parts is one
+    record; whether an even newer one could not be read is
+    `groomer.unreadable_newest`'s to say, and `sweep` asks it first."""
+    newest, texts = None, {}
     for record in records or ():
-        parsed = groomer.parse_proposal_comment(record.get("body"))
-        if parsed and parsed["lane"] == INTAKE:
-            newest = parsed["id"]
-    return groomer.proposal_record(newest, records) if newest else None
+        body = record.get("body") or ""
+        parsed = groomer.parse_proposal_comment(body)
+        if parsed:
+            texts.setdefault(parsed["id"], body)
+            if parsed["lane"] == INTAKE:
+                newest = parsed["id"]
+    return texts[newest] if newest else None
 
 
 def card_decisions(records: list[dict], card: str, pid: str) -> dict[str, dict]:
@@ -303,6 +317,10 @@ def sweep(*, lops=None, env=None, now: datetime | None = None) -> int:
 
     # The ONE read of the proposal card, whole, that everything below shares.
     records = groomer.decision_records(lops, card, whole_thread=True)
+    unreadable = groomer.unreadable_newest(records, INTAKE)
+    if unreadable:
+        _say(f"{mode} — {unreadable}; nothing moved")
+        return 0
     record = newest_intake_proposal(records)
     if record is None:
         _say(f"{mode} — no Intake proposal on {card} yet; nothing read, nothing moved")
