@@ -4676,7 +4676,9 @@ def repair_frozen_planning_holds() -> set[str]:
             f"{len(planning)} card(s) in Planning"
         )
         return repaired
-    prs = _open_pr_listing()
+    # EVERY open one: this step acts on finding none, so a list cut at the
+    # newest would park a card that is being built.
+    prs = _every_open_pr("planning-repair", whole_threads=False)
     if prs is None:
         print(
             f"planning-repair: {len(candidates)} frozen card(s) found and none "
@@ -18998,11 +19000,11 @@ def _every_open_pr(step: str, *, whole_threads: bool = True) -> list[dict] | Non
 
 
 def _open_pr_listing() -> list[dict] | None:
-    """The newest thirty open pull requests, read ONCE per sweep.
+    """Our own newest thirty open pull requests, read ONCE per sweep.
 
     Lifted verbatim out of `recover_crashed_reviews()` (DRE-3435): same repo,
-    same `--state open --limit 30`, the same `--json` fields and
-    `isCrossRepository`, which keeps only our own (`card_pr.ours`), and the
+    same `--state open`, the same `--json` fields and `isCrossRepository`,
+    which keeps only our own (`card_pr.ours`) — so it asks for 100 — and the
     same failure path — a failed listing records the same `crashed-review
     recovery: PR listing failed: …` line on the fail-loudly rail, prints it,
     and answers **None** rather than `[]`, so no caller can mistake unreadable
@@ -19038,18 +19040,18 @@ def _open_pr_listing() -> list[dict] | None:
         return _pr_listing
     try:
         prs = json.loads(_gh_as_reader(
-            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
+            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "100",
             "--json", "number,headRefName,headRefOid,baseRefName,"
             "mergeStateStatus,isDraft,comments,isCrossRepository",
         ) or "[]")
-        crowded = card_pr.full(prs, 30)
-        prs = [pr for pr in prs if card_pr.ours(pr)]
+        crowded = card_pr.full(prs, 100)
+        prs = [pr for pr in prs if card_pr.ours(pr)][:30]
     except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
         _write_failures.append(f"crashed-review recovery: PR listing failed: {e}")
         print(f"ERROR: crashed-review recovery: PR listing failed: {e}", file=sys.stderr)
         return None
-    if crowded:
-        print("WARNING: the newest 30 open pull requests are not all our own, "
+    if crowded and len(prs) < 30:
+        print("WARNING: the newest 100 open pull requests are not all our own, "
               f"so only {len(prs)} were read and older ones of ours were not")
     _read_whole_threads(prs)
     _pr_listing = prs
