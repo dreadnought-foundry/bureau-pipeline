@@ -182,7 +182,7 @@ def move(doc, ident, to):
 
 def lookup_key(repo, ident):
     return " ".join(["gh", "pr", "list", "--repo", repo, "--state", "all", "--limit", "30",
-                     "--json", FIELDS, "--search", f"head:agent/{ident}"])
+                     "--json", FIELDS, "--search", f"head:agent/{ident} sort:created-desc"])
 
 
 def runs_key(repo, stub):

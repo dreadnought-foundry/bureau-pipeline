@@ -117,7 +117,7 @@ class GitHub:
             if "create" in argv:
                 if self.create_fails:
                     return 1, "", "gh: Bad credentials (HTTP 401)"
-                self.prs.append({"url": PR_URL})
+                self.prs.append({"url": PR_URL, "isCrossRepository": False})
                 return 0, PR_URL + "\n", ""
             if "comment" in argv:
                 if self.comment_fails:
@@ -301,7 +301,7 @@ class APullRequestThatAlreadyExistsGetsOneComment(unittest.TestCase):
 
     def test_the_agents_own_pull_request_gets_one_comment_and_no_second_pr(self):
         ws = Workspace(self)
-        github = GitHub(remote_has_branch=True, prs=[{"url": PR_URL}])
+        github = GitHub(remote_has_branch=True, prs=[{"url": PR_URL, "isCrossRepository": False}])
         out = ws.rescue(github, [])
         self.assertEqual(out.uncommitted, ws.uncommitted)
         self.assertEqual(github.gh("create"), [])
@@ -319,7 +319,7 @@ class APullRequestThatAlreadyExistsGetsOneComment(unittest.TestCase):
 
     def test_the_comment_uses_the_token_whose_lookup_worked(self):
         ws = Workspace(self)
-        github = GitHub(remote_has_branch=True, prs=[{"url": PR_URL}])
+        github = GitHub(remote_has_branch=True, prs=[{"url": PR_URL, "isCrossRepository": False}])
 
         def refuse_mint_1(argv, *, cwd=None, env=None):
             if argv[0] == "gh" and (env or {}).get("GH_TOKEN") == MINT_1:
@@ -340,7 +340,7 @@ class APullRequestThatAlreadyExistsGetsOneComment(unittest.TestCase):
 
     def test_a_comment_github_refuses_is_logged_and_the_file_is_still_saved(self):
         ws = Workspace(self)
-        github = GitHub(remote_has_branch=True, prs=[{"url": PR_URL}],
+        github = GitHub(remote_has_branch=True, prs=[{"url": PR_URL, "isCrossRepository": False}],
                         comment_fails=True)
         logged: list[str] = []
         out = ws.rescue(github, logged)
@@ -399,7 +399,7 @@ class ABranchWithoutPrNoteIsTheFirstTwoRows(unittest.TestCase):
     def test_an_existing_pull_request_gets_the_comment(self):
         ws = Workspace(self)
         Path(ws.blocker).write_text(self.NOTE, encoding="utf-8")
-        github = GitHub(remote_has_branch=True, prs=[{"url": PR_URL}])
+        github = GitHub(remote_has_branch=True, prs=[{"url": PR_URL, "isCrossRepository": False}])
         ws.rescue(github, [])
         self.assertEqual(github.gh("create"), [])
         self.assertEqual(len(github.gh("comment")), 1)

@@ -581,7 +581,7 @@ class TheDelivery(unittest.TestCase):
         """Idempotent: the sweep may dispatch this twice, and a second PR for
         one card is worse than the bug it fixes (push_rescue.py's rule)."""
         outcome = self.deliver(pr_json=json.dumps(
-            [{"url": "https://github.com/o/r/pull/7"}]))
+            [{"isCrossRepository": False, "url": "https://github.com/o/r/pull/7"}]))
         self.assertFalse(outcome.pr_opened)
         self.assertNotIn("create", [c[1] for c in self.calls if len(c) > 1])
 

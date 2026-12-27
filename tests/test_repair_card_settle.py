@@ -650,7 +650,7 @@ class TheSweepEndToEndTest(unittest.TestCase):
         calls, _ = self._run(
             runs_json=f'[{{"status":"completed","conclusion":"success",'
                       f'"headSha":"{FLAKE["sha"]}","url":"{RUN_URL}"}}]',
-            refs_json=f'[{{"headRefName":"{ref}"}}]',
+            refs_json=f'[{{"headRefName":"{ref}","isCrossRepository":false}}]',
         )
         self.assertEqual(calls["state"], [])
         self.assertEqual(calls["comment"], [])
@@ -1105,7 +1105,7 @@ class TheSweepsBranchReadsTest(unittest.TestCase):
         self.assertEqual(len(seen), 1)
 
     def test_pulls_for_head_reads_every_state(self):
-        ops, seen = self._ops_with('[{"state":"CLOSED"}]')
+        ops, seen = self._ops_with("""[{"state":"CLOSED","isCrossRepository":false}]""")
         self.assertEqual(ops.pulls_for_head(UNLANDED_BRANCH), ["CLOSED"])
         self.assertIn("--head", seen[0])
         self.assertIn(UNLANDED_BRANCH, seen[0])
@@ -1165,7 +1165,7 @@ class TheCliSeamsBranchReadsTest(unittest.TestCase):
                       ).branch_heads(),
             {UNLANDED_BRANCH: UNLANDED_HEAD})
         self.assertEqual(
-            self._ops(stdout='[{"state":"OPEN"}]').pulls_for_head("x"),
+            self._ops(stdout="""[{"state":"OPEN","isCrossRepository":false}]""").pulls_for_head("x"),
             ["OPEN"])
         self.assertEqual(
             self._ops(stdout='{"status":"ahead","ahead_by":2}').compare(
