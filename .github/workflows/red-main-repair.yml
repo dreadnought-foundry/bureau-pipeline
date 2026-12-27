@@ -192,7 +192,8 @@ jobs:
             --out /tmp/repair-history.json
 
       # The attempt record (guardrails 2+3): existing repair/* branches and
-      # repair/* PRs of ANY state ARE the state — no external store. A read
+      # our own repair/* PRs of ANY state, read to the last page, ARE the
+      # state — no external store. A read
       # that never comes back writes a non-JSON marker, which the decide step
       # reads as records-unreadable and fails CLOSED (no dispatch).
       #

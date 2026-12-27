@@ -63,7 +63,7 @@ malformed, or a read that failed. Every doubt reads `live`, the full gate.
 - **"Red" counts only the checks the commit itself triggered**, never a
   scheduled or dispatched run attached to `main`'s head.
 - **A repair is in flight** while Red-Main Repair's run at `main`'s head is
-  unfinished, or while its pull request for that head commit is open. An
+  unfinished, or while our own pull request for that head commit is open. An
   open repair pull request keeps the hold until it merges or is closed, even
   if it has stalled, because Red-Main Repair sends no other repair while one
   is open. A stalled one is in the ordinary fix lane, whose spent budget holds

@@ -27,9 +27,10 @@ gathers the inputs from GitHub's own records and acts on the output:
     no external state, and both shapes count as the same repair. Budget
     exhausted → escalate=true (the workflow raises a deduplicated
     plain-English triage card), never a third swing.
-  * One repair in flight per repo (guardrail 3). Any OPEN repair/* PR makes
-    a new failure event a no-op — the in-flight repair's merge re-runs CI
-    on main and either clears the newer failure or produces a fresh event.
+  * One repair in flight per repo (guardrail 3). Any OPEN repair/* PR of our
+    own makes a new failure event a no-op — the in-flight repair's merge
+    re-runs CI on main and either clears the newer failure or produces a
+    fresh event.
   * …except a repair this failure holds up (DRE-7726). That reason fails
     exactly when the in-flight repair cannot merge BECAUSE of the newer
     failure. On 2026-10-19 Integration Harness went red at e46fd777ef31 and
@@ -38,9 +39,10 @@ gathers the inputs from GitHub's own records and acts on the output:
     39327650023 (2:27 PM PT) both answered repair-in-flight while #1184's own
     Pipeline Tests part 4 had failed at 2:07 PM PT on the same floor. Nothing
     broke the cycle until a person did. So the lock gives way when EVERY open
-    repair/* pull request targets another workflow (the `Failed run:` line
-    of its body) and has a job of THIS workflow's newest pull_request run at
-    its head concluded `failure` — jobs, not the run's conclusion, because at
+    repair/* pull request of our own targets another workflow (the
+    `Failed run:` line of its body) and has a job of THIS workflow's newest
+    pull_request run at its head, a run of our own, concluded `failure` —
+    jobs, not the run's conclusion, because at
     2:27 PM the run had none. The repair dispatched is an ordinary one, on its
     own branch and pull request, beside the in-flight one (never folded into
     it: that is a second agent on a branch someone else owns, DRE-1803), and
@@ -130,7 +132,8 @@ CLI (stdout appends verbatim to $GITHUB_OUTPUT; humans read stderr):
         --author <login> [--workflow-name <n>] [--card <id>] [--card-url <u>]
 
   --refs-file  raw REST payload of GET git/matching-refs/heads/repair/
-  --pulls-file raw REST payload of GET pulls?state=all&per_page=100
+  --pulls-file the REST records of GET pulls?state=all, every page: each one
+               on a repair/ branch, or that names no branch
   --workflow-name  which workflow went red; scopes the harness's
                    sandbox-block receipt. Optional — absent means "not the
                    harness", i.e. the behaviour before DRE-3076's receipt
@@ -851,7 +854,8 @@ def _load_records(refs_file: str, pulls_file: str):
     """Normalize the raw REST payloads → (refs, pulls), or None on ANY
     malformed input (the fail-closed direction: no records, no dispatch).
     A `repair/` pull request is a record when it is our own
-    (`card_pr.ours_rest`); one that does not say is malformed."""
+    (`card_pr.ours_rest`); one that does not say, or that names no branch,
+    is malformed."""
     try:
         with open(refs_file) as f:
             raw_refs = json.load(f)
@@ -867,12 +871,12 @@ def _load_records(refs_file: str, pulls_file: str):
         ]
         pulls = [
             {
-                "head_ref": (p.get("head") or {}).get("ref") or "",
+                "head_ref": card_pr.rest_branch(p),
                 "state": p.get("state") or "",
                 "merged": bool(p.get("merged_at") or p.get("merged")),
             }
             for p in raw_pulls
-            if not ((p.get("head") or {}).get("ref") or "").startswith("repair/")
+            if not card_pr.rest_branch(p).startswith("repair/")
             or card_pr.ours_rest(p)
         ]
     except (OSError, ValueError, AttributeError, TypeError,
@@ -1081,21 +1085,60 @@ def _write(path: str, text: str) -> None:
         f.write(text)
 
 
+def _may_be_a_record(pull) -> bool:
+    """False only for a pull request that names another kind of branch."""
+    try:
+        return card_pr.rest_branch(pull).startswith("repair/")
+    except card_pr.PrLookupError:
+        return True
+
+
+def _later_pages(path: str, first: str, waited: int, **gather) -> tuple:
+    """The pull requests of page one, `first`, and of every page after it, as
+    `(body, the last gather's result or None)`: one JSON list of those that
+    may be a record. An empty page is the end. GitHub lists them newest first,
+    so one opened meanwhile can repeat a record and never hides one. A page that is not a list is the
+    body itself, which `_load_records` reads as unreadable; a page that never
+    comes back is None. Every page's waits share one GATHER_BUDGET_SECONDS."""
+    kept, body, number = [], first, 1
+    while True:
+        page = _json(body)
+        if not isinstance(page, list):
+            return body, None
+        if not page:
+            return json.dumps(kept), None
+        kept += [p for p in page if _may_be_a_record(p)]
+        number += 1
+        result = gather_reads({"pulls": f"{path}&page={number}"},
+                              budget=max(GATHER_BUDGET_SECONDS - waited, 0),
+                              **gather)
+        waited += result["waited"]
+        body = result["bodies"]["pulls"]
+        if body is None:
+            return None, result
+
+
 def gather_records(repo: str, refs_out: str, pulls_out: str, *, reader,
                    sleep, now, say) -> int:
-    """The attempt records — the repair/* refs and the pull requests — into
-    their files. Exit 0 when both were read; otherwise each unread file holds
+    """The attempt records — the repair/* refs and the pull requests, every
+    page of them — into their files. Exit 0 when both were read; otherwise each unread file holds
     the FETCH-FAILED marker (`records-unreadable` at the decide step), the
     one-line summary is said as an error annotation, and the exit is 1: a
     run that could not read its records is a failed run, never a green one
     that found nothing to do."""
     files = {"refs": refs_out, "pulls": pulls_out}
+    listing = f"repos/{repo}/pulls?state=all&per_page=100"
+    how = {"reader": reader, "sleep": sleep, "now": now, "say": say}
     result = gather_reads(
         {"refs": f"repos/{repo}/git/matching-refs/heads/repair/",
-         "pulls": f"repos/{repo}/pulls?state=all&per_page=100"},
-        reader=reader, sleep=sleep, now=now, say=say)
+         "pulls": listing}, **how)
+    bodies = dict(result["bodies"])
+    if not result["failed"]:
+        bodies["pulls"], broken = _later_pages(
+            listing, bodies["pulls"], result["waited"], **how)
+        result = broken or result
     for name, path in files.items():
-        body = result["bodies"][name]
+        body = bodies[name]
         _write(path, body if body is not None else FETCH_FAILED + "\n")
     if not result["failed"]:
         return 0
@@ -1160,15 +1203,32 @@ def _json(body):
         return None
 
 
-def _newest_run(listing, workflow_id: int):
-    """The newest run of `workflow_id` in a `GET actions/runs` listing: its
-    id, None when the listing holds no run of it, or False when the listing
-    cannot be read."""
+def _whose_run(run: dict, repo: str) -> str:
+    """Whose run this is, off its `head_repository`: ours when that is `repo`,
+    another's when it is not, or when it is gone (there, and null)."""
+    if "head_repository" in run and run["head_repository"] is None:
+        return card_pr.OTHER
+    head = run.get("head_repository")
+    name = head.get("full_name") if isinstance(head, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        return card_pr.UNSAID
+    return (card_pr.OURS if name.strip().lower() == repo.lower()
+            else card_pr.OTHER)
+
+
+def _newest_run(listing, workflow_id: int, repo: str):
+    """The newest run of `workflow_id` that is our own in a `GET actions/runs`
+    listing: its id, None when the listing holds none, or False when the
+    listing cannot be read, or a run of it does not say whose it is."""
     runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
     if not isinstance(runs, list):
         return False
     ours = [r for r in runs if isinstance(r, dict)
             and r.get("workflow_id") == workflow_id and _is_int(r.get("id"))]
+    whose = [_whose_run(r, repo) for r in ours]
+    if card_pr.UNSAID in whose:
+        return False
+    ours = [r for r, said in zip(ours, whose) if said == card_pr.OURS]
     if not ours:
         return None
     return max(ours, key=lambda r: (str(r.get("created_at") or ""),
@@ -1247,7 +1307,8 @@ def gather_in_flight(repo: str, workflow_id: int, pulls_file: str, out: str,
     for ref in readable:
         run = _json(first["bodies"][f"run {ref}"])
         target = run.get("workflow_id") if isinstance(run, dict) else None
-        newest = _newest_run(_json(first["bodies"][f"head {ref}"]), workflow_id)
+        newest = _newest_run(_json(first["bodies"][f"head {ref}"]),
+                             workflow_id, repo)
         if not _is_int(target) or newest is False:
             continue
         targets[ref], runs[ref] = target, newest

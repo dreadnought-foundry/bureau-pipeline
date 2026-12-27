@@ -106,7 +106,8 @@ OURS, OTHER, UNSAID = "ours", "other", "unsaid"
 
 
 def whose(pr: dict | None) -> str:
-    """THE one reading of whose pull request this is, off `isCrossRepository`:
+    """Whose pull request this is, off `gh pr list`'s `isCrossRepository`
+    (`whose_rest` is the same reading off a REST record):
     ours on a plain false, another's on a plain true. Anything else is unsaid,
     a blank and the word "false" included."""
     said = pr.get("isCrossRepository") if isinstance(pr, dict) else None
@@ -121,6 +122,17 @@ def ours(pr: dict) -> bool:
         raise PrLookupError(
             f"PR #{pr.get('number')}: GitHub did not say whether it is our own")
     return said == OURS
+
+
+def rest_branch(pull: dict) -> str:
+    """The head branch a REST record names. One that names none is unreadable
+    (`PrLookupError`), never "not the branch asked for"."""
+    head = pull.get("head") if isinstance(pull, dict) else None
+    ref = head.get("ref") if isinstance(head, dict) else None
+    if not isinstance(ref, str) or not ref:
+        number = pull.get("number") if isinstance(pull, dict) else None
+        raise PrLookupError(f"PR #{number}: GitHub did not name its branch")
+    return ref
 
 
 def whose_rest(pull: dict | None) -> str:
