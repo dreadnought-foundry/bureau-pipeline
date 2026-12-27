@@ -1,8 +1,10 @@
 """Releases install their packages fresh.
 
-Each step that runs a surface's release script, the train's and the infrastructure deploy's, gives pip and npm a folder of its own, under the
-runner's temporary folder, which GitHub empties for every job. The release script gets both, and
-so does the script that goes back to an earlier release: it runs in the same step.
+Two steps run a surface's script: the train's `Run the surface` and the
+infrastructure deploy's `Deploy the surface`. Each gives pip and npm a folder
+of their own under the runner's temporary folder. The release script gets both,
+and so does the script that goes back to an earlier release, which runs in the
+train's same step.
 
 Run: python3 -m pytest tests/test_release_train_packages.py -v
 """
@@ -21,7 +23,8 @@ import release_train  # noqa: E402
 
 WORKFLOWS = ROOT / ".github" / "workflows"
 #: Each workflow that runs a release script, and the step that does.
-STEPS = [("release-train.yml", "Run the surface"), ("infra-deploy.yml", "Deploy the surface")]
+STEPS = [("release-train.yml", "Run the surface"),
+         ("infra-deploy.yml", "Deploy the surface")]
 NAMES = ("PIP_CACHE_DIR", "npm_config_cache")
 #: As a runner may already have them, before the step's own values are laid over.
 BEFORE = {"PIP_CACHE_DIR": "/elsewhere/pip", "npm_config_cache": "/elsewhere/npm",
@@ -41,7 +44,6 @@ def step_env(request) -> dict:
 def test_the_step_gives_each_a_folder_of_its_own(step_env, name):
     value = step_env.get(name) or ""
     assert value.startswith("${{ runner.temp }}/"), f"{name} is {value!r}"
-    assert not value.startswith("/cache")
 
 
 def test_the_two_never_share_a_folder(step_env):
