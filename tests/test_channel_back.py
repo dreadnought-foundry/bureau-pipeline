@@ -276,6 +276,15 @@ def test_it_refuses_and_nothing_is_written(yard, why, ask, state):
     assert y.writes() == [] and y.state["stable"] == C and not y.state["hold"]
 
 
+def test_a_check_that_is_refused_says_so_and_stays_green(yard):
+    """A question answered with a no is not a failed run."""
+    y = yard()
+    failed, said = y.go(mode="check", by=BOT)
+    assert not failed
+    assert "::error" in said and "a person" in said
+    assert y.writes() == [] and y.state["stable"] == C and not y.state["hold"]
+
+
 def test_a_commit_only_ever_moved_from_counts_as_been_on(yard):
     y = yard(records=[record(C, A)])
     assert not y.go(sha=A)[0]
@@ -293,25 +302,31 @@ def test_a_hold_that_cannot_be_written_moves_nothing_and_says_how(yard):
     assert f"gh variable set CHANNEL_HOLD --repo {REPO}" in said
 
 
-def test_a_hold_a_person_already_set_is_enough_when_it_cannot_be_written(yard):
-    y = yard(refuse={"variable set": "HTTP 403", "actions/variables": "HTTP 403"})
-    failed, said = y.go(seen="who=octocat since=2026-12-20 bad version")
+def test_a_hold_a_person_set_is_enough_only_when_it_reads_back_now(yard):
+    """The token may not write the variable, and a person's hold is there."""
+    live = "who=octocat since=2026-12-20 bad version"
+    y = yard(refuse={"variable set": "HTTP 403"}, hold=live)
+    failed, said = y.go(seen="who=hubot since=2026-12-01 an older hold")
     assert not failed and y.state["stable"] == B, said
+    assert y.state["hold"] == live
+    assert f"CHANNEL_HOLD reads: {live}" in said and "an older hold" not in said
 
 
 @pytest.mark.parametrize("state", [
+    {"refuse": {"variable set": "HTTP 403"}},       # cleared since, so none is live
+    {"refuse": {"variable set": "HTTP 403", "actions/variables": "HTTP 403"}},
     {"refuse": {"variable set": "HTTP 502"}},
     {"refuse": {"actions/variables": "HTTP 502"}},
     {"refuse": {"variable set": "HTTP 403: API rate limit exceeded"}},
     {"deaf": True},                     # written, and never reads back
 ])
 def test_a_hold_the_run_only_remembers_is_not_enough(yard, state):
-    """The run's own `vars` may be out of date. Only a token that may not
-    write variables at all falls back on them."""
+    """The run's own `vars` may be out of date, so they are never believed."""
     y = yard(**state)
     failed, said = y.go(seen="who=octocat since=2026-12-20 cleared since")
     assert failed and y.state["stable"] == C, said
     assert not any("PATCH" in c["args"] for c in y.writes())
+    assert "Automatic promotion is held" not in said
 
 
 def test_a_failed_read_just_after_the_hold_is_set_is_tried_again(yard):
@@ -366,6 +381,24 @@ def test_an_ordinary_run_reads_the_hold_as_it_stands(yard):
 
 def test_a_hold_that_cannot_be_read_promotes_nothing(yard):
     assert "could not be read" in hold_now(yard(refuse={"actions/variables": "HTTP 502"}))
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_a_hold_that_cannot_be_read_is_not_called_a_persons_pause(yard, manual):
+    text = hold_now(yard(refuse={"actions/variables": "HTTP 502"}))
+    decision = pc.evaluate(
+        {"statuses": [{"context": pc.STATUS_CONTEXT, "state": "success"}]}, D,
+        hold=text, ancestry="ahead", conclusion="success", branch="main",
+        manual=manual, trunk="behind", actor=PERSON)
+    assert not decision.promote and decision.outcome == pc.OUTCOME_HOLD_UNREAD
+    reading = channel_hold.Reading(True, "", [])
+    reading.decision = channel_hold.Decision(decision.outcome, decision.reason, "https://run")
+    step, why = channel_hold.next_step(reading, "")
+    assert step == channel_hold.RERUN and "could not be read" in why
+    label = channel_hold.job_label(reading)[0]
+    for said in (decision.reason, why, label):
+        assert "paused by hand" not in said and "held by hand" not in said
+        assert "lear the hold" not in said and "clear it" not in said
 
 
 def test_a_read_that_fails_once_is_tried_again(yard):
