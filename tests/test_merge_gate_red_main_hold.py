@@ -35,7 +35,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 import merge_gate  # noqa: E402
 import red_main_hold  # noqa: E402
 from test_merge_gate_prelaunch import (  # noqa: E402
-    GATE_HEAD, GREEN, LINEAR_STUB, FOLLOW_UP_STUB, LIVE_TEXT, PRELAUNCH_TEXT, QA, REPO, STUB,
+    GATE_HEAD, GREEN, LINEAR_STUB, FOLLOW_UP_STUB, LIVE_TEXT, OWNER_CLEAR_STUB,
+    PRELAUNCH_TEXT, QA, REPO, STUB,
     critic, check, fixture, verifier,
 )
 from test_merge_gate_verifier_scope import CARD_SNAPSHOT_STUB, NON_UI_CARD  # noqa: E402
@@ -352,6 +353,7 @@ class Thread:
                 os.symlink(entry, pipeline / entry.name)
         (pipeline / "scripts").mkdir()
         swapped = {"linear_ops.py": LINEAR_STUB, "review_follow_up.py": FOLLOW_UP_STUB,
+                   "owner_answer_gate.py": OWNER_CLEAR_STUB,
                    "red_main_hold.py": HOLD_STUB, "card_snapshot.py": CARD_SNAPSHOT_STUB}
         for entry in (ROOT / "scripts").iterdir():
             if entry.name not in swapped:

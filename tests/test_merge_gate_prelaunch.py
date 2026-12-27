@@ -581,6 +581,14 @@ if __name__ == "__main__":
     sys.exit(_real.main(sys.argv[1:]))
 '''
 
+# DRE-13710: under prelaunch the gate also asks owner_answer_gate.py. These tests
+# read it `clear`, the answer that changes nothing here;
+# tests/test_merge_gate_owner_answer.py drives every other one.
+OWNER_CLEAR_STUB = r'''#!/usr/bin/env python3
+print("answer=clear")
+print("reason=the stub reads nothing that needs the owner")
+'''
+
 APPROVE_HEAD = "🔎 QA Critic — VERDICT: APPROVE @" + "1f" * 20
 RC_HEAD = "🔎 QA Critic — VERDICT: " + SMALL + " @" + "1f" * 20 + "\n\n## For the fixing agent\n- y"
 GATE_HEAD = "1f" * 20
@@ -622,7 +630,8 @@ class Gate:
                 if isinstance(c.get("body"), str) and c["body"].startswith(tag)]
 
 
-def run_gate(fixture, seed=(), stub_reader=False, env=None) -> Gate:
+def run_gate(fixture, seed=(), stub_reader=False, env=None,
+             owner=OWNER_CLEAR_STUB) -> Gate:
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         (td / "scratch").mkdir()
@@ -638,14 +647,15 @@ def run_gate(fixture, seed=(), stub_reader=False, env=None) -> Gate:
                 os.symlink(entry, pipeline / entry.name)
         (pipeline / "scripts").mkdir()
         swapped = {"linear_ops.py": LINEAR_STUB, "review_follow_up.py": FOLLOW_UP_STUB,
-                   "red_main_hold.py": MAIN_GREEN_STUB}
+                   "red_main_hold.py": MAIN_GREEN_STUB, "owner_answer_gate.py": owner}
         if stub_reader:
             swapped["release_stage.py"] = READER_STUB
         for entry in (ROOT / "scripts").iterdir():
             if entry.name not in swapped:
                 os.symlink(entry, pipeline / "scripts" / entry.name)
         for name, text in swapped.items():
-            (pipeline / "scripts" / name).write_text(text)
+            if text is not None:  # None: the script is not there
+                (pipeline / "scripts" / name).write_text(text)
         (td / "fixture.json").write_text(json.dumps(fixture))
         (td / "comments.json").write_text(json.dumps([
             {"id": i + 1, "user": {"login": QA}, "body": body} for i, body in enumerate(seed)]))
