@@ -21,7 +21,9 @@ Each prints `key=value` lines. `set=` is the answer:
     form  formed | testing | none
     land  landed | waiting | split | dropped | none
 
-`nudge=<n>` asks the caller to send that pull request back to the gate.
+`nudge=<n>` asks the caller to send that pull request back to the gate. `form` names the
+next in line when the holder conflicts with `main`: the holder gives the slot back, and
+that one makes a set with the rest.
 
 Nothing here can merge more than the gate would. Each member is asked about again
 just before the move, by the gate's own script, and `main` moves without force, so
@@ -63,6 +65,8 @@ ALONE = "🧪 Merge gate: testing alone @"
 #: The first line of the note on each member of a set that was dropped, and how many of
 #: them at one commit send that pull request alone.
 DROPPED, MOST_DROPS = "🧪 Merge gate: its set was dropped @", 3
+#: The first line of the note on one GitHub could not merge into a set, once at a commit.
+LEFT_OUT = "🧪 Merge gate: left out of a set @"
 #: The set's own record, on its own pull request: the commit the gate made, then that it
 #: is landing, then each member finished, then that nothing is left.
 MADE = "🧪 Merge gate: made this set @"
@@ -384,6 +388,21 @@ class Sets:
             f"{ALONE}{member.head}\n\n{why} The merge gate tests this one on its own when "
             "its turn comes. A new commit may share a set again.")})
 
+    def _leave_out(self, member: Member, others: Sequence[Member], notes: Sequence[dict]) -> None:
+        """It hears once at each commit. A note that does not post never stops the run."""
+        if any(merge_gate.opens_with_marker(c.get("body"), LEFT_OUT + member.head) for c in notes):
+            return
+        why = f"it conflicts with `{self.base}`"
+        if others:
+            why += f" or with {', '.join(f'#{m.number}' for m in others)}, already in the set"
+        try:
+            self._write(member.number, (
+                f"{LEFT_OUT}{member.head}\n\nThis pull request was left out of a set because "
+                f"{why}. The others go on without it. It keeps its place in line, and a new "
+                "commit without the conflict may share a set again."))
+        except GitHubError as e:
+            print(f"merge-set: #{member.number} was not told: {_line(e)}", file=sys.stderr)
+
     def _tell(self, members: Sequence[Member], why: str) -> None:
         """Each one hears that its set was dropped. The notes also count how often. One that
         does not post never stops the run."""
@@ -513,7 +532,11 @@ class Sets:
         self._send("POST", "git/refs", {"ref": f"refs/heads/{branch}", "sha": tip})
         made: dict = {}
         try:
-            members, at = self._merge_each(branch, leader, wanted, tip)
+            members, at = self._merge_each(branch, wanted, tip, notes)
+            if not members:
+                self._delete(branch)
+                return {"set": "none", "reason": f"#{leader} conflicts with {self.base}",
+                        "nudge": wanted[1][0]["number"]}
             if len(members) < 2:
                 self._delete(branch)
                 return {"set": "none", "reason": "GitHub could not merge them together"}
@@ -534,9 +557,10 @@ class Sets:
         return {"set": "formed", "pull": made["number"],
                 "members": [m.number for m in members], "tip": tip}
 
-    def _merge_each(self, branch: str, leader: int, wanted: list,
-                    tip: str) -> tuple[list[Member], str]:
-        """The members, and the commit the last merge answered with. Each merge must be made
+    def _merge_each(self, branch: str, wanted: list, tip: str,
+                    notes: dict) -> tuple[list[Member], str]:
+        """The members, and the commit the last merge answered with. One that conflicts is
+        told and left out, and there are no members when that is the leader. Each merge must be made
         of exactly the commit before it, `main`'s `tip` for the first, and its member's head.
         Anything else is a ChainError, and no set is made."""
         members: list[Member] = []
@@ -552,14 +576,17 @@ class Sets:
             except GitHubError as e:
                 if e.status != 409:
                     raise
-                made = {}
+                self._leave_out(Member(number, head), members, notes[number])
+                if not members:
+                    return [], ""
+                continue
             if made.get("sha"):  # GitHub answers with nothing when there is nothing to merge
                 if [p.get("sha") for p in made.get("parents") or []] != [at, head]:
                     raise ChainError(f"#{number}'s merge is not of {at} and {head}")
                 members.append(Member(number, head))
                 at = made["sha"]
-            elif number == leader:
-                return [], ""
+            elif not members:
+                raise ChainError(f"#{number} has nothing left to merge")
         return members, at
 
     @staticmethod

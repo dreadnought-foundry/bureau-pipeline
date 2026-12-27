@@ -1571,6 +1571,7 @@ if [ "$REFRESH" = "refresh" ]; then
   # Where the repo switches sets on (DRE-12939), the holder is tested with others that
   # wait, on a branch of the set's own. Any answer but these two, a failure included,
   # refreshes it alone below, as in a repo without sets.
+  SET_NEXT=""
   if [ "$REFRESH_RULE" = current-main ] && grep -q '"merge_sets"' .github/bureau/merge-recheck.json; then
     python3 .bureau-pipeline/scripts/merge_set_run.py form \
       --repo "$REPO_FULL" --pr "$PR" --head "$SHA" --base "$BASE" --qa-login "$QA_LOGIN" \
@@ -1580,6 +1581,7 @@ if [ "$REFRESH" = "refresh" ]; then
       CM_LINE="testing PR #$PR in set #$(grep -m1 '^pull=' /tmp/merge-set.txt | cut -d= -f2- || true)"
       exit 0
     fi
+    SET_NEXT=$(grep -m1 '^nudge=' /tmp/merge-set.txt | cut -d= -f2- || true)
   fi
   # One PUT for every rule, bound to the evaluated head. It merges the base in
   # on GitHub's servers — the fork refresh and the current-main refresh both —
@@ -1638,6 +1640,11 @@ if [ "$REFRESH" = "refresh" ]; then
   elif [ "$REFRESH_RULE" = "current-main" ]; then
     echo "update-branch refused for $SHA — not merging; giving the merge slot back (slot=$(slot_release))"
     sweep_wake
+    # A set's leader that conflicts names the next in line, which may lead now (DRE-13521).
+    if [ -n "$SET_NEXT" ]; then
+      . .bureau-pipeline/scripts/merge_set_steps.sh
+      send_to_the_gate "$SET_NEXT"
+    fi
     CM_LINE="waiting — update-branch was refused for $SHA, and the merge slot was given back"
   else
     echo "update-branch refused for $SHA — not merging; the next evaluation decides again"

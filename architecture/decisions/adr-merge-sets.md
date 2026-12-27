@@ -97,7 +97,10 @@ tested with. A set whose checks run past 45 minutes is dropped, and its leader g
 ### One member never holds up the others
 
 A pull request whose own checks are not green is not invited. One the gate would not merge
-with its set, or gives no answer on, goes alone at that commit. Every other member hears
+with its set, or gives no answer on, goes alone at that commit. One GitHub can't merge
+because of a conflict is left out, and a note on it says so, once at each commit. When that
+one is the holder, it gives the slot back, and the next in line is sent to the gate at once
+to lead a set of the rest (DRE-13521). Every other member hears
 that its set was dropped, and three dropped sets at one commit send a pull request alone.
 
 ### A landing that stops partway is finished
