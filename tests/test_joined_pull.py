@@ -16,6 +16,8 @@ import json
 import os
 import re
 import sys
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -258,6 +260,63 @@ def test_a_card_nobody_names_is_promoted_as_before():
 def test_an_unread_answer_promotes_nothing_and_is_on_the_read_ledger():
     board = Board(GitHub(fail=["open"]))
     assert board.promote() == 0
+    assert board.advanced() == [] and board.comments_on() == []
+    assert any(CARD in f for f in board.read_failures)
+
+
+@pytest.mark.parametrize("claims", [set(), {"DRE-6427"}],
+                         ids=["the-fresh-read-holds-it", "no-read-holds-it"])
+def test_a_prose_claim_never_forgets_the_failed_read(claims):
+    """The prose gate makes fresh reads of its own. Their success is not this read's, so the
+    card is neither promoted (the claim holds) nor sent to Triage (it doesn't)."""
+    board = Board(GitHub(fail=["open"]), description="Build it.\n\n**Blocked by:** DRE-6427\n")
+    with patch.object(reconcile, "fresh_undeclared_claims", return_value=(claims, None)) as fresh, \
+            patch.object(reconcile, "archived_history", return_value=(set(), None)):
+        assert board.promote() == 0
+    assert fresh.called, "the card never reached the prose gate"
+    assert board.advanced() == [] and board.comments_on() == []
+    assert any(CARD in f for f in board.read_failures)
+
+
+def _mid_epic(_board):
+    return patch.object(reconcile.mid_epic, "promotion_refusal", return_value="no verdict")
+
+
+@contextmanager
+def _sent_back(board):
+    with patch.multiple(reconcile.routing_verdict,
+                        newest_verdict_at=lambda *_a: "2026-12-01T00:00:00.000Z",
+                        stale_verdict_refusal=lambda *_a, **_k: "stale",
+                        sent_back_at=lambda *_a: "2026-12-02T00:00:00.000Z"), \
+            patch.object(reconcile, "_park_in_intake", side_effect=lambda ident: board.writes.append(
+                ("advance", ident, "Intake"))):
+        yield
+
+
+def _agent_blocker(board):
+    blocker = reconcile.blocker_class.Blocker("question", "which one?", "")
+    act = lambda card, *_a, **_k: board.writes.append(  # noqa: E731
+        ("advance", card["identifier"], "Green Light"))
+    return patch.multiple(reconcile, open_agent_blocker=lambda _card: blocker,
+                          promote_ready=partial(reconcile.promote_ready, resolve_blockers=True),
+                          blocker_resolve=type("R", (), {"resolve_blocker": staticmethod(act)}))
+
+
+@pytest.mark.parametrize("gate, lane, card", [
+    (_mid_epic, "Planning", {"epic_lane": "In Progress"}),
+    (_sent_back, "Intake", {}),
+    (_agent_blocker, "Green Light", {}),
+], ids=["to-planning", "sent-back", "agent-blocker"])
+def test_a_gate_that_moves_a_card_waits_for_the_answer(gate, lane, card):
+    """A card another pull request delivers never reaches these, so unread it isn't moved."""
+    control = Board(GitHub(), **card)
+    with gate(control):
+        control.promote()
+    assert control.advanced() == [lane], "the gate moves the card when the read answers"
+
+    board = Board(GitHub(fail=["open"]), **card)
+    with gate(board):
+        assert board.promote() == 0
     assert board.advanced() == [] and board.comments_on() == []
     assert any(CARD in f for f in board.read_failures)
 
