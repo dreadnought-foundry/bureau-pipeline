@@ -118,7 +118,7 @@ def _bash(script: str, env: dict, cwd: Path, rc: int = 0):
         old.unlink()
     stub = stub_dir / "python3"
     stub.write_text("#!/bin/sh\n"
-                    f'n=$(ls "{calls}" | wc -l)\n'
+                    f'n=$(ls "{calls}" | wc -l | tr -d " ")\n'
                     f'printf "%s\\0" "$@" > "{calls}/$n"\n'
                     f"exit {rc}\n")
     stub.chmod(0o755)
