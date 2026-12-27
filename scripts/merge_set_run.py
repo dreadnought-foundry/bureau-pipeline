@@ -421,6 +421,16 @@ class Sets:
         except GitHubError as e:
             print(f"merge-set: #{member.number} was not told: {_line(e)}", file=sys.stderr)
 
+    def _went_alone(self, member: Any, why: str) -> bool:
+        """`_go_alone`, and whether its note posted. The caller tells one that did not get it
+        that its set was dropped."""
+        try:
+            self._go_alone(member, why)
+            return True
+        except GitHubError as e:
+            print(f"merge-set: #{member.number} was not sent alone: {_line(e)}", file=sys.stderr)
+            return False
+
     def _tell(self, members: Sequence[Member], why: str) -> None:
         """Each one hears that its set was dropped. The notes also count how often. One that
         does not post never stops the run."""
@@ -877,10 +887,9 @@ class Sets:
                      and (m is not lead or not decided[m.number])]
             if landing:
                 self._write(number, f"{OVER}{tip}\n\nIt did not land.")
-            for member in alone:
-                self._go_alone(member, "The merge gate would not merge it with its set."
-                               if decided[member.number] else
-                               "The merge gate gave no answer on it when its set was ready to land.")
+            alone = [m for m in alone if self._went_alone(
+                m, "The merge gate would not merge it with its set." if decided[m.number] else
+                "The merge gate gave no answer on it when its set was ready to land.")]
             return self._drop(pull, why, [m for m in members if m not in alone])
         try:
             self._send("PATCH", f"git/refs/heads/{self.base}", {"sha": tip, "force": False})
@@ -933,8 +942,8 @@ class Sets:
             # this commit. Any other error, such as no answer, sends only the leader alone.
             alone = members if refused and e.status in (405, 422) else (
                 members[:1] if refused else [])
-            for one in alone:
-                self._go_alone(one, f"GitHub would not merge its tested set: {_line(e)}.")
+            why = f"GitHub would not merge its tested set: {_line(e)}."
+            alone = [m for m in alone if self._went_alone(m, why)]
             if refused or not self._on_main(tip, at):
                 return self._drop(pull, f"GitHub refused the merge: {_line(e)}",
                                   [m for m in members if m not in alone])
