@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 os.environ.setdefault("LINEAR_API_KEY", "test-key")
 
 import dedupe_dispatch  # noqa: E402
+import fix_context  # noqa: E402
 import hold  # noqa: E402
 import held_verdict  # noqa: E402
 import hygiene  # noqa: E402
@@ -171,10 +172,10 @@ class TestTheTable:
         assert triage_repair.unhandled_units() == []
         assert set(units) == set(_declared_units())
 
-    def test_the_twenty_split_twelve_one_two_four_one(self):
-        assert len(_rows()) == 20
+    def test_the_twenty_one_split_twelve_one_two_five_one(self):
+        assert len(_rows()) == 21
         assert collections.Counter(r["repair"] for r in _rows()) == {
-            "rewrite": 12, "replan": 1, "relabel": 2, "none": 4, "wait": 1}
+            "rewrite": 12, "replan": 1, "relabel": 2, "none": 5, "wait": 1}
 
     def test_a_unit_declared_tomorrow_with_no_row_is_named(self):
         reasons = json.loads(REASONS.read_text(encoding="utf-8"))
@@ -237,6 +238,9 @@ class TestTheTable:
         assert tags["reconcile.py#_triage_held_twice"] == held_verdict.TWICE_TAG
         assert held_verdict.triage_line(1107, SHA, [HELD, HELD]).startswith(
             f"🚦 {held_verdict.TWICE_TAG}:")
+        # An answer no fix run could read (DRE-13453). The note itself is
+        # read against the table in tests/test_decision_from_a_member.py.
+        assert tags["reconcile.py#_say_answer_not_read"] == fix_context.UNREAD_TAG
 
     def test_the_description_marker_is_in_what_the_notice_writer_files(self):
         marker = next(r["marker"]["description"] for r in _rows()

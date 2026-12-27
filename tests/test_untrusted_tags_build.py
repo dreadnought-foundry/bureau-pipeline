@@ -355,7 +355,8 @@ WORKER = "agent-bureau-bot[bot]"
 
 
 def _comment(login, body, kind="User", when="2026-12-01T10:00:00Z"):
-    return {"user": {"login": login, "type": kind}, "body": body, "created_at": when}
+    return {"user": {"login": login, "type": kind}, "body": body, "created_at": when,
+            "author_association": "MEMBER" if kind == "User" else "NONE"}
 
 
 FIX_THREAD = [

@@ -97,7 +97,8 @@ TONIGHT = [annotation(SPOT, "warning"), annotation(EXIT_137)]
 
 
 def rest(login: str, body: str) -> dict:
-    return {"user": {"login": login,
+    return {"author_association": "NONE" if login.endswith("[bot]") else "MEMBER",
+            "user": {"login": login,
                      "type": "Bot" if login.endswith("[bot]") else "User"},
             "body": body, "created_at": "2026-10-10T05:07:55Z"}
 

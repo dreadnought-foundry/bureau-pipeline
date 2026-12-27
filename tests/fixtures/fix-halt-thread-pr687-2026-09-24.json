@@ -3,6 +3,7 @@
   {
    "_note": "A RECONSTRUCTION of Portico PR #687's comment thread (DRE-4146), in the array-of-pages shape `gh api --paginate --slurp ...?per_page=100` emits, built from the account on DRE-4848. The real thread is in a private repo the build run's token cannot read (HTTP 404), so this is the SHAPE the defect keys on, not a byte-for-byte capture: more than 100 comments so every halt falls on page 2; two fix runs that pushed nothing at e719f03e; the operator's decision at 20:52 PT and the sweep's acknowledgement; then 40 identical halts one sweep apart, 20:55 PT to 07:20 PT, posted by the dispatch-pool bots whose reader token the Resolve step posted them with (DRE-4282). Earlier review and gate traffic is abridged filler at older commits.",
    "id": 687001,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -12,6 +13,7 @@
   },
   {
    "id": 687002,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -21,6 +23,7 @@
   },
   {
    "id": 687003,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -30,6 +33,7 @@
   },
   {
    "id": 687004,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -39,6 +43,7 @@
   },
   {
    "id": 687005,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -48,6 +53,7 @@
   },
   {
    "id": 687006,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -57,6 +63,7 @@
   },
   {
    "id": 687007,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -66,6 +73,7 @@
   },
   {
    "id": 687008,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -75,6 +83,7 @@
   },
   {
    "id": 687009,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -84,6 +93,7 @@
   },
   {
    "id": 687010,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -93,6 +103,7 @@
   },
   {
    "id": 687011,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -102,6 +113,7 @@
   },
   {
    "id": 687012,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -111,6 +123,7 @@
   },
   {
    "id": 687013,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -120,6 +133,7 @@
   },
   {
    "id": 687014,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -129,6 +143,7 @@
   },
   {
    "id": 687015,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -138,6 +153,7 @@
   },
   {
    "id": 687016,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -147,6 +163,7 @@
   },
   {
    "id": 687017,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -156,6 +173,7 @@
   },
   {
    "id": 687018,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -165,6 +183,7 @@
   },
   {
    "id": 687019,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -174,6 +193,7 @@
   },
   {
    "id": 687020,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -183,6 +203,7 @@
   },
   {
    "id": 687021,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -192,6 +213,7 @@
   },
   {
    "id": 687022,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -201,6 +223,7 @@
   },
   {
    "id": 687023,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -210,6 +233,7 @@
   },
   {
    "id": 687024,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -219,6 +243,7 @@
   },
   {
    "id": 687025,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -228,6 +253,7 @@
   },
   {
    "id": 687026,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -237,6 +263,7 @@
   },
   {
    "id": 687027,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -246,6 +273,7 @@
   },
   {
    "id": 687028,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -255,6 +283,7 @@
   },
   {
    "id": 687029,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -264,6 +293,7 @@
   },
   {
    "id": 687030,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -273,6 +303,7 @@
   },
   {
    "id": 687031,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -282,6 +313,7 @@
   },
   {
    "id": 687032,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -291,6 +323,7 @@
   },
   {
    "id": 687033,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -300,6 +333,7 @@
   },
   {
    "id": 687034,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -309,6 +343,7 @@
   },
   {
    "id": 687035,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -318,6 +353,7 @@
   },
   {
    "id": 687036,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -327,6 +363,7 @@
   },
   {
    "id": 687037,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -336,6 +373,7 @@
   },
   {
    "id": 687038,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -345,6 +383,7 @@
   },
   {
    "id": 687039,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -354,6 +393,7 @@
   },
   {
    "id": 687040,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -363,6 +403,7 @@
   },
   {
    "id": 687041,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -372,6 +413,7 @@
   },
   {
    "id": 687042,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -381,6 +423,7 @@
   },
   {
    "id": 687043,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -390,6 +433,7 @@
   },
   {
    "id": 687044,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -399,6 +443,7 @@
   },
   {
    "id": 687045,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -408,6 +453,7 @@
   },
   {
    "id": 687046,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -417,6 +463,7 @@
   },
   {
    "id": 687047,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -426,6 +473,7 @@
   },
   {
    "id": 687048,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -435,6 +483,7 @@
   },
   {
    "id": 687049,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -444,6 +493,7 @@
   },
   {
    "id": 687050,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -453,6 +503,7 @@
   },
   {
    "id": 687051,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -462,6 +513,7 @@
   },
   {
    "id": 687052,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -471,6 +523,7 @@
   },
   {
    "id": 687053,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -480,6 +533,7 @@
   },
   {
    "id": 687054,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -489,6 +543,7 @@
   },
   {
    "id": 687055,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -498,6 +553,7 @@
   },
   {
    "id": 687056,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -507,6 +563,7 @@
   },
   {
    "id": 687057,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -516,6 +573,7 @@
   },
   {
    "id": 687058,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -525,6 +583,7 @@
   },
   {
    "id": 687059,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -534,6 +593,7 @@
   },
   {
    "id": 687060,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -543,6 +603,7 @@
   },
   {
    "id": 687061,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -552,6 +613,7 @@
   },
   {
    "id": 687062,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -561,6 +623,7 @@
   },
   {
    "id": 687063,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -570,6 +633,7 @@
   },
   {
    "id": 687064,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -579,6 +643,7 @@
   },
   {
    "id": 687065,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -588,6 +653,7 @@
   },
   {
    "id": 687066,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -597,6 +663,7 @@
   },
   {
    "id": 687067,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -606,6 +673,7 @@
   },
   {
    "id": 687068,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -615,6 +683,7 @@
   },
   {
    "id": 687069,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -624,6 +693,7 @@
   },
   {
    "id": 687070,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -633,6 +703,7 @@
   },
   {
    "id": 687071,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -642,6 +713,7 @@
   },
   {
    "id": 687072,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -651,6 +723,7 @@
   },
   {
    "id": 687073,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -660,6 +733,7 @@
   },
   {
    "id": 687074,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -669,6 +743,7 @@
   },
   {
    "id": 687075,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -678,6 +753,7 @@
   },
   {
    "id": 687076,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -687,6 +763,7 @@
   },
   {
    "id": 687077,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -696,6 +773,7 @@
   },
   {
    "id": 687078,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -705,6 +783,7 @@
   },
   {
    "id": 687079,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -714,6 +793,7 @@
   },
   {
    "id": 687080,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -723,6 +803,7 @@
   },
   {
    "id": 687081,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -732,6 +813,7 @@
   },
   {
    "id": 687082,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -741,6 +823,7 @@
   },
   {
    "id": 687083,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -750,6 +833,7 @@
   },
   {
    "id": 687084,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -759,6 +843,7 @@
   },
   {
    "id": 687085,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -768,6 +853,7 @@
   },
   {
    "id": 687086,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -777,6 +863,7 @@
   },
   {
    "id": 687087,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -786,6 +873,7 @@
   },
   {
    "id": 687088,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -795,6 +883,7 @@
   },
   {
    "id": 687089,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -804,6 +893,7 @@
   },
   {
    "id": 687090,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -813,6 +903,7 @@
   },
   {
    "id": 687091,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -822,6 +913,7 @@
   },
   {
    "id": 687092,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -831,6 +923,7 @@
   },
   {
    "id": 687093,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -840,6 +933,7 @@
   },
   {
    "id": 687094,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -849,6 +943,7 @@
   },
   {
    "id": 687095,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -858,6 +953,7 @@
   },
   {
    "id": 687096,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-qa-bot[bot]",
     "type": "Bot"
@@ -867,6 +963,7 @@
   },
   {
    "id": 687097,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -876,6 +973,7 @@
   },
   {
    "id": 687098,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -885,6 +983,7 @@
   },
   {
    "id": 687099,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -894,6 +993,7 @@
   },
   {
    "id": 687100,
+   "author_association": "MEMBER",
    "user": {
     "login": "smeed652",
     "type": "User"
@@ -905,6 +1005,7 @@
  [
   {
    "id": 687101,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot[bot]",
     "type": "Bot"
@@ -914,6 +1015,7 @@
   },
   {
    "id": 687102,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"
@@ -923,6 +1025,7 @@
   },
   {
    "id": 687103,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-3[bot]",
     "type": "Bot"
@@ -932,6 +1035,7 @@
   },
   {
    "id": 687104,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-4[bot]",
     "type": "Bot"
@@ -941,6 +1045,7 @@
   },
   {
    "id": 687105,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"
@@ -950,6 +1055,7 @@
   },
   {
    "id": 687106,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-3[bot]",
     "type": "Bot"
@@ -959,6 +1065,7 @@
   },
   {
    "id": 687107,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-4[bot]",
     "type": "Bot"
@@ -968,6 +1075,7 @@
   },
   {
    "id": 687108,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"
@@ -977,6 +1085,7 @@
   },
   {
    "id": 687109,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-3[bot]",
     "type": "Bot"
@@ -986,6 +1095,7 @@
   },
   {
    "id": 687110,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-4[bot]",
     "type": "Bot"
@@ -995,6 +1105,7 @@
   },
   {
    "id": 687111,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"
@@ -1004,6 +1115,7 @@
   },
   {
    "id": 687112,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-3[bot]",
     "type": "Bot"
@@ -1013,6 +1125,7 @@
   },
   {
    "id": 687113,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-4[bot]",
     "type": "Bot"
@@ -1022,6 +1135,7 @@
   },
   {
    "id": 687114,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"
@@ -1031,6 +1145,7 @@
   },
   {
    "id": 687115,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-3[bot]",
     "type": "Bot"
@@ -1040,6 +1155,7 @@
   },
   {
    "id": 687116,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-4[bot]",
     "type": "Bot"
@@ -1049,6 +1165,7 @@
   },
   {
    "id": 687117,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"
@@ -1058,6 +1175,7 @@
   },
   {
    "id": 687118,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-3[bot]",
     "type": "Bot"
@@ -1067,6 +1185,7 @@
   },
   {
    "id": 687119,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-4[bot]",
     "type": "Bot"
@@ -1076,6 +1195,7 @@
   },
   {
    "id": 687120,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"
@@ -1085,6 +1205,7 @@
   },
   {
    "id": 687121,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-3[bot]",
     "type": "Bot"
@@ -1094,6 +1215,7 @@
   },
   {
    "id": 687122,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-4[bot]",
     "type": "Bot"
@@ -1103,6 +1225,7 @@
   },
   {
    "id": 687123,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"
@@ -1112,6 +1235,7 @@
   },
   {
    "id": 687124,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-3[bot]",
     "type": "Bot"
@@ -1121,6 +1245,7 @@
   },
   {
    "id": 687125,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-4[bot]",
     "type": "Bot"
@@ -1130,6 +1255,7 @@
   },
   {
    "id": 687126,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"
@@ -1139,6 +1265,7 @@
   },
   {
    "id": 687127,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-3[bot]",
     "type": "Bot"
@@ -1148,6 +1275,7 @@
   },
   {
    "id": 687128,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-4[bot]",
     "type": "Bot"
@@ -1157,6 +1285,7 @@
   },
   {
    "id": 687129,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"
@@ -1166,6 +1295,7 @@
   },
   {
    "id": 687130,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-3[bot]",
     "type": "Bot"
@@ -1175,6 +1305,7 @@
   },
   {
    "id": 687131,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-4[bot]",
     "type": "Bot"
@@ -1184,6 +1315,7 @@
   },
   {
    "id": 687132,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"
@@ -1193,6 +1325,7 @@
   },
   {
    "id": 687133,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-3[bot]",
     "type": "Bot"
@@ -1202,6 +1335,7 @@
   },
   {
    "id": 687134,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-4[bot]",
     "type": "Bot"
@@ -1211,6 +1345,7 @@
   },
   {
    "id": 687135,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"
@@ -1220,6 +1355,7 @@
   },
   {
    "id": 687136,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-3[bot]",
     "type": "Bot"
@@ -1229,6 +1365,7 @@
   },
   {
    "id": 687137,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-4[bot]",
     "type": "Bot"
@@ -1238,6 +1375,7 @@
   },
   {
    "id": 687138,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"
@@ -1247,6 +1385,7 @@
   },
   {
    "id": 687139,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-3[bot]",
     "type": "Bot"
@@ -1256,6 +1395,7 @@
   },
   {
    "id": 687140,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-4[bot]",
     "type": "Bot"
@@ -1265,6 +1405,7 @@
   },
   {
    "id": 687141,
+   "author_association": "NONE",
    "user": {
     "login": "agent-bureau-bot-2[bot]",
     "type": "Bot"

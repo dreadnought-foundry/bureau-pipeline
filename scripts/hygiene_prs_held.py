@@ -76,6 +76,7 @@ import sys
 from datetime import datetime
 
 import fix_concurrency
+import comment_access
 import fix_context
 import hygiene
 import merge_gate
@@ -401,12 +402,15 @@ def _hold_visible(pull: dict) -> bool:
 def _thread(repo: str, pull: dict, ctx: hygiene.Context) -> list:
     raw = _json(ctx, ["gh", "api", "--paginate", "--slurp",
                       f"repos/{repo}/issues/{pull['number']}/comments?per_page=100"])
-    return merge_gate.flatten_pages(raw if raw is not None else [])
+    return comment_access.annotate(
+        merge_gate.flatten_pages(raw if raw is not None else []),
+        comment_access.reader(repo, lambda *a: ctx.gh(["gh", *a])))
 
 
 def standing_hold(thread: list) -> dict | None:
     """The fix loop's newest `🛑` hold, when nothing of the loop's came after
-    it — its no-work notice and this agent's own receipts aside."""
+    it — its no-work notice, its reply to somebody else's answer and this
+    agent's own receipts aside."""
     holds = fix_context.prior_blockers(thread, WORKER_LOGIN)
     if not holds:
         return None
@@ -415,6 +419,7 @@ def standing_hold(thread: list) -> dict | None:
     for c in thread[at + 1:]:
         if ((c.get("user") or {}).get("login") == WORKER_LOGIN
                 and not fix_context.is_noop_notice(c, WORKER_LOGIN)
+                and not fix_context.is_refused_notice(c, WORKER_LOGIN)
                 and hygiene.read_receipt(c.get("body") or "") is None):
             return None
     return hold
@@ -464,6 +469,8 @@ def held(repo: str, pull: dict, ctx: hygiene.Context, cache: dict) -> list | Non
         return None
     if fix_context.operator_decision(thread, WORKER_LOGIN) is not None:
         return []  # answered — the sweep restarts the loop on it
+    if fix_context.unread_decision(thread, WORKER_LOGIN) is not None:
+        return []  # an answer not read yet — the sweep says so and reads it again
     sha7 = _sha7(pull)
     named = _named_checks(hold, pull)
     if named:

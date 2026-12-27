@@ -601,7 +601,8 @@ class TheRefusalLineNeedsARoundNumber(unittest.TestCase):
 # the budget: a refusal is not a round; two of them hold for a person
 # --------------------------------------------------------------------------
 def _rest(login, body):
-    return {"user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"},
+    return {"author_association": "NONE" if login.endswith("[bot]") else "MEMBER",
+            "user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"},
             "body": body}
 
 

@@ -16,13 +16,15 @@ payload), it selects, identity-filters, and renders into one markdown file:
     app-slug — DRE-1988 discipline, never a hardcoded name) whose FIRST line
     opens with 🛑. Attempt N reads what attempt N-1 concluded instead of
     rediscovering it.
-  * THE OPERATOR DECISION — the newest HUMAN-authored comment posted
-    strictly AFTER the critic verdict this escalation is about (DRE-3412,
+  * THE OPERATOR DECISION — the newest comment by a MEMBER of the project
+    posted strictly AFTER the critic verdict this escalation is about (DRE-3412,
     see _decision_window_start) whose first line LEADS with the
     phrase "operator decision" (DRE-2409: matched by intent, not by an
-    exact byte string — see is_decision_body). Human means GitHub's
-    server-assigned user.type != "Bot" and a non-null user: the qa-bot,
-    the worker bot, github-actions, and deleted accounts can never decide
+    exact byte string — see is_decision_body). A member is a person GitHub
+    calls an owner, member or collaborator, or says can write to the
+    project (from_member); when neither can be read, nothing is decided and
+    the answer stays waiting. The qa-bot, the worker bot, github-actions and
+    deleted accounts can never decide
     (DRE-1988/1995 — authorship decides meaning). The phrase is ANCHORED
     like the DRE-1992 verdict markers: quoting or mentioning it mid-prose
     selects nothing.
@@ -31,7 +33,8 @@ payload), it selects, identity-filters, and renders into one markdown file:
     miss is the exact shape that burned both live incidents, and it is
     reported rather than swallowed: silence is indistinguishable from
     "the operator has not answered yet".
-  * HUMAN CONTEXT — other non-bot comments in the window.
+  * HUMAN CONTEXT — other non-bot comments in the window, without any that
+    speaks of a decision and is not known to be a member's.
   * ORDERING, stated mechanically: the render carries exactly one status
     line — STATUS_OVERRIDE when a decision answers the latest blocker
     (implement per it, do not re-escalate) or STATUS_UNANSWERED when the
@@ -94,7 +97,8 @@ BLOCKER_PREFIX = "🛑"
 # / DRE-2199, 2026-08-11; agent-bureau #2034 / DRE-2399, 2026-08-12; two
 # people, two hand dispatches). The strictness bought nothing: authorship
 # (non-bot human) and ordering (newer than the verdict the escalation is
-# about, DRE-3412) carry all the authority, and both are unchanged.
+# about, DRE-3412) carry all the authority. Authorship is `from_member`: a
+# decision comes from a member of the project.
 #
 # What is tolerated: leading whitespace and markdown emphasis/heading/list
 # markers, any case, and the rest of the sentence continuing on that same
@@ -147,10 +151,9 @@ RESTART_PROMISE = (
     "need to run anything by hand."
 )
 SKIP_NOTICE = (
-    "If your wording is not recognised as a decision the run skips instead of "
-    "starting the loop, and the pipeline posts a note here telling you how to "
-    "re-post it. A skip means the wording was not recognised, never that your "
-    "answer was rejected."
+    "If your wording is not recognized as a decision, or you are not a member "
+    "of the project, the run skips instead of starting the loop, and the "
+    "pipeline posts a note here that says which."
 )
 ANSWER_FORMAT = (
     "**How to answer this** — comment on this PR from your own account with a "
@@ -161,8 +164,9 @@ ANSWER_FORMAT = (
     "\n"
     "Bold, plain, or a '## Operator decision' heading all work, in any case, "
     "and the rest of your answer can continue on that same line or below it. "
-    "The comment has to be newer than this one and written by a person, not a "
-    f"bot. {RESTART_PROMISE} {SKIP_NOTICE}"
+    "The comment has to be newer than this one and written by a member of the "
+    "project (an owner, a member or anyone who can write to it), not a bot. "
+    f"{RESTART_PROMISE} {SKIP_NOTICE}"
 )
 
 NEAR_MISS_TAG = "operator-decision-near-miss"
@@ -286,6 +290,41 @@ def _is_human(c: dict) -> bool:
     return bool(user) and user.get("type") != "Bot"
 
 
+#: A decision comes from a member of the project: one GitHub calls an owner,
+#: member or collaborator, or one it says can write to the project. Never
+#: "contributor" alone. `ACCESS` is `comment_access.py`'s answer, set on the
+#: comment before it is read here.
+MEMBER_WORDS = ("OWNER", "MEMBER", "COLLABORATOR")
+ACCESS = "project_access"
+ACCESS_WORDS = ("admin", "write", "read", "none")
+
+
+def from_member(c: dict) -> Optional[bool]:
+    """Is the comment's writer a member of the project? None: not read."""
+    if not _is_human(c):
+        return False
+    if c.get("author_association") in MEMBER_WORDS:
+        return True
+    access = c.get(ACCESS)
+    return access in ("admin", "write") if access in ACCESS_WORDS else None
+
+
+def newest_answer(comments) -> Optional[dict]:
+    """The newest comment that reads as a decision and was not refused: a
+    member's, or one whose writer was not read. An answer nobody could read
+    is never passed over for an older one it may have changed."""
+    for c in reversed(comments):
+        if is_decision_body(c.get("body")) and from_member(c) is not False:
+            return c
+    return None
+
+
+def answered(comments) -> bool:
+    """Is a member's decision the newest answer in `comments`?"""
+    c = newest_answer(comments)
+    return c is not None and from_member(c) is True
+
+
 def prior_blockers(comments, worker_login: str) -> list:
     """The fix loop's own memory: worker-bot-authored comments whose first
     line OPENS with 🛑 (anchored — quoted/prose mentions select nothing)."""
@@ -401,11 +440,15 @@ def operator_decision(comments, worker_login: str) -> Optional[dict]:
     the window reads as one — a decision older than the verdict the
     escalation is about answered an EARLIER round, and the loop has been told
     something new since."""
-    decision = None
-    for c in _humans_in_the_decision_window(comments, worker_login):
-        if is_decision_body(c.get("body")):
-            decision = c
-    return decision
+    decision = newest_answer(_humans_in_the_decision_window(comments, worker_login))
+    return decision if decision and from_member(decision) else None
+
+
+def unread_decision(comments, worker_login: str) -> Optional[dict]:
+    """The newest answer in the window when its writer was not read: nothing
+    starts on it, and it is still waiting."""
+    decision = newest_answer(_humans_in_the_decision_window(comments, worker_login))
+    return decision if decision and from_member(decision) is None else None
 
 
 def is_noop_notice(c: dict, worker_login: str) -> bool:
@@ -415,11 +458,97 @@ def is_noop_notice(c: dict, worker_login: str) -> bool:
     return _is_worker(c, worker_login) and NOOP_TAG in (c.get("body") or "")
 
 
+#: The restart's receipt, `reconcile.DECISION_RESTART_TAG`.
+RESTART_TAG = "fix-restart-on-operator-decision"
+#: A fix run's own word that it could not read an answer, so did not use it.
+UNREAD_TAG = "answer-not-read"
+#: How many runs may fail to read one answer before the card asks for it again.
+UNREAD_RUNS = 3
+
+
+#: How a fix run's own report opens: work it pushed, or what blocked it.
+_FIX_RUN_REPORT_RE = re.compile(r"(?:🔧|🛑)")
+
+
+def unread_notice(answer: dict) -> str:
+    return (
+        f"⏳ {UNREAD_TAG} (comment {answer.get('id')}): this run could not read "
+        "whether the answer's writer is a member of the project, so it did not "
+        "act on the answer. The answer still stands, and the sweep starts "
+        "another run to read it."
+    )
+
+
+def _unread_notices(comments, answer: dict, worker_login: str) -> list:
+    """Where the loop said it could not read this answer."""
+    mark = f"{UNREAD_TAG} (comment {answer.get('id')})"
+    return [i for i, c in enumerate(comments)
+            if _is_worker(c, worker_login) and mark in first_line(c.get("body"))]
+
+
+def last_unread_note(said) -> Optional[int]:
+    """Where the loop said its last note about an answer it could not read, or
+    None. `said` is the thread as (the loop's own?, body), so a listing's
+    comments and a thread's are read the same way."""
+    seen: dict = {}
+    for i, (ours, body) in enumerate(said):
+        m = ours and re.search(rf"{UNREAD_TAG} \(comment (\d+)\)", first_line(body))
+        if m:
+            seen.setdefault(m[1], []).append(i)
+    return max((at[-1] for at in seen.values() if len(at) >= UNREAD_RUNS), default=None)
+
+
+def answered_since_last_note(comments, worker_login: str) -> bool:
+    """Has a member answered since that last note? A thread that does not show
+    the note answers no: it was not read whole."""
+    last = last_unread_note((_is_worker(c, worker_login), c.get("body")) for c in comments)
+    return last is not None and any(
+        is_decision_body(c.get("body")) and from_member(c) is True
+        for c in comments[last + 1:])
+
+
+#: The loop's reply to an answer whose writer is not a member of the project.
+REFUSED_TAG = "answer-not-from-a-member"
+#: How many of those replies one pull request gets.
+REFUSED_NOTES = 3
+
+
+def refused_notice(answers: list) -> str:
+    """The reply, about the newest of `answers`. It never repeats a comment's
+    words or names its writer."""
+    return (
+        f"ℹ️ {REFUSED_TAG} (comment {answers[-1].get('id')}): this answer was not "
+        "acted on, because its writer is not a member of the project. An owner, a "
+        "member or anyone who can write to the project can answer here."
+    )
+
+
+def is_refused_notice(c: dict, worker_login: str) -> bool:
+    return _is_worker(c, worker_login) and REFUSED_TAG in first_line(c.get("body"))
+
+
+def refused_answers(comments, worker_login: str) -> list:
+    """The answers nobody acts on and that still need the reply: none when the
+    newest has had it, or the pull request has had `REFUSED_NOTES` of them."""
+    refused = [c for c in _humans_in_the_decision_window(comments, worker_login)
+               if is_decision_body(c.get("body")) and from_member(c) is False]
+    said = [first_line(c.get("body")) for c in comments if is_refused_notice(c, worker_login)]
+    if not refused or len(said) >= REFUSED_NOTES:
+        return []
+    mark = f"{REFUSED_TAG} (comment {refused[-1].get('id')})"
+    return [] if any(mark in line for line in said) else refused
+
+
+def unread_runs_spent(comments, answer: dict, worker_login: str) -> bool:
+    return len(_unread_notices(comments, answer, worker_login)) >= UNREAD_RUNS
+
+
 def decision_consumed(comments, decision: dict, worker_login: str) -> bool:
     """True when the loop has already moved on `decision`: any worker-bot
     comment newer than it — this sweep's restart receipt, a fix attempt, a
-    push marker, a fresh blocker — except a no-work notice (DRE-2813) and the
-    🛑 receipt for the round being answered (DRE-3412).
+    push marker, a fresh blocker — except a no-work notice (DRE-2813), the
+    reply to somebody else's answer (`refused_notice`) and the 🛑 receipt for
+    the round being answered (DRE-3412).
 
     That second exemption is exactly one comment: the hold the loop posted
     for the verdict the answer is against (_round_receipt_index). It is the
@@ -437,10 +566,29 @@ def decision_consumed(comments, decision: dict, worker_login: str) -> bool:
     if at < 0:
         return False
     receipt = _round_receipt_index(comments, worker_login)
+    # A run that could not read the answer did not use it, whatever else that
+    # run went on to say, until another restart. A run that read it and
+    # reported used it, and no later note takes that back. The last try leaves
+    # it used, and the sweep asks on the card (`unread_runs_spent`).
+    unread = _unread_notices(comments, decision, worker_login)
+    if unread and len(unread) < UNREAD_RUNS:
+        restarted, could_not_read = False, False
+        for i in range(at + 1, len(comments)):
+            if i in unread:
+                restarted, could_not_read = False, True
+            elif i == receipt or not _is_worker(comments[i], worker_login):
+                continue
+            elif RESTART_TAG in (comments[i].get("body") or ""):
+                restarted, could_not_read = True, False
+            elif not could_not_read and _FIX_RUN_REPORT_RE.match(
+                    first_line(comments[i].get("body"))):
+                return True
+        return restarted
     return any(
         i != receipt
         and _is_worker(c, worker_login)
         and not is_noop_notice(c, worker_login)
+        and not is_refused_notice(c, worker_login)
         for i, c in enumerate(comments)
         if i > at
     )
@@ -529,10 +677,10 @@ def standing_decision(comments, worker_login: str) -> Optional[dict]:
 # It answers with standing_decision — the SAME reading reconcile's restart
 # sweep arms on — so the comment start and the sweep can never disagree about
 # whether an answer is live. Everything that grants the answer its authority
-# is unchanged and none of it is loosened: a non-bot human author (REST is
-# fetched precisely because it carries user.type), newer than the latest
-# worker-bot 🛑 blocker, leading its first line with the phrase, and not
-# already consumed by a worker-bot comment.
+# is read there: a member of the project (from_member; REST is fetched
+# precisely because it carries user.type and author_association), newer than
+# the critic verdict the latest worker-bot 🛑 blocker is about, leading its
+# first line with the phrase, and not already consumed by a worker-bot comment.
 #
 # A SKIP names the predicate that refused. Silence was the DRE-2409 failure —
 # "the operator has not answered yet" and "the pipeline did not recognise the
@@ -548,11 +696,13 @@ SKIP_BEFORE_VERDICT = "older-than-latest-verdict"
 SKIP_MENTION_ONLY = "mention-only"
 SKIP_CONSUMED = "decision-consumed"
 SKIP_NO_DECISION = "no-decision"
+SKIP_NOT_A_MEMBER = "not-a-member"
+SKIP_ACCESS_UNREAD = "access-not-read"
 
 TRIGGER_REASONS = {
     TRIGGER_STANDING: (
         "an operator decision is standing and unconsumed — it is newer than "
-        "the latest blocker, a person wrote it, and the loop has not acted "
+        "the latest blocker, a member wrote it, and the loop has not acted "
         "on it yet."
     ),
 }
@@ -580,6 +730,14 @@ SKIP_REASONS = {
         "the standing decision was already acted on — a worker-bot comment "
         "is newer than it, so this answer has had its one restart."
     ),
+    SKIP_NOT_A_MEMBER: (
+        "a decision comes from a member of the project, and the writer of "
+        "this one is not."
+    ),
+    SKIP_ACCESS_UNREAD: (
+        "the writer's access to the project could not be read, so nothing "
+        "starts; the answer stands and the sweep reads it again."
+    ),
     SKIP_NO_DECISION: (
         "no operator decision follows the latest blocker; this comment is "
         "ordinary PR conversation."
@@ -594,6 +752,10 @@ def _skip_reason(comments, worker_login: str) -> str:
         return SKIP_NO_BLOCKER
     at = _decision_window_start(comments, worker_login)
     after = comments[at + 1:]
+    if unread_decision(comments, worker_login):
+        return SKIP_ACCESS_UNREAD
+    if any(is_decision_body(c.get("body")) and _is_human(c) for c in after):
+        return SKIP_NOT_A_MEMBER
     if any(is_decision_body(c.get("body")) and not _is_human(c) for c in after):
         return SKIP_BOT_AUTHOR
     if any(
@@ -672,12 +834,16 @@ def near_miss_notice(near: list) -> str:
 
 
 def human_context(comments, worker_login: str) -> list:
-    """Non-bot comments after the latest blocker, minus THE decision."""
+    """Non-bot comments after the latest blocker, minus THE decision, and
+    minus any that speaks of a decision when its writer is not known to be a
+    member: a decision comes from a member of the project, wherever in the
+    comment its words sit."""
     decision = operator_decision(comments, worker_login)
     return [
         c
         for c in _humans_in_the_decision_window(comments, worker_login)
         if c is not decision
+        and (from_member(c) or not mentions_decision(c.get("body")))
     ]
 
 
