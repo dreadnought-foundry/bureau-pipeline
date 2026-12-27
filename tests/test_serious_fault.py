@@ -120,7 +120,8 @@ class TheWordIsReadFromItsPlaceTest(unittest.TestCase):
 # 2. Where the word may be posted
 # --------------------------------------------------------------------------
 def pull(ref="agent/DRE-1-a-thing", files=("scripts/a.py",)):
-    return {"ref": ref, "files": list(files)}
+    return {**{"ref": ref, "files": list(files)}, "body": "What's new: none",
+            "created_at": "2026-12-27T15:00:00Z"}
 
 
 VERDICT = ("VERDICT: REQUEST_CHANGES cause:defect serious:no\n\n## Summary\nFine.\n\n"
@@ -199,7 +200,8 @@ if "/contents/.github/bureau/release.json" in path:
 elif path.endswith("/files?per_page=100"):
     print(json.dumps([[{"filename": "scripts/a.py"}]]))
 elif "/pulls/" in path:
-    print(json.dumps({"head": {"ref": os.environ["REF"]}}))
+    print(json.dumps({"head": {"ref": os.environ["REF"]}, "body": os.environ.get("BODY"),
+                      "created_at": os.environ.get("CREATED", "2026-12-27T15:00:00Z")}))
 '''
 
 
@@ -224,7 +226,8 @@ class ThePostedVerdictTest(unittest.TestCase):
                      "GITHUB_REPOSITORY": "o/r", "REVIEWED_SHA": HEAD,
                      "CONTENT_ID": CONTENT, "REAL": "true",
                      "GITHUB_OUTPUT": str(td / "out"), "POSTED_TO": str(td / "posted"),
-                     "RELEASE": release, "REF": ref, **env})
+                     "RELEASE": release, "REF": ref,
+                     "BODY": "What's new: none", **env})
             self.assertEqual(proc.returncode, 0, proc.stderr)
             posted = td / "posted"
             return (posted.read_text() if posted.exists() else None,
@@ -244,6 +247,15 @@ class ThePostedVerdictTest(unittest.TestCase):
                 self.assertEqual(posted, today)
                 self.assertNotIn("serious", out)
                 self.assertEqual(left, TODAY, "the check reads this file next")
+
+    def test_a_whats_new_line_the_gate_holds_on_keeps_its_fix_run(self):
+        for body in ("no line at all", "What's new:"):
+            with self.subTest(body):
+                self.assertEqual(merge_gate.evaluate_whats_new(
+                    "agent/DRE-1-a-thing", body, "2026-12-27T15:00:00Z").action, "hold")
+                posted, out, _ = self.post(BODY=body)
+                self.assertEqual(posted.splitlines()[0], line(serious=None, content=CONTENT))
+                self.assertNotIn("serious", out)
 
     def test_the_word_goes_when_its_own_script_cannot_run(self):
         with tempfile.TemporaryDirectory() as td:
