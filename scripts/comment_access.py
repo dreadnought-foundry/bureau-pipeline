@@ -44,18 +44,29 @@ LOOKUPS = 10
 _LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
-def reader(repo: str, run):
+def reader(repo: str, run, known: dict | None = None):
     """login -> the access GitHub says they have, or None when it was not
-    read. `run(*args)` is the caller's own `gh`."""
+    read. `run(*args)` is the caller's own `gh`. A read is tried three times:
+    one failed read is not news. `known` keeps what was read for a whole job,
+    and never a failure."""
+    known = {} if known is None else known
+
     def read(login):
         if not _LOGIN_RE.fullmatch(login or ""):
             return None
-        try:
-            said = json.loads(run("api", f"repos/{repo}/collaborators/{login}/permission"))
-            access = said.get("permission")
-        except Exception:  # noqa: BLE001 — any failure is one answer: not read
-            return None
-        return access if access in fix_context.ACCESS_WORDS else None
+
+        def attempt():
+            try:
+                said = json.loads(run("api", f"repos/{repo}/collaborators/{login}/permission"))
+                access = said.get("permission")
+            except Exception:  # noqa: BLE001 — any failure is one answer: not read
+                return False
+            if access in fix_context.ACCESS_WORDS:
+                known[repo, login] = access
+            return (repo, login) in known
+        if (repo, login) not in known:
+            _tries(attempt)
+        return known.get((repo, login))
     return read
 
 
@@ -96,15 +107,9 @@ def _valid(data: bytes) -> bool:
 
 
 def _gh(*args) -> str:
-    """One access read, tried three times and kept for the job once it works."""
-    got = []
-
-    def attempt():
-        code, data, _ = read_once.read("|".join(args), ["gh", *args], valid=_valid)
-        if code == 0:
-            got.append(data.decode())
-        return code == 0
-    return got[0] if _tries(attempt) else ""
+    """One access read, kept for the job once it works. `reader` tries again."""
+    code, data, _ = read_once.read("|".join(args), ["gh", *args], valid=_valid)
+    return data.decode() if code == 0 else ""
 
 
 def _say_unread(answer: dict, repo: str, pr: str) -> None:

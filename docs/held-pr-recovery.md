@@ -52,8 +52,8 @@ the words **Operator decision**:
     **Operator decision** — <your answer here>
 
 Any casing works, bold/plain/heading all work, and your answer can continue on
-that same line or below it. It has to be written by a person, not a bot, and
-newer than the critic verdict the hold is about — **not** newer than the hold
+that same line or below it. It has to be written by a member of the project (an
+owner, a member or anyone who can write to it), not a bot, and newer than the critic verdict the hold is about — **not** newer than the hold
 itself. Those are two different moments: the verdict lands, the loop runs, and
 seconds to minutes later the bot posts the 🛑 saying it is holding for you. An
 answer written in that gap used to be thrown away by the bot's own later
@@ -74,11 +74,13 @@ answer up on its next pass, normally within about fifteen minutes
 (`restart_answered_blockers`, DRE-2409). Either way your answer buys exactly
 one restart; a further answer buys another.
 
-**A skip now means the wording was not recognised**, not that the answer was
-rejected. The run prints which predicate refused — `bot-author`,
-`older-than-latest-verdict`, `mention-only`, `decision-consumed`,
-`no-blocker` — and the sweep posts the near-miss notice below for the one an
-operator can act on.
+**A skip says which rule refused.** The run prints it — `bot-author`,
+`not-a-member`, `older-than-latest-verdict`, `mention-only`,
+`decision-consumed`, `no-blocker` — and the sweep posts a note on the pull
+request for the two a person can act on: the near-miss notice below when the
+wording was not recognized, and `answer-not-from-a-member` when the writer is
+not a member of the project. That second note names no one, comes once for each
+newer answer and at most three times on one pull request.
 
 ## `gh workflow run agent-fix.yml` is not a second way out
 

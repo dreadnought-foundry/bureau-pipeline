@@ -151,10 +151,9 @@ RESTART_PROMISE = (
     "need to run anything by hand."
 )
 SKIP_NOTICE = (
-    "If your wording is not recognised as a decision the run skips instead of "
-    "starting the loop, and the pipeline posts a note here telling you how to "
-    "re-post it. A skip means the wording was not recognised, never that your "
-    "answer was rejected."
+    "If your wording is not recognized as a decision, or you are not a member "
+    "of the project, the run skips instead of starting the loop, and the "
+    "pipeline posts a note here that says which."
 )
 ANSWER_FORMAT = (
     "**How to answer this** — comment on this PR from your own account with a "
@@ -165,8 +164,9 @@ ANSWER_FORMAT = (
     "\n"
     "Bold, plain, or a '## Operator decision' heading all work, in any case, "
     "and the rest of your answer can continue on that same line or below it. "
-    "The comment has to be newer than this one and written by a person, not a "
-    f"bot. {RESTART_PROMISE} {SKIP_NOTICE}"
+    "The comment has to be newer than this one and written by a member of the "
+    "project (an owner, a member or anyone who can write to it), not a bot. "
+    f"{RESTART_PROMISE} {SKIP_NOTICE}"
 )
 
 NEAR_MISS_TAG = "operator-decision-near-miss"
@@ -466,6 +466,10 @@ UNREAD_TAG = "answer-not-read"
 UNREAD_RUNS = 3
 
 
+#: How a fix run's own report opens: work it pushed, or what blocked it.
+_FIX_RUN_REPORT_RE = re.compile(r"(?:🔧|🛑)")
+
+
 def unread_notice(answer: dict) -> str:
     return (
         f"⏳ {UNREAD_TAG} (comment {answer.get('id')}): this run could not read "
@@ -482,19 +486,57 @@ def _unread_notices(comments, answer: dict, worker_login: str) -> list:
             if _is_worker(c, worker_login) and mark in first_line(c.get("body"))]
 
 
-def never_read(said) -> bool:
-    """Has the loop said its last note about an answer it could not read, with
-    no newer answer since? `said` is the thread as (the loop's own?, body), so
-    a listing's comments and a thread's are read the same way."""
-    said = list(said)
+def last_unread_note(said) -> Optional[int]:
+    """Where the loop said its last note about an answer it could not read, or
+    None. `said` is the thread as (the loop's own?, body), so a listing's
+    comments and a thread's are read the same way."""
     seen: dict = {}
     for i, (ours, body) in enumerate(said):
         m = ours and re.search(rf"{UNREAD_TAG} \(comment (\d+)\)", first_line(body))
         if m:
             seen.setdefault(m[1], []).append(i)
-    last = max((at[-1] for at in seen.values() if len(at) >= UNREAD_RUNS), default=None)
-    return last is not None and not any(
-        is_decision_body(body) for ours, body in said[last + 1:] if not ours)
+    return max((at[-1] for at in seen.values() if len(at) >= UNREAD_RUNS), default=None)
+
+
+def answered_since_last_note(comments, worker_login: str) -> bool:
+    """Has a member answered since that last note? A thread that does not show
+    the note answers no: it was not read whole."""
+    last = last_unread_note((_is_worker(c, worker_login), c.get("body")) for c in comments)
+    return last is not None and any(
+        is_decision_body(c.get("body")) and from_member(c) is True
+        for c in comments[last + 1:])
+
+
+#: The loop's reply to an answer whose writer is not a member of the project.
+REFUSED_TAG = "answer-not-from-a-member"
+#: How many of those replies one pull request gets.
+REFUSED_NOTES = 3
+
+
+def refused_notice(answers: list) -> str:
+    """The reply, about the newest of `answers`. It never repeats a comment's
+    words or names its writer."""
+    return (
+        f"ℹ️ {REFUSED_TAG} (comment {answers[-1].get('id')}): this answer was not "
+        "acted on, because its writer is not a member of the project. An owner, a "
+        "member or anyone who can write to the project can answer here."
+    )
+
+
+def is_refused_notice(c: dict, worker_login: str) -> bool:
+    return _is_worker(c, worker_login) and REFUSED_TAG in first_line(c.get("body"))
+
+
+def refused_answers(comments, worker_login: str) -> list:
+    """The answers nobody acts on and that still need the reply: none when the
+    newest has had it, or the pull request has had `REFUSED_NOTES` of them."""
+    refused = [c for c in _humans_in_the_decision_window(comments, worker_login)
+               if is_decision_body(c.get("body")) and from_member(c) is False]
+    said = [first_line(c.get("body")) for c in comments if is_refused_notice(c, worker_login)]
+    if not refused or len(said) >= REFUSED_NOTES:
+        return []
+    mark = f"{REFUSED_TAG} (comment {refused[-1].get('id')})"
+    return [] if any(mark in line for line in said) else refused
 
 
 def unread_runs_spent(comments, answer: dict, worker_login: str) -> bool:
@@ -504,8 +546,9 @@ def unread_runs_spent(comments, answer: dict, worker_login: str) -> bool:
 def decision_consumed(comments, decision: dict, worker_login: str) -> bool:
     """True when the loop has already moved on `decision`: any worker-bot
     comment newer than it — this sweep's restart receipt, a fix attempt, a
-    push marker, a fresh blocker — except a no-work notice (DRE-2813) and the
-    🛑 receipt for the round being answered (DRE-3412).
+    push marker, a fresh blocker — except a no-work notice (DRE-2813), the
+    reply to somebody else's answer (`refused_notice`) and the 🛑 receipt for
+    the round being answered (DRE-3412).
 
     That second exemption is exactly one comment: the hold the loop posted
     for the verdict the answer is against (_round_receipt_index). It is the
@@ -522,18 +565,30 @@ def decision_consumed(comments, decision: dict, worker_login: str) -> bool:
     at = next((i for i, c in enumerate(comments) if c is decision), -1)
     if at < 0:
         return False
+    receipt = _round_receipt_index(comments, worker_login)
     # A run that could not read the answer did not use it, whatever else that
-    # run went on to say: only a restart after its notice does. The last try
-    # leaves it used, and the sweep asks on the card (`unread_runs_spent`).
+    # run went on to say, until another restart. A run that read it and
+    # reported used it, and no later note takes that back. The last try leaves
+    # it used, and the sweep asks on the card (`unread_runs_spent`).
     unread = _unread_notices(comments, decision, worker_login)
     if unread and len(unread) < UNREAD_RUNS:
-        return any(_is_worker(c, worker_login) and RESTART_TAG in (c.get("body") or "")
-                   for c in comments[unread[-1] + 1:])
-    receipt = _round_receipt_index(comments, worker_login)
+        restarted, could_not_read = False, False
+        for i in range(at + 1, len(comments)):
+            if i in unread:
+                restarted, could_not_read = False, True
+            elif i == receipt or not _is_worker(comments[i], worker_login):
+                continue
+            elif RESTART_TAG in (comments[i].get("body") or ""):
+                restarted, could_not_read = True, False
+            elif not could_not_read and _FIX_RUN_REPORT_RE.match(
+                    first_line(comments[i].get("body"))):
+                return True
+        return restarted
     return any(
         i != receipt
         and _is_worker(c, worker_login)
         and not is_noop_notice(c, worker_login)
+        and not is_refused_notice(c, worker_login)
         for i, c in enumerate(comments)
         if i > at
     )

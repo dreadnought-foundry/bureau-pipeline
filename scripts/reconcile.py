@@ -6310,8 +6310,11 @@ def fix_dispatch_blocked(pr: dict, *, red_checks=()) -> bool:
             f"{', '.join(red_checks)} — the fix agent has it, for the check only "
             "(DRE-6571)"
         )
-    if fix_context.never_read((is_worker_bot_comment(c), c.get("body"))
-                              for c in pr.get("comments") or []):
+    # The listing shows the note, and only the thread shows who answered since.
+    if fix_context.last_unread_note(
+            (is_worker_bot_comment(c), c.get("body")) for c in pr.get("comments") or []
+    ) is not None and not fix_context.answered_since_last_note(
+            _pr_thread(pr["number"]), WORKER_REST_LOGIN):
         print(
             f"park-gate: PR #{pr['number']} has an answer no fix run could read, "
             "and the card asks for it again — not dispatching agent-fix"
@@ -16417,7 +16420,8 @@ def is_worker_bot_comment(comment: dict) -> bool:
 def is_fix_loop_word(comment: dict) -> bool:
     """A worker-bot comment that speaks for the fix loop: every one except
     `rerun_no_verdict_verify`'s `verify-no-verdict-rerun @<head>` receipt
-    (DRE-9529), on its first line. That receipt reports a Verify re-run, not
+    (DRE-9529), on its first line, and the reply to an answer from somebody
+    who is not a member of the project. That receipt reports a Verify re-run, not
     a fix outcome, and it lands in the rate-limited hour that kills fix runs
     and loses fix dispatches — so the three readers of the loop's newest word
     (`retry_dead_fix_runs`, `redispatch_standing_verdicts`,
@@ -16425,7 +16429,8 @@ def is_fix_loop_word(comment: dict) -> bool:
     if not is_worker_bot_comment(comment):
         return False
     line = merge_gate.first_line(comment.get("body") or "")
-    return f"{VERIFY_NO_VERDICT_RERUN_KEY} @" not in line
+    return (f"{VERIFY_NO_VERDICT_RERUN_KEY} @" not in line
+            and fix_context.REFUSED_TAG not in line)
 
 
 #: The fleet's own worker bots: the four slots of the dispatch pool
@@ -17526,6 +17531,10 @@ def _thread_worth_fetching(pr: dict) -> bool:
     return False
 
 
+#: Each person's access to the project, once it was read in this sweep.
+_ACCESS_KNOWN: dict = {}
+
+
 def _pr_thread(pr_number: int) -> list:
     """The PR's comments in REST shape — the payload fix_context parses."""
     raw = _gh_as_reader("api", "--paginate", "--slurp",
@@ -17533,7 +17542,7 @@ def _pr_thread(pr_number: int) -> list:
     try:
         return comment_access.annotate(
             fix_context.flatten_pages(json.loads(raw or "[]")),
-            comment_access.reader(REPO, _gh_as_reader))
+            comment_access.reader(REPO, _gh_as_reader, _ACCESS_KNOWN))
     except (ValueError, json.JSONDecodeError) as e:
         print(f"restart sweep: unreadable thread on PR #{pr_number}: {e}")
         return []
@@ -17631,26 +17640,15 @@ def _report_decision_near_miss(pr: dict, thread: list) -> None:
     _post_pr_note(pr["number"], fix_context.near_miss_notice(near))
 
 
-#: How long after a restart a run that is no longer going, and never said a
-#: word on the pull request, is taken to have ended.
-UNREAD_RUN_MINUTES = 30
-
-
-def _run_ended_without_a_word(pr: dict, thread: list, answer: dict) -> bool:
-    """A fix run was started on an answer whose writer had to be looked up,
-    the restart's receipt is still the last the loop said, and no run is going
-    (the caller reads that first). It could post neither its work nor its note.
-    A conflicted pull request waits for the conflict sweep's run instead."""
-    if fix_context.ACCESS not in answer or pr.get("mergeStateStatus") == "DIRTY":
-        return False
-    ours = [c for c in thread if (c.get("user") or {}).get("login") == WORKER_REST_LOGIN]
-    if not ours or fix_context.RESTART_TAG not in (ours[-1].get("body") or ""):
-        return False
-    try:
-        at = datetime.fromisoformat(str(ours[-1].get("created_at")).replace("Z", "+00:00"))
-        return datetime.now(UTC) - at > timedelta(minutes=UNREAD_RUN_MINUTES)
-    except (ValueError, TypeError):
-        return False
+def _report_refused_answer(pr: dict, thread: list) -> None:
+    """Somebody who is not a member of the project answered. Nothing starts on
+    it, and one general reply says so, because silence reads as a pipeline
+    that is not there. Once for each newer one, up to `REFUSED_NOTES`."""
+    refused = fix_context.refused_answers(thread, WORKER_REST_LOGIN)
+    if refused:
+        print(f"answered blocker: PR #{pr['number']} has an answer from somebody "
+              "who is not a member of the project — saying so on the PR")
+        _post_pr_note(pr["number"], fix_context.refused_notice(refused))
 
 
 def _say_answer_not_read(pr: dict, answer: dict, again: bool = False,
@@ -17741,6 +17739,7 @@ def restart_answered_blockers() -> None:
             unread = fix_context.unread_decision(thread, WORKER_REST_LOGIN)
             if unread is None:
                 _report_decision_near_miss(pr, thread)
+                _report_refused_answer(pr, thread)
             elif fix_context.unread_runs_spent(thread, unread, WORKER_REST_LOGIN):
                 _say_answer_not_read(pr, unread, last=True)
             elif not fix_context.decision_consumed(thread, unread, WORKER_REST_LOGIN):
@@ -17756,8 +17755,7 @@ def restart_answered_blockers() -> None:
         # gate read one rule: a dispatch that did nothing must not be able to
         # tell this sweep the loop has moved.
         if fix_context.decision_consumed(thread, decision, WORKER_REST_LOGIN):
-            if (fix_context.unread_runs_spent(thread, decision, WORKER_REST_LOGIN)
-                    or _run_ended_without_a_word(pr, thread, decision)):
+            if fix_context.unread_runs_spent(thread, decision, WORKER_REST_LOGIN):
                 _say_answer_not_read(pr, decision, last=True)
             continue
         if pr.get("mergeStateStatus") == "DIRTY":

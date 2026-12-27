@@ -2118,6 +2118,13 @@
       "why": "A REPORT about a read that failed, not something the pipeline did. It moves no lane, adds or removes no label and dispatches nobody, and the sweep reads the answer again on its own. It must never look like the loop moving on the answer, so it goes on the card and never on the pull request."
     },
     {
+      "file": "scripts/reconcile.py",
+      "anchor": "fix_context.refused_notice(refused)",
+      "kind": "not-an-act",
+      "means": "Somebody who is not a member of the project answered a held pull request, and the sweep says the answer was not acted on and who can answer.",
+      "why": "A REPORT that the answer was not used. It moves no lane, adds or removes no label and dispatches nobody. Its body is written by scripts/fix_context.py, which owns the answer-not-from-a-member tag and reads it back, so each newer answer gets one reply, up to three on a pull request, and the reply never counts as the loop moving."
+    },
+    {
       "file": "scripts/comment_access.py",
       "anchor": "fix_context.unread_notice(answer)",
       "kind": "not-an-act",

@@ -409,7 +409,8 @@ def _thread(repo: str, pull: dict, ctx: hygiene.Context) -> list:
 
 def standing_hold(thread: list) -> dict | None:
     """The fix loop's newest `🛑` hold, when nothing of the loop's came after
-    it — its no-work notice and this agent's own receipts aside."""
+    it — its no-work notice, its reply to somebody else's answer and this
+    agent's own receipts aside."""
     holds = fix_context.prior_blockers(thread, WORKER_LOGIN)
     if not holds:
         return None
@@ -418,6 +419,7 @@ def standing_hold(thread: list) -> dict | None:
     for c in thread[at + 1:]:
         if ((c.get("user") or {}).get("login") == WORKER_LOGIN
                 and not fix_context.is_noop_notice(c, WORKER_LOGIN)
+                and not fix_context.is_refused_notice(c, WORKER_LOGIN)
                 and hygiene.read_receipt(c.get("body") or "") is None):
             return None
     return hold
