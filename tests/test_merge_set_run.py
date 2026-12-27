@@ -362,6 +362,55 @@ def test_a_first_one_that_conflicts_hands_the_lead_to_the_next(hub, gate):
     assert form(hub, gate, leader=3)["members"] == [3, 7]
 
 
+def test_one_that_is_ready_and_has_not_asked_joins(hub, gate):
+    """Four marked ready together: the first is asked, the others have no note yet."""
+    hub.pull(9, waiting=False)
+    for n in (3, 5, 7):
+        hub.pull(n, waiting=False)
+    assert form(hub, gate)["members"] == [9, 3, 5, 7]
+    assert gate.checked == [3, 5, 7], "the gate decides on each, never on the leader again"
+
+
+def test_those_that_wait_come_before_those_that_have_not_asked(hub, gate):
+    hub.pull(9)
+    hub.pull(3, waiting=False)
+    hub.pull(7)
+    assert form(hub, gate, declaration={**ON, "merge_sets": 2})["members"] == [9, 7]
+    assert gate.checked == [], "a full set asks about no other"
+
+
+@pytest.mark.parametrize("says", ["wait", "hold", "fix", ""])
+def test_one_the_gate_would_not_merge_does_not_join(hub, gate, says):
+    hub.pull(9)
+    hub.pull(3, waiting=False)
+    hub.pull(5, waiting=False)
+    gate.answers[3] = says
+    assert form(hub, gate)["members"] == [9, 5]
+
+
+def test_the_limits_are_the_same_for_one_that_has_not_asked(hub, gate):
+    hub.pull(9, "src/a.py")
+    hub.pull(3, waiting=False, draft=True)
+    hub.pull(4, "src/a.py", waiting=False)
+    hub.pull(5, waiting=False, branch="repair/DRE-5-x")
+    hub.pull(6, "migrations/2.sql", waiting=False)
+    hub.pull(7, waiting=False)
+    hub.checks[hub.pulls[7]["head"]["sha"]] = RUNNING
+    hub.pull(8, waiting=False)
+    hub.say(8, run.ALONE + hub.pulls[8]["head"]["sha"])
+    assert form(hub, gate)["set"] == "none"
+    assert gate.checked == []
+
+
+def test_only_so_many_are_asked_about(hub, gate):
+    hub.pull(9)
+    for n in range(20, 40):
+        hub.pull(n, waiting=False)
+        gate.answers[n] = "wait"
+    assert form(hub, gate)["set"] == "none"
+    assert len(gate.checked) == run.MOST_ASKED
+
+
 def test_a_note_that_does_not_post_stops_no_set(hub, gate):
     hub.pull(9)
     hub.conflicts.add(hub.pull(3))

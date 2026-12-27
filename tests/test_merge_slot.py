@@ -885,6 +885,22 @@ class TestClash:
         assert answer["clash"] == "yes"
         assert answer["checks"] == "unit,lint"
 
+    def test_checks_that_were_only_canceled_are_no_clash(self, gh, tmp_path):
+        gh.put(4, held(246, head=H))
+        answer = clash(tmp_path, 246, H, [
+            ("unit", "completed", "cancelled", TESTS_WF),
+            ("lint", "completed", "success", LINT_WF),
+        ])
+        assert answer == {"clash": "canceled", "checks": "unit"}
+
+    def test_a_failure_beside_a_canceled_check_is_a_clash(self, gh, tmp_path):
+        gh.put(4, held(246, head=H))
+        answer = clash(tmp_path, 246, H, [
+            ("unit", "completed", "cancelled", TESTS_WF),
+            ("lint", "completed", "failure", LINT_WF),
+        ])
+        assert answer == {"clash": "yes", "checks": "lint"}
+
     def test_a_check_still_running(self, gh, tmp_path):
         gh.put(4, held(246, head=H))
         answer = clash(tmp_path, 246, H, [

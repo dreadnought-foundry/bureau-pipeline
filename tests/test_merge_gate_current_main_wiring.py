@@ -80,6 +80,7 @@ PR_FILES = [{"filename": "scripts/a.py", "status": "modified", "sha": "0b" * 20}
 ON = {"order_sensitive_paths": ["migrations/"], "require_current_main": True}
 TESTING = "♻️ Merge gate: testing against main"
 HELD = "⏸️ Merge gate: held — failed against main at"
+CANCELED = "⏸️ Merge gate: held — tests canceled against main at"
 WAITING = merge_slot.WAITING_OPENER
 WAKE = {"event_type": "reconcile", "client_payload": {"reason": "merge-slot"}}
 
@@ -593,6 +594,22 @@ class TheReplayTest(Base):
         self.assertEqual(w.dispatches()[-1], WAKE)
         self.assertEqual(len(w.dispatches()), 2)
         self.assert_one_line(ev, "current-main: held PR #246 — unit failed against main at")
+
+    def test_a_canceled_test_run_gives_the_slot_back_and_names_no_clash(self):
+        w = World(self)
+        w.open_pr(246, H)
+        w.land_on_main(245)
+        w.comment(246, approve(H))
+        w.evaluate(246)
+        ev = w.evaluate(246, checks=[check("unit", conclusion="cancelled"), check("lint")])
+        self.assertEqual(ev.merges, [], ev.explain())
+        self.assertEqual(ev.notes(HELD), [], ev.explain())
+        [note] = ev.notes(CANCELED)
+        self.assertIn("unit", note.splitlines()[0])
+        self.assertNotIn("clash", note)
+        self.assertNotIn("#245", note)
+        self.assertFalse(w.slot()["held"], w.slot())
+        self.assertEqual(len(ev.wakes), 1, ev.explain())
 
     def test_a_refreshed_head_that_goes_green_merges_with_the_review_carried(self):
         w = World(self)

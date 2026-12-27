@@ -94,7 +94,8 @@ class TheHolderIsBehindTest(unittest.TestCase):
         self.assertIn("#900", ev.cm_lines[0])
         asked = w.asked[0]
         self.assertTrue(asked.startswith("form "), asked)
-        for part in (f"--pr 246 --head {H}", "--base main", f"--qa-login {QA}"):
+        for part in (f"--pr 246 --head {H}", "--base main", f"--qa-login {QA}",
+                     "--script ", "--scratch "):
             self.assertIn(part, asked)
 
     def test_a_set_already_being_tested_is_left_alone(self):
