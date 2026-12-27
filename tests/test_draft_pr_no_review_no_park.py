@@ -153,7 +153,7 @@ esac
 """
 
 
-def _run_decide(event: str, is_draft: bool) -> dict:
+def _run_decide(event: str, is_draft: bool, own_set: str = "false") -> dict:
     run = _step("qa-review.yml", "review", "decide")["run"]
     run = run.replace("${{ github.repository }}", "dreadnought-foundry/agent-bureau")
     assert "${{" not in run, "an expression this test does not expand"
@@ -182,7 +182,7 @@ def _run_decide(event: str, is_draft: bool) -> dict:
             "GITHUB_REPOSITORY": "dreadnought-foundry/agent-bureau",
             "PIPELINE_DIR": str(ROOT), "GH_TOKEN": "t", "PR": "3134",
             "EVENT": event, "HEAD_REF": "agent/DRE-5600-x" if event == "pull_request" else "",
-            "QA_LOGIN": QA,
+            "QA_LOGIN": QA, "OWN_SET": own_set,
             "PR_RECORD_FIELDS": _job("qa-review.yml", "review")["env"]["PR_RECORD_FIELDS"],
         }
         proc = subprocess.run(["bash", "-e", "-c", run], cwd=td, env=env,
@@ -202,6 +202,19 @@ class TheDecideStepReadsTheDraftFlagTest(unittest.TestCase):
 
     def test_a_ready_pull_request_is_reviewed(self):
         self.assertEqual(_run_decide("pull_request", False).get("review"), "true")
+
+    def test_a_sets_own_pull_request_is_not_reviewed_when_it_is_marked_ready(self):
+        """Every member was reviewed on its own, and it merges in the same moment."""
+        outputs = _run_decide("pull_request", False, own_set="true")
+        self.assertEqual(outputs.get("review"), "false")
+        self.assertNotIn("carried_sha", outputs)
+
+    def test_only_the_merge_bots_own_set_in_this_repository_is_one(self):
+        rule = " ".join(_step("qa-review.yml", "review", "decide")["env"]["OWN_SET"].split())
+        self.assertEqual(rule, (
+            "${{ github.event.pull_request.head.ref == 'bot/merge-set' && "
+            "github.event.pull_request.head.repo.full_name == github.repository && "
+            "github.event.pull_request.user.login == 'agent-bureau-qa-bot[bot]' }}"))
 
     def test_a_dispatched_review_of_a_draft_is_not_run(self):
         self.assertEqual(_run_decide("workflow_dispatch", True).get("review"), "false")
