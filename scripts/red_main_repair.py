@@ -219,6 +219,7 @@ import sys
 import time
 from datetime import datetime, timezone
 
+import card_pr
 import fix_dead_run
 import github_output
 import medic_classify
@@ -848,7 +849,9 @@ def _read_text(path: str) -> str:
 
 def _load_records(refs_file: str, pulls_file: str):
     """Normalize the raw REST payloads → (refs, pulls), or None on ANY
-    malformed input (the fail-closed direction: no records, no dispatch)."""
+    malformed input (the fail-closed direction: no records, no dispatch).
+    A `repair/` pull request is a record when it is our own
+    (`card_pr.ours_rest`); one that does not say is malformed."""
     try:
         with open(refs_file) as f:
             raw_refs = json.load(f)
@@ -869,8 +872,11 @@ def _load_records(refs_file: str, pulls_file: str):
                 "merged": bool(p.get("merged_at") or p.get("merged")),
             }
             for p in raw_pulls
+            if not ((p.get("head") or {}).get("ref") or "").startswith("repair/")
+            or card_pr.ours_rest(p)
         ]
-    except (OSError, ValueError, AttributeError, TypeError):
+    except (OSError, ValueError, AttributeError, TypeError,
+            card_pr.PrLookupError):
         return None
     return refs, pulls
 
@@ -1181,20 +1187,21 @@ def _jobs(payload):
 
 def gather_in_flight(repo: str, workflow_id: int, pulls_file: str, out: str,
                      *, reader, sleep, now, say) -> int:
-    """Each open repair/* pull request's target workflow and the jobs of
-    `workflow_id`'s newest pull_request run at its head, as
-    `{"<head ref>": {number, head_sha, target_workflow_id, jobs} | null}`
-    into `out` (DRE-7726). Exit 0.
+    """Each open repair/* pull request of ours, its target workflow and the jobs of
+    `workflow_id`'s newest pull_request run at its head, as `{"<head ref>":
+    {number, head_sha, target_workflow_id, jobs} | null}` into `out`
+    (DRE-7726). Exit 0.
 
     Three reads per pull request, on the same wait-and-retry as the records:
     the run its body's `Failed run:` line names (its `workflow_id` is the
     workflow the repair targets), the pull_request runs at its head, and the
     newest run of `workflow_id`'s latest jobs. A pull request whose reads
-    never come back, whose payloads cannot be read, or whose body names no
-    failed run is null — which `decide` reads as the lock holding. No run of
-    `workflow_id` at the head is no jobs. The waits of both rounds share one
-    GATHER_BUDGET_SECONDS. Records that cannot be read make no call and write
-    `{}`, as `gather-compares` does: the decision is records-unreadable."""
+    never come back, whose payloads cannot be read, that does not say
+    whether it is our own, or whose body names no failed run is null — which
+    `decide` reads as the lock holding. No run of `workflow_id` at the head
+    is no jobs. The waits of both rounds share one GATHER_BUDGET_SECONDS.
+    Records that cannot be read make no call and write `{}`, as
+    `gather-compares` does: the decision is records-unreadable."""
     try:
         with open(pulls_file, encoding="utf-8") as f:
             raw = json.load(f)
@@ -1205,15 +1212,22 @@ def gather_in_flight(repo: str, workflow_id: int, pulls_file: str, out: str,
         say("read no in-flight repair: the attempt records are unreadable, "
             "so the decision is records-unreadable whatever they would say")
         return 0
-    found = {}
+    found, unsaid = {}, set()
     for p in raw:
         if not isinstance(p, dict) or p.get("state") != "open":
             continue
         head = p.get("head") if isinstance(p.get("head"), dict) else {}
         ref = head.get("ref") or ""
-        if ref.startswith("repair/"):
+        if not ref.startswith("repair/"):
+            continue
+        whose = card_pr.whose_rest(p)
+        if whose == card_pr.UNSAID:
+            unsaid.add(ref)
+        if whose != card_pr.OTHER:
             found[ref] = {"number": p.get("number"), "head_sha": head.get("sha"),
                           "run": failed_run_id(p.get("body"))}
+    for ref in unsaid:
+        found[ref]["run"] = None
     doc = {ref: None for ref in found}
     readable = {ref: pr for ref, pr in found.items()
                 if pr["run"] and _is_int(pr["number"])

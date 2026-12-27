@@ -123,6 +123,37 @@ def ours(pr: dict) -> bool:
     return said == OURS
 
 
+def whose_rest(pull: dict | None) -> str:
+    """`whose`, off the record GitHub's REST answers give: ours when its branch
+    is in the repository it asks to merge into, another's when it is not, or
+    when that repository is gone (`head.repo` is there, and null). A record
+    that lacks either name is unsaid."""
+    def part(record, key):
+        return record.get(key) if isinstance(record, dict) else None
+
+    def name(end):
+        said = part(part(end, "repo"), "full_name")
+        return said.strip().lower() if isinstance(said, str) else ""
+
+    head, base = part(pull, "head"), name(part(pull, "base"))
+    if not base or not isinstance(head, dict) or "repo" not in head:
+        return UNSAID
+    if head["repo"] is None:
+        return OTHER
+    if not name(head):
+        return UNSAID
+    return OURS if name(head) == base else OTHER
+
+
+def ours_rest(pull: dict) -> bool:
+    """`ours`, off a REST record. One that does not say is unreadable."""
+    said = whose_rest(pull)
+    if said == UNSAID:
+        number = pull.get("number") if isinstance(pull, dict) else None
+        raise PrLookupError(f"PR #{number}: GitHub did not say whether it is our own")
+    return said == OURS
+
+
 def full(prs: list[dict], limit: int = int(_LIST_LIMIT)) -> bool:
     """Is this listing at its `limit`, with a pull request in it that is not our
     own? Then ours may be past its end, and finding none is not "none"."""
