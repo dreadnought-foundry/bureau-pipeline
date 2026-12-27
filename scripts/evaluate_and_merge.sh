@@ -1015,6 +1015,8 @@ fi
 SCOPE_ARGS=()
 # Empty until the stage look below reads the stage (DRE-10719).
 STAGE_ARGS=()
+# Empty until the owner look below asks for the owner's answer (DRE-13710).
+OWNER_ARGS=()
 gate_decision() {
   python3 .bureau-pipeline/scripts/merge_gate.py \
     --head-sha "$SHA" \
@@ -1042,7 +1044,8 @@ gate_decision() {
     ${FILES_ARGS[@]+"${FILES_ARGS[@]}"} \
     ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} \
     ${STAGE_CHANGE_ARGS[@]+"${STAGE_CHANGE_ARGS[@]}"} \
-    ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}
+    ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} \
+    ${OWNER_ARGS[@]+"${OWNER_ARGS[@]}"}
 }
 # The first pass's stderr is held back: when a second look decides again, the
 # log carries the stderr of the decision acted on, and a line the gate writes
@@ -1189,8 +1192,37 @@ if fix_lane_wait; then
   # The answer acted on, last in the log where a reader looks for it.
   cat /tmp/gate-decision
 fi
+
+# The owner look (DRE-13710), after every other second look: in a prelaunch
+# project a decision to merge asks whether the pull request changes something the
+# owner has to say yes to, and the decision runs again with the answer. Only one
+# `answer=clear` line from a script that ended well merges. A script that is
+# missing, fails, or says anything else is a wait.
+owner_look() {
+  local answer="" why=""
+  if python3 .bureau-pipeline/scripts/owner_answer_gate.py \
+      --repo "$REPO_FULL" --pr "$PR" --head "$SHA" --card "$CARD" \
+      --comments-file /tmp/comments.json --compare-file /tmp/compare.json \
+      --pr-view-file /tmp/pr-view.json > /tmp/owner-answer.txt 2>/dev/null \
+      && [ "$(grep -c '^answer=' /tmp/owner-answer.txt)" = 1 ]; then
+    answer=$(grep -m1 '^answer=' /tmp/owner-answer.txt | cut -d= -f2-)
+    why=$(reason_of /tmp/owner-answer.txt)
+  fi
+  case "$answer" in
+    clear|wait|hold) ;;
+    *) answer="wait"; why="the question whether the owner has to say yes got no readable answer" ;;
+  esac
+  OWNER_ARGS=("--owner-answer=$answer" "--owner-answer-reason=$why")
+}
+if grep -qx 'owner_answer=ask' /tmp/gate-decision; then
+  owner_look
+  gate_decision > /tmp/gate-decision
+  cat /tmp/gate-decision
+fi
 # Fail-closed on shape drift: no `decision=merge` line, no merge.
 DECISION=$(grep -m1 '^decision=' /tmp/gate-decision | cut -d= -f2-)
+# ...and none on a decision that still asks for the owner's answer.
+if grep -qx 'owner_answer=ask' /tmp/gate-decision; then DECISION="wait"; fi
 CM_LINE="waiting — decided $DECISION: $(reason_of /tmp/gate-decision)"
 
 # Asked about one member of a set (DRE-12939): the decision, and what `finish` needs.
@@ -1243,14 +1275,16 @@ fi
 # The slot given back on a stop (DRE-10712), before any arm runs: a hold, a
 # person's call or a conflict ends this pull request's turn, and so does
 # DRE-10733's red-main wait — a holder kept back by a red main cannot merge
-# until the repair has, and the repair cannot merge without the slot. Any
+# until the repair has, and the repair cannot merge without the slot. So does a
+# wait for the owner's answer (DRE-13710), which can take as long as a review. Any
 # other wait keeps it. merge_slot.py frees it only when it names this pull
 # request, whatever its head, and answers `not-held` otherwise.
 if [ "$CURRENT_MAIN" = on ]; then
   GIVE_BACK=
   case "$DECISION" in
     hold|human|conflict) GIVE_BACK=$DECISION ;;
-    wait) if grep -q '^reason=main is red at ' /tmp/gate-decision; then GIVE_BACK=red-main; fi ;;
+    wait) if grep -q '^reason=main is red at ' /tmp/gate-decision; then GIVE_BACK=red-main
+          elif grep -q '^reason=owner answer: ' /tmp/gate-decision; then GIVE_BACK=owner-answer; fi ;;
   esac
   if [ -n "$GIVE_BACK" ]; then
     GAVE=$(slot_release)

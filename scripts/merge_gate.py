@@ -424,6 +424,15 @@ O. CODE-OWNER REVIEW (DRE-4341) — the base branch's rules, the pull
    step loudly, never a silent hold. Evaluated LAST, after conditions 4 and
    W, so the approval the note asks for is the one thing left.
 
+A. THE OWNER'S ANSWER (DRE-13710) — under `prelaunch` only, and only when every
+   condition above, G and R included, would merge: `owner_answer_gate.py` says
+   whether the pull request changes something the owner has to say yes to.
+   `clear` merges as before, `hold` holds, and `wait` or any word it does not
+   know waits. The gate asks for the answer (`owner_answer=ask`) where none was
+   passed, and the workflow merges nothing until it has one. The answer can stop
+   a merge and never cause one. It follows the project's own stage, so an unread
+   `main`, which is gated as `live`, does not skip it.
+
 STRUCTURED / ANCHORED verdict parsing (DRE-1992 scope note, 2026-07-09):
 a comment merely QUOTING a verdict marker must not count as one. A comment
 is a verdict comment only if its FIRST LINE starts with the marker
@@ -727,6 +736,10 @@ class Decision:
     #: head: the review was not waited for, and the workflow says so after
     #: the merge and runs the follow-up filer (`skipped_review=true`).
     skipped_review: bool = False
+    #: Condition A (DRE-13710): True only on a `prelaunch` merge decided with no
+    #: owner's answer. The workflow asks for it and decides again
+    #: (`owner_answer=ask`); it never merges on a decision that still asks.
+    ask_owner_answer: bool = False
 
 
 #: The release stages (DRE-10719, `standards/release-stage.md`), spelled as
@@ -751,6 +764,15 @@ MAIN_STATES = (MAIN_GREEN, MAIN_RED, MAIN_UNREPAIRED, MAIN_UNKNOWN)
 REPAIR_BRANCH_PREFIX = "repair/"
 #: How the red-main wait's reason opens. DRE-10712's merge slot reads it.
 RED_MAIN_WAIT_OPENER = "main is red at"
+
+#: What `owner_answer_gate.py` says about a pull request (DRE-13710). Only the
+#: first merges; any word that is not one of the three waits.
+OWNER_CLEAR = "clear"
+OWNER_WAIT = "wait"
+OWNER_HOLD = "hold"
+OWNER_ANSWERS = (OWNER_CLEAR, OWNER_WAIT, OWNER_HOLD)
+#: How condition A's reason opens. The merge slot reads it.
+OWNER_ANSWER_OPENER = "owner answer: "
 
 
 @dataclass(frozen=True)
@@ -2406,6 +2428,16 @@ def evaluate_red_main(stage, main, main_sha="", main_check="",
                             "in a prelaunch repo only the repair merges until main is green")
 
 
+def evaluate_owner_answer(answer, reason="") -> Optional[Decision]:
+    """Condition A (DRE-13710). None = `clear`, proceed. The reason may be
+    posted on the pull request, so it is one line and carries no verdict marker."""
+    if answer == OWNER_CLEAR:
+        return None
+    why = " ".join(without_verdict_markers(reason or "").split())
+    return Decision("hold" if answer == OWNER_HOLD else "wait",
+                    f"{OWNER_ANSWER_OPENER}{why or 'no reason was given'} (DRE-13710)")
+
+
 def decide(*args, owners=None, **kwargs) -> Decision:
     """The whole gate — `_decide`'s conditions, then condition O (DRE-4341)
     over `owners`, `code_owner_hold.read_owners`'s answer. Every decision
@@ -2455,9 +2487,11 @@ def _decide(
     main=MAIN_GREEN,
     main_sha: str = "",
     main_check: str = "",
+    owner_answer: Optional[str] = None,
+    owner_answer_reason: str = "",
 ) -> Decision:
     """The whole gate: conditions 0 → D → 1 → 2 → 3 → B → P → S → F → 4 → W
-    → O → G → R, first blocker wins.
+    → O → G → R → A, first blocker wins.
     `review_suites` is the verified-origin record from review_suite_ids();
     the default (empty — nothing excluded) is the fail-closed direction.
     `head_branch` / `pr_author` / `pr_commits` are the dependabot-policy
@@ -2584,10 +2618,17 @@ def _decide(
     condition would merge; `unknown`, or any value that is not one of the
     four, gates the pull request as `live`, the way every doubt reads. Under
     `live` it changes nothing. The default (`green`) reproduces the
-    pre-DRE-10733 behavior."""
+    pre-DRE-10733 behavior.
+
+    `owner_answer` / `owner_answer_reason` are condition A's record (DRE-13710),
+    what `owner_answer_gate.py` answered. Read only under `prelaunch` and only
+    on a merge. The default (None) is "not asked yet": the merge is decided as
+    before and asks (`ask_owner_answer`)."""
     stage_change = bool(stage_change or stage_unread
                         or stage_decision is not None)
     prelaunch = gated_as_prelaunch(stage, stage_change, head_branch)
+    # DRE-13710: kept from before an unread `main` turns the gate to `live`.
+    owner_decides = prelaunch
     if main not in (MAIN_GREEN, MAIN_RED, MAIN_UNREPAIRED):
         prelaunch = False
     blocked = evaluate_conflict(merge_state)
@@ -2777,6 +2818,12 @@ def _decide(
     if blocked:
         return _decided(blocked)
 
+    # Condition A (DRE-13710), last: every other condition would merge.
+    if owner_decides and owner_answer is not None:
+        blocked = evaluate_owner_answer(owner_answer, owner_answer_reason)
+        if blocked:
+            return _decided(blocked)
+
     if not reviewed:
         # The verdict is named by its first line with every verdict marker
         # taken out: this reason may be quoted into a comment the gate reads.
@@ -2795,6 +2842,7 @@ def _decide(
         reason = f"CI green + critic APPROVE bound to {head_sha} — merge as qa-bot"
     decision = _decided(Decision("merge", reason))
     decision.skipped_review = not reviewed
+    decision.ask_owner_answer = owner_decides and owner_answer is None
     # DRE-10733: with no stage read, the merge path asks for it too, because
     # condition R decides here — an approval that landed before any hold was
     # posted would otherwise merge past a red main. Never for a repair, which
@@ -2980,6 +3028,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--main-check", default="",
                         help="the first failing check at that head, named in "
                              "the wait's reason")
+    # Condition A's record (DRE-13710) — optional; omitted, a prelaunch merge
+    # prints `owner_answer=ask`.
+    parser.add_argument("--owner-answer", default=None, choices=OWNER_ANSWERS,
+                        help="`owner_answer_gate.py`'s answer: under prelaunch "
+                             "only clear merges. Changes nothing under live")
+    parser.add_argument("--owner-answer-reason", default="",
+                        help="that script's reason= line, quoted in the "
+                             "decision's reason")
     return parser
 
 
@@ -3343,6 +3399,8 @@ def main(argv=None) -> int:
         stage_unread=args.stage_unread,
         comments_unread=args.comments_unread,
         main=args.main, main_sha=args.main_sha, main_check=args.main_check,
+        owner_answer=args.owner_answer,
+        owner_answer_reason=args.owner_answer_reason,
     )
     if body_note:
         decision.notes.append(body_note)
@@ -3385,6 +3443,9 @@ def main(argv=None) -> int:
     # the head — the workflow's after-merge note and follow-up filer.
     if decision.skipped_review:
         print("skipped_review=true")
+    # DRE-13710: the workflow asks owner_answer_gate.py and decides again.
+    if decision.ask_owner_answer:
+        print("owner_answer=ask")
     return 0
 
 
