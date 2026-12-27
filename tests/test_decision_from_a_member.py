@@ -17,7 +17,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -218,7 +217,7 @@ class EveryReaderTest(unittest.TestCase):
                 pull = {"number": 7, "headRefOid": "a" * 40, "comments": [
                     {"author": {"login": "agent-bureau-bot"}, "body": HOLD}]}
                 stop = RuntimeError("read on past the answer")
-                with mock.patch.object(hygiene_prs_held, "_named_checks", side_effect=stop):
+                with mock.patch.object(comment_access.time, "sleep"), mock.patch.object(hygiene_prs_held, "_named_checks", side_effect=stop):
                     if may is False:
                         with self.assertRaises(RuntimeError):
                             hygiene_prs_held.held("o/r", pull, mock.Mock(gh=gh), {})
@@ -250,6 +249,26 @@ class UsedOnlyOnceReadTest(unittest.TestCase):
         self.assertTrue(self.used(self.RESTART, unread, self.RESTART))
         self.assertFalse(self.used(self.RESTART, unread, self.RESTART, unread))
 
+    def test_a_later_note_never_takes_back_a_use(self):
+        """A run read the answer and worked on it. A later run that could not
+        read it says so, and the answer stays used: one answer, one start."""
+        unread = hold(fix_context.unread_notice(says("helper", "x")))
+        attempt = hold("🔧 Fix attempt 6 pushed")
+        self.assertTrue(self.used(self.RESTART, attempt, unread))
+        self.assertTrue(self.used(attempt, unread))
+        self.assertTrue(self.used(self.RESTART, attempt, unread, unread))
+        self.assertTrue(self.used(self.RESTART, unread, self.RESTART, attempt, unread))
+        self.assertFalse(self.used(self.RESTART, unread, attempt, self.RESTART, unread),
+                         "a run that could not read it did not use it")
+
+    def test_words_about_doing_nothing_do_not_use_it(self):
+        unread = hold(fix_context.unread_notice(says("helper", "x")))
+        refused = hold(fix_context.refused_notice([says("passer-by", "NONE", number=8)]))
+        idle = hold(f"🟡 {fix_context.NOOP_TAG}: did nothing")
+        self.assertFalse(self.used(refused))
+        self.assertFalse(self.used(self.RESTART, refused, idle, unread))
+        self.assertTrue(self.used(says("passer-by", "NONE", refused["body"]), self.RESTART))
+
     def test_the_note_is_the_loops_own_and_names_the_answer(self):
         note = fix_context.unread_notice(says("helper", "x"))
         self.assertTrue(self.used(self.RESTART, says("passer-by", "NONE", note)))
@@ -270,28 +289,40 @@ class NoMoreStartsTest(unittest.TestCase):
     """After the last note no sweep starts another run, until there is an
     answer that note was not about. Every sweep asks this one gate."""
 
-    @staticmethod
-    def listed(login, body):
-        return {"author": {"login": login}, "body": body}
+    NOTE = hold(fix_context.unread_notice({"id": 2}))
+    SPENT = [NOTE] * fix_context.UNREAD_RUNS
 
-    def blocked(self, *comments):
-        pr = {"number": 7, "headRefName": "agent/DRE-2409-x", "comments": list(comments)}
+    def blocked(self, *thread, unreadable=False):
+        """The listing carries logins without [bot], and no access."""
+        pr = {"number": 7, "headRefName": "agent/DRE-2409-x", "comments": [
+            {"author": {"login": c["user"]["login"].removesuffix("[bot]")},
+             "body": c["body"]} for c in thread]}
         with mock.patch.object(reconcile, "card_parked_for_human", return_value=False), \
+                mock.patch.object(reconcile, "_pr_thread", return_value=(
+                    [] if unreadable else looked_up([dict(c) for c in thread]))) as self.read, \
                 contextlib.redirect_stdout(io.StringIO()):
             return reconcile.fix_dispatch_blocked(pr)
 
     def test_the_gate(self):
-        note = self.listed("agent-bureau-bot", fix_context.unread_notice({"id": 2}))
-        other = self.listed("agent-bureau-bot", fix_context.unread_notice({"id": 3}))
-        spent = [note] * fix_context.UNREAD_RUNS
+        other = hold(fix_context.unread_notice({"id": 3}))
         self.assertFalse(self.blocked())
-        self.assertFalse(self.blocked(*spent[1:]))
-        self.assertFalse(self.blocked(*spent[1:], other), "each answer has its own count")
-        self.assertTrue(self.blocked(*spent))
-        self.assertTrue(self.blocked(*spent, self.listed("passer-by", "any news?")))
-        self.assertFalse(self.blocked(*spent, self.listed("helper", ANSWER)))
-        copied = self.listed("passer-by", note["body"])
+        self.assertFalse(self.blocked(*self.SPENT[1:]))
+        self.read.assert_not_called()
+        self.assertFalse(self.blocked(*self.SPENT[1:], other), "each answer has its own count")
+        self.assertTrue(self.blocked(*self.SPENT))
+        self.assertTrue(self.blocked(*self.SPENT, says("passer-by", "NONE", "any news?")))
+        copied = says("passer-by", "NONE", self.NOTE["body"])
         self.assertFalse(self.blocked(*[copied] * fix_context.UNREAD_RUNS))
+
+    def test_only_a_members_answer_opens_it(self):
+        for who, association, may in FIVE_PEOPLE:
+            with self.subTest(who=who):
+                self.assertIs(
+                    self.blocked(*self.SPENT, says(who, association, number=9)),
+                    may is not True)
+
+    def test_a_thread_that_cannot_be_read_keeps_it_shut(self):
+        self.assertTrue(self.blocked(*self.SPENT, unreadable=True))
 
 
 class ContextTest(unittest.TestCase):
@@ -316,8 +347,10 @@ class ContextTest(unittest.TestCase):
 class SweepTest(unittest.TestCase):
     """The sweep that restarts a held pull request on its answer."""
 
-    def sweep(self, thread, access=ACCESS, told=(), down=False, state="BLOCKED"):
-        self.dispatched, self.notes = [], []
+    def sweep(self, thread, access=ACCESS, told=(), down=False, state="BLOCKED",
+              flaky=0):
+        """`flaky`: how many access reads fail before one works."""
+        self.dispatched, self.notes, self.asked = [], [], []
         self.linear = mock.MagicMock()
         self.linear.comment_bodies.return_value = list(told)
         if down:
@@ -332,7 +365,8 @@ class SweepTest(unittest.TestCase):
             joined = " ".join(args)
             m = re.search(r"collaborators/([^/]+)/permission", joined)
             if m:
-                said = access[m[1]]
+                self.asked.append(m[1])
+                said = access[m[1]] if len(self.asked) > flaky else None
                 return json.dumps({"permission": said}) if said else ""
             if "/contents/.github/workflows" in joined:
                 return json.dumps([{"name": reconcile.fix_workflow(), "type": "file"}])
@@ -343,6 +377,8 @@ class SweepTest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "GH_READ_TOKEN"}
         with mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.object(reconcile, "gh", side_effect=gh), \
+                mock.patch.object(reconcile, "_ACCESS_KNOWN", {}), \
+                mock.patch.object(comment_access.time, "sleep"), \
                 mock.patch.object(reconcile, "gh_dispatch",
                                   side_effect=lambda *a: self.dispatched.append(a)), \
                 mock.patch.object(reconcile, "_post_pr_note",
@@ -360,8 +396,51 @@ class SweepTest(unittest.TestCase):
                 self.assertEqual(len(self.dispatched), 1 if may else 0)
                 self.assertEqual(self.released.called, may is True)
                 self.assertEqual(self.linear.cmd_comment.called, may is None)
-                if not may:
+                if may is None:
                     self.assertEqual(self.notes, [])
+
+    def test_a_refused_answer_is_said_once_on_the_pull_request(self):
+        thread = [hold(), says("passer-by", "CONTRIBUTOR")]
+        self.sweep(thread)
+        (note,) = self.notes
+        self.assertIn("not a member of the project", note)
+        self.assertIn("(comment 2)", note)
+        self.assertNotIn("second table", note, "never the comment's own words")
+        self.linear.cmd_comment.assert_not_called()
+        self.linear.cmd_advance.assert_not_called()
+        self.sweep([*thread, hold(note)])
+        self.assertEqual(self.notes, [], "said once")
+        self.sweep([*thread, hold(note), says("passer-by", "NONE", number=5)])
+        self.assertEqual(len(self.notes), 1, "a newer one is said too")
+        copied = says("passer-by", "NONE", note, number=6)
+        self.sweep([*thread, copied])
+        self.assertEqual(len(self.notes), 1, "only the loop's own note counts")
+
+    def test_the_refusal_never_stands_in_a_members_way(self):
+        note = hold(fix_context.refused_notice([says("passer-by", "NONE", number=9)]))
+        self.sweep([hold(), says("helper", "COLLABORATOR"),
+                    says("passer-by", "NONE", number=9), note])
+        self.assertEqual(len(self.dispatched), 1)
+        # Someone given access later: the same answer counts from then on.
+        note = hold(fix_context.refused_notice([says("helper", "NONE")]))
+        self.sweep([hold(), says("helper", "NONE"), note])
+        self.assertEqual(len(self.dispatched), 1)
+
+    def test_the_refusal_is_not_the_loops_word(self):
+        """A passer-by cannot quiet the sweep or the held lane."""
+        body = fix_context.refused_notice([says("passer-by", "NONE")])
+        self.assertFalse(reconcile.is_fix_loop_word(
+            {"author": {"login": "agent-bureau-bot"}, "body": body}))
+        first = hold()
+        self.assertIs(hygiene_prs_held.standing_hold(
+            [first, says("passer-by", "NONE"), hold(body)]), first)
+
+    def test_one_failed_read_is_not_news(self):
+        self.sweep([hold(), says("owner-as-less", "CONTRIBUTOR")], flaky=2)
+        self.linear.cmd_comment.assert_not_called()
+        self.assertEqual(len(self.dispatched), 1)
+        self.sweep([hold(), says("unreadable", "NONE")])
+        self.assertEqual(len(self.asked), 3)
 
     def test_an_unread_answer_is_said_on_the_card_and_the_card_stays(self):
         log = self.sweep([hold(), says("unreadable", "CONTRIBUTOR")])
@@ -417,36 +496,17 @@ class SweepTest(unittest.TestCase):
         self.assertIn("answer again", self.linear.cmd_comment.call_args[0][1])
         self.linear.cmd_advance.assert_called_once()
 
-    def test_a_run_that_ended_without_a_word_is_said_on_the_card(self):
-        """The note itself could not be posted: the restart's receipt is the
-        last the loop said, and no run is going."""
-        def restart(minutes):
-            at = datetime.now(timezone.utc) - timedelta(minutes=minutes)
-            return {**hold(f"🔓 {reconcile.DECISION_RESTART_TAG}: picked up."),
-                    "created_at": at.strftime("%Y-%m-%dT%H:%M:%SZ")}
-        looked_up_one = says("owner-as-less", "CONTRIBUTOR")
-        wait = reconcile.UNREAD_RUN_MINUTES
-        for name, answer, after, told in (
-                ("ended", looked_up_one, [restart(wait + 5)], True),
-                ("just started", looked_up_one, [restart(wait - 5)], False),
-                ("it spoke", looked_up_one, [restart(wait + 5), hold("🔧 Fix attempt 6")], False),
-                ("never looked up", says("helper", "MEMBER"), [restart(wait + 5)], False)):
-            with self.subTest(name):
-                self.sweep([hold(), answer, *after])
-                self.assertEqual(self.dispatched, [])
-                self.assertEqual(self.linear.cmd_comment.called, told)
-                self.assertEqual(self.linear.cmd_advance.called, told)
-                if told:
-                    note = self.linear.cmd_comment.call_args[0][1]
-                    self.assertIn("answer again", note)
-                    self.sweep([hold(), answer, *after], told=[note])
-                    self.linear.cmd_comment.assert_not_called()
-
-    def test_a_conflicted_one_waits_for_its_own_sweep(self):
+    def test_a_run_that_ended_without_a_word_is_not_called_unread(self):
+        """The answer was read, and why the run ended is not known here, so
+        the card is told nothing and stays in its lane."""
         old = {**hold(f"🔓 {reconcile.DECISION_RESTART_TAG}: picked up."),
                "created_at": "2026-12-01T00:00:00Z"}
-        self.sweep([hold(), says("owner-as-less", "CONTRIBUTOR"), old], state="DIRTY")
-        self.linear.cmd_comment.assert_not_called()
+        for state in ("BLOCKED", "DIRTY"):
+            with self.subTest(state=state):
+                self.sweep([hold(), says("owner-as-less", "CONTRIBUTOR"), old], state=state)
+                self.assertEqual((self.dispatched, self.notes), ([], []))
+                self.linear.cmd_comment.assert_not_called()
+                self.linear.cmd_advance.assert_not_called()
 
     def test_a_newer_unread_answer_over_a_members_asks_to_answer_again(self):
         self.sweep([hold(), says("helper", "COLLABORATOR"),
@@ -463,6 +523,30 @@ class SweepTest(unittest.TestCase):
 
 class LookupTest(unittest.TestCase):
 
+    def setUp(self):
+        patched = mock.patch.object(comment_access.time, "sleep")
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def test_a_failed_read_is_tried_again_and_a_good_one_is_kept(self):
+        said, asked, known = [None, "", '{"permission": "write"}'], [], {}
+
+        def run(*args):
+            asked.append(args)
+            got = said.pop(0)
+            if got is None:
+                raise OSError("no")
+            return got
+        self.assertEqual(comment_access.reader("o/r", run, known)("helper"), "write")
+        self.assertEqual(len(asked), 3)
+        self.assertEqual(comment_access.reader("o/r", run, known)("helper"), "write")
+        self.assertEqual(len(asked), 3, "one read for each person in a job")
+        said[:] = [""] * 6
+        self.assertIsNone(comment_access.reader("o/other", run, known)("helper"),
+                          "another project is another answer")
+        self.assertIsNone(comment_access.reader("o/other", run, known)("helper"))
+        self.assertEqual(len(asked), 9, "a failed read is never kept")
+
     def test_what_counts_as_an_answer_from_github(self):
         for raw, wanted in (('{"permission": "admin"}', "admin"),
                             ('{"permission": "none"}', "none"),
@@ -473,7 +557,8 @@ class LookupTest(unittest.TestCase):
                 read = comment_access.reader(
                     "o/r", lambda *a: asked.append(a) or raw)
                 self.assertEqual(read("helper"), wanted)
-                self.assertEqual(asked, [("api", "repos/o/r/collaborators/helper/permission")])
+                self.assertEqual(asked, [("api", "repos/o/r/collaborators/helper/permission")]
+                                 * (1 if wanted else 3))
 
     def test_a_failed_read_and_an_odd_name_are_not_read(self):
         def fails(*_a):
