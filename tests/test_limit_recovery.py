@@ -1795,6 +1795,7 @@ class _Listing:
 def _verdict_pr():
     return {"number": 4470, "headRefName": "agent/DRE-8600-other",
             "headRefOid": "c" * 40, "baseRefName": "main",
+            "isCrossRepository": False,
             "mergeStateStatus": "CLEAN", "isDraft": False,
             "comments": [{"author": {"login": "agent-bureau-qa-bot"},
                           "createdAt": "2026-11-01T21:25:19Z",

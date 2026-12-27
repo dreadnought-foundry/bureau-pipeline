@@ -164,6 +164,7 @@ class TheFileRunsAsAFileTest(unittest.TestCase):
             "pr": {
                 "headRefName": BRANCH, "state": "OPEN", "mergeStateStatus": "DRAFT",
                 "isDraft": True, "headRefOid": HEAD, "baseRefName": "main",
+                "isCrossRepository": False,
             },
             "check_runs": [
                 {"name": "scripts unit tests", "status": "completed",

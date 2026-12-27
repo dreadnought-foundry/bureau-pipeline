@@ -262,7 +262,7 @@ def _conflict_gh(*args):
         return "[]"
     if args[:2] == ("pr", "list"):
         return ('[{"number": 5, "headRefName": "agent/DRE-8-y", "headRefOid": "'
-                + "a" * 40 + '", "mergeStateStatus": "DIRTY", "comments": []}]')
+                + "a" * 40 + '", "isCrossRepository": false, "mergeStateStatus": "DIRTY", "comments": []}]')
     return ""
 
 

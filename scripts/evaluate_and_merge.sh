@@ -699,12 +699,12 @@ fi
 # the step, as each of the eight reads it replaces did. GitHub's own server
 # error is not an answer about the pull request: one more read, the same read,
 # and any second failure kills the step (DRE-7026).
-if ! gh pr view "$PR" --json headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files > /tmp/pr-view.json 2>/tmp/pr-view-error.txt; then
+if ! gh pr view "$PR" --json headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository > /tmp/pr-view.json 2>/tmp/pr-view-error.txt; then
   cat /tmp/pr-view-error.txt >&2
   grep -qF 'Something went wrong while executing your query' /tmp/pr-view-error.txt || exit 1
   echo "GitHub answered the read with its own server error — reading once more"
   sleep "${READ_RETRY_SECONDS:-15}"
-  gh pr view "$PR" --json headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files > /tmp/pr-view.json
+  gh pr view "$PR" --json headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository > /tmp/pr-view.json
 fi
 # A field a decision is made on: absent or null kills the step, never an empty value (DRE-3467).
 pr_field() {
@@ -717,7 +717,10 @@ STATE=$(pr_field state)
 # a run that stopped is finished by the same command.
 [ "$STATE" != "OPEN" ] && ! { [ "$BRANCH" = bot/merge-set ] && [ -z "$MERGE_SET_MODE" ]; } \
   && { echo "PR #$PR is $STATE — nothing to do"; exit 0; }
-# It is landed or taken apart by merge_set_run.py, and nothing below ever runs for it. A
+# Only our own pull requests go on: GitHub says exactly false. A blank is not an answer.
+[ "$(python3 .bureau-pipeline/scripts/card_pr.py whose < /tmp/pr-view.json)" = ours ] \
+  || { echo "not our own pull request — nothing is merged"; exit 0; }
+# A set's own is landed or taken apart by merge_set_run.py, and nothing below ever runs for it. A
 # failure stops the step, and the sweep asks again.
 if [ "$BRANCH" = bot/merge-set ] && [ -z "$MERGE_SET_MODE" ]; then
   . .bureau-pipeline/scripts/merge_set_steps.sh

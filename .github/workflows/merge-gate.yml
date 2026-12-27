@@ -234,9 +234,9 @@ jobs:
         run: |
           set -euo pipefail
           # The one leg that reaches this job (DRE-4279) is a workflow_run
-          # that named no PR: look the open one up by head branch. No
+          # that named no PR: look our own open one up by head branch. No
           # checkout here, so the repo is named explicitly.
-          PR=$(gh pr list --repo "${{ github.repository }}" --head "$WR_BRANCH" --state open --json number --jq '.[0].number' || true)
+          PR=$(gh pr list --repo "${{ github.repository }}" --head "$WR_BRANCH" --state open --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].number' || true)
           if [ -z "${PR:-}" ] || [ "$PR" = "null" ]; then
             echo "no open PR — nothing to do"
             PR=""
@@ -298,8 +298,9 @@ jobs:
     # card parked in Green Light, where the sweep dispatches nothing, so the
     # owner's approval is what re-wakes the gate. Not a bot's review —
     # sync_review_state.py files a formal APPROVE beside every APPROVE verdict
-    # comment, which already woke the gate — and not a fork's, which gets no
-    # secrets to mint the token with and is never gated anyway.
+    # comment, which already woke the gate — and only on our own pull request.
+    # Every leg ends in scripts/evaluate_and_merge.sh, which asks that again
+    # and goes on only for our own, whatever woke it.
     #
     # The critic's own completion is NOT a wake (Stage 2 #20). Its verdict
     # comment is: the comment leg above runs the gate on it, and the run

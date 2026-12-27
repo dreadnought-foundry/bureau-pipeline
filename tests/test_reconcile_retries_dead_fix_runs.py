@@ -37,6 +37,7 @@ def _pr(number=7, branch="agent/DRE-2018-x", mstate="BLOCKED", comments=()):
     return {
         "number": number,
         "headRefName": branch,
+        "isCrossRepository": False,
         "mergeStateStatus": mstate,
         # gh pr list --json comments is GraphQL-backed: author.login carries
         # NO "[bot]" suffix (the same shape is_qa_bot_comment documents).

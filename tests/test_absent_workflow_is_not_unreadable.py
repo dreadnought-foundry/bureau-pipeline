@@ -358,7 +358,7 @@ def test_callers_still_fail_closed_when_the_read_is_unreadable(func_name):
                     '[{"number": 48, '
                     '"headRefName": "agent/DRE-2525-absent-workflow", '
                     '"headRefOid": "' + "d" * 40 + '", '
-                    '"mergeStateStatus": "DIRTY", "comments": []}]'
+                    '"isCrossRepository": false, "mergeStateStatus": "DIRTY", "comments": []}]'
                 ),
                 stderr="",
             )

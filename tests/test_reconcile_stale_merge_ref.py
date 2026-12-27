@@ -98,6 +98,7 @@ def _pr(number=2240, sha=HEAD, branch="agent/DRE-2962-console", comments=(),
         mstate="BLOCKED", draft=False, base="main"):
     return {
         "number": number,
+        "isCrossRepository": False,
         "headRefName": branch,
         "headRefOid": sha,
         "baseRefName": base,

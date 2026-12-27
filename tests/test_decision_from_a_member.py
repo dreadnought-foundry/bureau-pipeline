@@ -126,6 +126,19 @@ class FivePeopleTest(unittest.TestCase):
         self.assertEqual(asked[0], many[-1]["user"]["login"])
         self.assertIsNone(fix_context.from_member(many[0]), "past the cap is not read")
 
+    def test_a_long_thread_is_read(self):
+        thread = [hold(), says("helper", "COLLABORATOR"),
+                  *(says(f"p{i}", "NONE", number=i) for i in range(3, 53))]
+        comment_access.annotate(thread, lambda login: "read")
+        self.assertIs(fix_context.operator_decision(thread, WORKER), thread[1])
+
+    def test_reads_that_do_not_answer_end_the_asking(self):
+        asked = []
+        many = [says(f"p{i}", "NONE", number=i) for i in range(20)]
+        comment_access.annotate(many, asked.append)
+        self.assertEqual(len(asked), comment_access.FAILED_LOOKUPS)
+        self.assertTrue(all(fix_context.from_member(c) is None for c in many))
+
 
 class MixedThreadTest(unittest.TestCase):
 
@@ -230,7 +243,8 @@ class EveryReaderTest(unittest.TestCase):
 class UsedOnlyOnceReadTest(unittest.TestCase):
     """An answer is used up by a run that read it, never by one that could not."""
 
-    RESTART = hold(f"🔓 {reconcile.DECISION_RESTART_TAG}: picked up.")
+    #: No time on it: `RECEIPT_LAG` has its own test below.
+    RESTART = {**hold(f"🔓 {reconcile.DECISION_RESTART_TAG}: picked up."), "created_at": None}
 
     def thread(self, *after):
         return [hold(), says("helper", "COLLABORATOR"), *after]
@@ -281,6 +295,26 @@ class UsedOnlyOnceReadTest(unittest.TestCase):
         other = fix_context.unread_notice(says("helper", "x", number=22))
         self.assertTrue(self.used(self.RESTART, hold(other)))
 
+    def test_a_receipt_on_the_heels_of_the_note_is_for_the_run_that_wrote_it(self):
+        def at(c, second):
+            return {**c, "created_at": f"2026-12-01T00:{second // 60:02}:{second % 60:02}Z"}
+        unread = hold(fix_context.unread_notice(says("helper", "x")))
+        self.assertFalse(self.used(at(unread, 0), at(self.RESTART, 20)))
+        self.assertTrue(self.used(at(unread, 0), at(self.RESTART, 90)))
+        self.assertTrue(self.used(at(unread, 0), at(self.RESTART, 20), at(self.RESTART, 900)))
+
+    def test_an_answer_the_loop_moved_past_is_left_behind(self):
+        unread = hold(fix_context.unread_notice(says("helper", "x")))
+        def behind(*after):
+            t = self.thread(*after)
+            got = fix_context.left_behind(t, WORKER)
+            return got is t[1]
+        self.assertTrue(behind(unread, hold()), "a new escalation after the note")
+        self.assertFalse(behind(unread), "still in the window")
+        self.assertFalse(behind(hold()), "never noted: an answer to an earlier round")
+        self.assertFalse(behind(unread, self.RESTART, hold()), "a run was started on it")
+        self.assertFalse(behind(unread, hold(), says("helper", "x")), "answered again")
+
     def test_after_the_last_try_it_stays_used_and_the_sweep_can_tell(self):
         unread = hold(fix_context.unread_notice(says("helper", "x")))
         tries = [self.RESTART, unread] * fix_context.UNREAD_RUNS
@@ -292,43 +326,49 @@ class UsedOnlyOnceReadTest(unittest.TestCase):
 
 
 class NoMoreStartsTest(unittest.TestCase):
-    """After the last note no sweep starts another run, until there is an
-    answer that note was not about. Every sweep asks this one gate."""
+    """After the last note no sweep starts another run, until there is
+    something new to run on. Every sweep asks this one gate."""
 
-    NOTE = hold(fix_context.unread_notice({"id": 2}))
-    SPENT = [NOTE] * fix_context.UNREAD_RUNS
-
-    def blocked(self, *thread, unreadable=False):
-        """The listing carries logins without [bot], and no access."""
+    def blocked(self, *thread, read=True):
+        """The gate's answer, and how many times it read the whole thread."""
         pr = {"number": 7, "headRefName": "agent/DRE-2409-x", "comments": [
-            {"author": {"login": c["user"]["login"].removesuffix("[bot]")},
-             "body": c["body"]} for c in thread]}
+            {"author": {"login": c["user"]["login"].removesuffix("[bot]")}, "body": c["body"]}
+            for c in thread]}
+        whole = mock.Mock(return_value=looked_up(list(thread)) if read else [])
         with mock.patch.object(reconcile, "card_parked_for_human", return_value=False), \
-                mock.patch.object(reconcile, "_pr_thread", return_value=(
-                    [] if unreadable else looked_up([dict(c) for c in thread]))) as self.read, \
+                mock.patch.object(reconcile, "_pr_thread", whole), \
                 contextlib.redirect_stdout(io.StringIO()):
-            return reconcile.fix_dispatch_blocked(pr)
+            return reconcile.fix_dispatch_blocked(pr), whole.call_count
 
     def test_the_gate(self):
+        note = hold(fix_context.unread_notice({"id": 2}))
         other = hold(fix_context.unread_notice({"id": 3}))
-        self.assertFalse(self.blocked())
-        self.assertFalse(self.blocked(*self.SPENT[1:]))
-        self.read.assert_not_called()
-        self.assertFalse(self.blocked(*self.SPENT[1:], other), "each answer has its own count")
-        self.assertTrue(self.blocked(*self.SPENT))
-        self.assertTrue(self.blocked(*self.SPENT, says("passer-by", "NONE", "any news?")))
-        copied = says("passer-by", "NONE", self.NOTE["body"])
-        self.assertFalse(self.blocked(*[copied] * fix_context.UNREAD_RUNS))
+        spent = [note] * fix_context.UNREAD_RUNS
+        self.assertEqual(self.blocked(hold()), (False, 0))
+        self.assertEqual(self.blocked(*spent[1:]), (False, 0))
+        self.assertEqual(self.blocked(*spent[1:], other), (False, 1), "counted apart")
+        self.assertEqual(self.blocked(*spent), (True, 1))
+        self.assertEqual(self.blocked(*spent, says("helper", "NONE", "any news?")), (True, 1))
+        copied = says("passer-by", "NONE", note["body"])
+        self.assertEqual(self.blocked(*[copied] * fix_context.UNREAD_RUNS), (False, 0))
+        self.assertEqual(self.blocked(*spent, read=False), (True, 1), "unread lifts nothing")
+
+    def test_a_newer_verdict_lifts_it(self):
+        note = hold(fix_context.unread_notice({"id": 2}))
+        verdict = {**hold(f"🔎 QA Critic — VERDICT: REQUEST_CHANGES @{'d' * 40}"),
+                   "user": {"login": "agent-bureau-qa-bot[bot]", "type": "Bot"}}
+        spent = [note] * fix_context.UNREAD_RUNS
+        self.assertTrue(self.blocked(verdict, *spent)[0])
+        self.assertFalse(self.blocked(*spent, verdict)[0])
+        self.assertFalse(self.blocked(note, verdict, note, note)[0], "counted since the verdict")
 
     def test_only_a_members_answer_opens_it(self):
+        spent = [hold(fix_context.unread_notice({"id": 2}))] * fix_context.UNREAD_RUNS
         for who, association, may in FIVE_PEOPLE:
             with self.subTest(who=who):
                 self.assertIs(
-                    self.blocked(*self.SPENT, says(who, association, number=9)),
+                    self.blocked(*spent, says(who, association, number=9))[0],
                     may is not True)
-
-    def test_a_thread_that_cannot_be_read_keeps_it_shut(self):
-        self.assertTrue(self.blocked(*self.SPENT, unreadable=True))
 
 
 class ContextTest(unittest.TestCase):
@@ -532,6 +572,17 @@ class SweepTest(unittest.TestCase):
                 self.linear.cmd_comment.assert_not_called()
                 self.linear.cmd_advance.assert_not_called()
 
+    def test_an_answer_left_behind_is_asked_for_again(self):
+        unread = hold(fix_context.unread_notice(says("helper", "x")))
+        thread = [hold(), says("helper", "COLLABORATOR"), unread, hold()]
+        self.sweep(thread)
+        self.assertEqual(self.dispatched, [])
+        note = self.linear.cmd_comment.call_args[0][1]
+        self.assertIn("answer again", note)
+        self.linear.cmd_advance.assert_not_called()
+        self.sweep(thread, told=[note])
+        self.linear.cmd_comment.assert_not_called()
+
     def test_a_newer_unread_answer_over_a_members_asks_to_answer_again(self):
         self.sweep([hold(), says("helper", "COLLABORATOR"),
                     says("unreadable", "NONE", number=9)])
@@ -659,6 +710,17 @@ class LookupTest(unittest.TestCase):
                 self.run_cli([[*waiting, *[note] * before]], self.REFUSES, *self.STOP, code=3)
                 self.assertEqual(fix_context.UNREAD_TAG in self.wrote, posts)
 
+    def test_a_run_that_reads_a_noted_answer_says_it_was_picked_up(self):
+        """Started by hand or by the medic, with no sweep to post the receipt."""
+        note = hold(fix_context.unread_notice(says("helper", "x")))
+        restart = {**hold(f"🔓 {fix_context.RESTART_TAG}: picked up."), "created_at": None}
+        yes = "echo \"$GH_TOKEN $*\" >> \"$WROTE\"; echo '{\"permission\": \"write\"}'\n"
+        for after, posts in (([note], True), ([note, restart], False), ([], False)):
+            with self.subTest(after=len(after)):
+                self.run_cli([[hold(), says("helper", "COLLABORATOR"), *after]], yes, *self.STOP)
+                self.assertEqual("writer-token pr comment 7" in self.wrote, posts)
+                self.assertEqual(fix_context.RESTART_TAG in self.wrote, posts)
+
     def test_a_run_already_going_keeps_to_the_answer_it_read(self):
         raw, _ = self.run_cli(
             [[hold(), says("helper", "COLLABORATOR")], [says("unreadable", "NONE", number=9)]],
@@ -707,6 +769,17 @@ class LookupTest(unittest.TestCase):
                 call = text[text.index(thread):][:260]
                 self.assertEqual("--unread" in call, bool(unread))
                 self.assertIn(unread, call)
+
+
+class CriticBriefTest(unittest.TestCase):
+
+    def test_the_critic_checks_who_wrote_a_linked_decision(self):
+        with open(os.path.join(ROOT, "briefs", "critic.md"), encoding="utf-8") as fh:
+            text = " ".join(fh.read().split())
+        rule = text[text.index("open the linked decision where it is a GitHub comment"):][:900]
+        for word in ("author_association", "OWNER", "MEMBER", "COLLABORATOR",
+                     "collaborators/", "write", "admin", "not checked, ask again"):
+            self.assertIn(word, rule)
 
 
 class BudgetTest(unittest.TestCase):

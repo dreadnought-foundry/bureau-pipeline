@@ -244,7 +244,7 @@ def test_busy_guard_fails_closed_when_the_read_403s(func_name):
                     '[{"number": 48, '
                     '"headRefName": "agent/DRE-1254-uncertainty-disclosure", '
                     '"headRefOid": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", '
-                    '"mergeStateStatus": "DIRTY", "comments": []}]'
+                    '"isCrossRepository": false, "mergeStateStatus": "DIRTY", "comments": []}]'
                 ),
                 stderr="",
             )

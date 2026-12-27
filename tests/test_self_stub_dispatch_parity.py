@@ -107,7 +107,7 @@ def _fake_run_factory(calls: list):
                 stdout=(
                     '[{"number": 103, '
                     '"headRefName": "agent/DRE-2040-something", '
-                    '"mergeStateStatus": "DIRTY"}]'
+                    '"isCrossRepository": false, "mergeStateStatus": "DIRTY"}]'
                 ),
                 stderr="",
             )

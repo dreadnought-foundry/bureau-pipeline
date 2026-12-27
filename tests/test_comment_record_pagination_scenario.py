@@ -261,6 +261,7 @@ def run_shipped_step(body=None, die_at_page: int = 0) -> ShippedStepResult:
             "state": "OPEN",
             "mergeStateStatus": "CLEAN",
             "isDraft": False,
+            "isCrossRepository": False,
             "headRefOid": HEAD,
             "baseRefName": "main",
             "url": f"https://github.com/{REPO}/pull/{PR}",

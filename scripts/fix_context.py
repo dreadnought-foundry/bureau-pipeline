@@ -75,6 +75,7 @@ import argparse
 import json
 import re
 import sys
+from datetime import datetime, timedelta
 from typing import Optional
 
 # The verdict grammar lives in ONE module (DRE-3412): the anchor below reads a
@@ -486,25 +487,19 @@ def _unread_notices(comments, answer: dict, worker_login: str) -> list:
             if _is_worker(c, worker_login) and mark in first_line(c.get("body"))]
 
 
-def last_unread_note(said) -> Optional[int]:
-    """Where the loop said its last note about an answer it could not read, or
-    None. `said` is the thread as (the loop's own?, body), so a listing's
-    comments and a thread's are read the same way."""
+def never_read(comments, worker_login: str) -> bool:
+    """Has the loop said its last note about an answer it could not read?
+    Notes since the newest verdict count, each answer on its own; a newer
+    verdict or a member's newer answer is something new to run on."""
     seen: dict = {}
-    for i, (ours, body) in enumerate(said):
-        m = ours and re.search(rf"{UNREAD_TAG} \(comment (\d+)\)", first_line(body))
+    for i in range(_latest_verdict_index(comments, worker_login) + 1, len(comments)):
+        m = _is_worker(comments[i], worker_login) and re.search(
+            rf"{UNREAD_TAG} \(comment (\d+)\)", first_line(comments[i].get("body")))
         if m:
             seen.setdefault(m[1], []).append(i)
-    return max((at[-1] for at in seen.values() if len(at) >= UNREAD_RUNS), default=None)
-
-
-def answered_since_last_note(comments, worker_login: str) -> bool:
-    """Has a member answered since that last note? A thread that does not show
-    the note answers no: it was not read whole."""
-    last = last_unread_note((_is_worker(c, worker_login), c.get("body")) for c in comments)
-    return last is not None and any(
-        is_decision_body(c.get("body")) and from_member(c) is True
-        for c in comments[last + 1:])
+    last = max((at[-1] for at in seen.values() if len(at) >= UNREAD_RUNS), default=None)
+    return last is not None and not any(
+        is_decision_body(c.get("body")) and from_member(c) for c in comments[last + 1:])
 
 
 #: The loop's reply to an answer whose writer is not a member of the project.
@@ -543,6 +538,60 @@ def unread_runs_spent(comments, answer: dict, worker_login: str) -> bool:
     return len(_unread_notices(comments, answer, worker_login)) >= UNREAD_RUNS
 
 
+#: A restart's receipt this close behind a note is the sweep's word about the
+#: run that wrote the note: it dispatches first and says so second.
+RECEIPT_LAG = timedelta(seconds=60)
+
+
+def _used_or_restarted(comments, answer: dict, worker_login: str) -> bool:
+    """For an answer with a note: did a run that read it report, or was one
+    started since the last note? What a run says after its own note is not a
+    use, until another restart."""
+    def when(c):
+        try:
+            return datetime.fromisoformat(str(c.get("created_at")).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    notes = _unread_notices(comments, answer, worker_login)
+    receipt = _round_receipt_index(comments, worker_login)
+    start = next((i for i, c in enumerate(comments) if c is answer), -1)
+    restarted, noted = False, None
+    for i in range(start + 1, len(comments)):
+        c = comments[i]
+        if i in notes:
+            restarted, noted = False, i
+        elif i == receipt or not _is_worker(c, worker_login):
+            continue
+        elif RESTART_TAG in (c.get("body") or ""):
+            said, at = (when(comments[noted]) if noted is not None else None), when(c)
+            if said is None or at is None or at - said > RECEIPT_LAG:
+                restarted, noted = True, None
+        elif noted is None and _FIX_RUN_REPORT_RE.match(first_line(c.get("body"))):
+            return True
+    return restarted
+
+
+def noted_and_not_restarted(comments, answer: dict, worker_login: str) -> bool:
+    return bool(_unread_notices(comments, answer, worker_login)) and not (
+        _used_or_restarted(comments, answer, worker_login))
+
+
+def picked_up_notice(answer: dict) -> str:
+    return (f"🔓 {RESTART_TAG}: this run has read the answer in comment "
+            f"{answer.get('id')} and goes on with it.")
+
+
+def left_behind(comments, worker_login: str) -> Optional[dict]:
+    """The newest answer, when a run said it could not read it, none has been
+    started on it since, and the loop has moved on to another round: no window
+    holds it any more, so nothing would ever read it."""
+    answer = newest_answer([c for c in comments if _is_human(c)])
+    if not answer or any(c is answer for c in
+                         _humans_in_the_decision_window(comments, worker_login)):
+        return None
+    return answer if noted_and_not_restarted(comments, answer, worker_login) else None
+
+
 def decision_consumed(comments, decision: dict, worker_login: str) -> bool:
     """True when the loop has already moved on `decision`: any worker-bot
     comment newer than it — this sweep's restart receipt, a fix attempt, a
@@ -572,18 +621,7 @@ def decision_consumed(comments, decision: dict, worker_login: str) -> bool:
     # it used, and the sweep asks on the card (`unread_runs_spent`).
     unread = _unread_notices(comments, decision, worker_login)
     if unread and len(unread) < UNREAD_RUNS:
-        restarted, could_not_read = False, False
-        for i in range(at + 1, len(comments)):
-            if i in unread:
-                restarted, could_not_read = False, True
-            elif i == receipt or not _is_worker(comments[i], worker_login):
-                continue
-            elif RESTART_TAG in (comments[i].get("body") or ""):
-                restarted, could_not_read = True, False
-            elif not could_not_read and _FIX_RUN_REPORT_RE.match(
-                    first_line(comments[i].get("body"))):
-                return True
-        return restarted
+        return _used_or_restarted(comments, decision, worker_login)
     return any(
         i != receipt
         and _is_worker(c, worker_login)

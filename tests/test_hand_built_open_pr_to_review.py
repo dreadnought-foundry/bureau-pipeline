@@ -99,6 +99,7 @@ def _pr(number=270, branch=f"agent/{CARD}-grant-id-token-write", draft=False):
         "headRefName": branch,
         "headRefOid": "a" * 40,
         "baseRefName": "main",
+        "isCrossRepository": False,
         "mergeStateStatus": "BLOCKED",
         "isDraft": draft,
         "comments": [],

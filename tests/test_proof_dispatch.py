@@ -1978,6 +1978,7 @@ def record(*verdicts, ident="DRE-5930", opened: float = 2400, head: str = HEAD,
            branch: str | None = None, pr_state: str = "OPEN") -> dict:
     return {"number": 900, "url": f"https://github.com/{REPO}/pull/900",
             "headRefName": branch or f"agent/{ident}-proof-record",
+            "isCrossRepository": False,
             "state": pr_state, "headRefOid": head, "createdAt": _at(opened),
             "files": [{"path": RECORD_PATH, "changeType": "ADDED"}],
             "comments": [{"author": {"login": "agent-bureau-bot"},
@@ -3227,7 +3228,7 @@ def test_carry_the_real_verdict_bound_carries_an_approve_across_a_merge_of_main(
     github = _GitHub(monkeypatch, REPO, _carried_pr(), base="main",
                      compare=CARRY_COMPARE, commits=[APPROVED_AT, MERGED_HEAD])
     pr = proof_dispatch.record_pr("DRE-5930", REPO)
-    assert set(pr) == set(_record_fields())
+    assert set(pr) == {*_record_fields(), "isCrossRepository"}
     assert reconcile.critic_token(pr) == "APPROVE"
     assert reconcile.verdict_bound(pr) is True
     assert [a[1] for a in github.asked] == [
@@ -3259,7 +3260,8 @@ def _rerun_844(monkeypatch, *, compare: dict = PR_844_COMPARE):
     one, card, fetched, holds = _rerun_replay(monkeypatch, doc, rows)
     monkeypatch.setattr(reconcile, "verdict_bound", real)
     repo = "dreadnought-foundry/bureau-pipeline"
-    github = _GitHub(monkeypatch, repo, dict(doc["pr"], baseRefName=PR_844_BASE),
+    github = _GitHub(monkeypatch, repo, dict(doc["pr"], baseRefName=PR_844_BASE,
+                                             isCrossRepository=False),
                      base=PR_844_BASE, compare=compare, commits=PR_844_COMMITS)
     one.find_record = lambda ident: proof_dispatch.record_pr(ident, repo)
     return one, card, github, fetched, holds
@@ -3271,7 +3273,7 @@ def test_carry_the_dre_6364_replay_takes_the_gates_trigger_through_the_real_read
     reason, count = one.rerunning(card)
     assert reason == "re-run after the gate's decline at 5e558c8"
     assert count == "re-run 2 of 2"
-    assert github.listed == [_record_fields()]
+    assert github.listed == [[*_record_fields(), "isCrossRepository"]]
     assert [a[1] for a in github.asked] == [
         "repos/dreadnought-foundry/bureau-pipeline/compare/main..."
         "5e558c8cce360f851862841d829595c6bd5a2bb4",

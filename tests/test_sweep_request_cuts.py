@@ -521,7 +521,7 @@ def _open_pr(identifier: str) -> dict:
     n = int(identifier.split("-")[1])
     return {
         "number": n, "url": f"https://github.com/o/r/pull/{n}",
-        "headRefName": f"agent/{identifier}-work", "state": "OPEN",
+        "isCrossRepository": False, "headRefName": f"agent/{identifier}-work", "state": "OPEN",
         "comments": [], "headRefOid": "0" * 40, "baseRefName": "main",
     }
 

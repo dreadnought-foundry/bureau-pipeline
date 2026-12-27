@@ -59,7 +59,7 @@ PASS_CLOCK = "18:40"
 HOME = "dreadnought-foundry"
 BP = "dreadnought-foundry/bureau-pipeline"
 AB = "dreadnought-foundry/agent-bureau"
-FIELDS = "number,url,headRefName,state,mergedAt,files"
+FIELDS = "number,url,headRefName,state,mergedAt,files,isCrossRepository"
 REDISPATCH = "🧹 Reconcile: card sat in Todo with no run — re-dispatched."
 CEO_RULE = "if the cards are proven with evidence then just approve them"
 
@@ -201,7 +201,7 @@ def contents_answer(path, text):
 
 def merged_pr(repo, number, ident, merged_at, paths):
     return {"number": number, "url": f"https://github.com/{repo}/pull/{number}",
-            "headRefName": f"agent/{ident}-x", "state": "MERGED", "mergedAt": merged_at,
+            "isCrossRepository": False, "headRefName": f"agent/{ident}-x", "state": "MERGED", "mergedAt": merged_at,
             "files": [{"path": p, "additions": 1, "deletions": 0} for p in paths]}
 
 

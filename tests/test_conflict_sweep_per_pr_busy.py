@@ -61,6 +61,7 @@ def _pr(number, status="DIRTY", branch=None):
         "number": number,
         "headRefName": branch or f"agent/DRE-2908-pr-{number}",
         "headRefOid": f"{number:040x}",
+        "isCrossRepository": False,
         "mergeStateStatus": status,
         "comments": [],
     }

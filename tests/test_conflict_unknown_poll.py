@@ -36,6 +36,7 @@ def _pr(number, status, branch=None):
     return {
         "number": number,
         "headRefName": branch or f"agent/DRE-2121-pr-{number}",
+        "isCrossRepository": False,
         "mergeStateStatus": status,
     }
 

@@ -56,6 +56,7 @@ def _pr(number=21, branch="agent/DRE-2180-conflicted", mstate="DIRTY",
         "number": number,
         "headRefName": branch,
         "headRefOid": sha,
+        "isCrossRepository": False,
         "mergeStateStatus": mstate,
         "isDraft": draft,
     }

@@ -2126,10 +2126,10 @@
     },
     {
       "file": "scripts/comment_access.py",
-      "anchor": "fix_context.unread_notice(answer)",
+      "anchor": "\"--repo\", repo, \"--body\", body]",
       "kind": "not-an-act",
-      "means": "A fix run could not read whether an answer's writer is a member of the project, so it did not use the answer and says so on the pull request.",
-      "why": "A REPORT that the run did nothing with the answer, like the no-work notice. It moves no lane, adds or removes no label and dispatches nobody. Its body is written by scripts/fix_context.py, which owns the answer-not-read tag and reads it back, so the answer is not counted as used."
+      "means": "A fix run could not read whether an answer's writer is a member of the project, so it did not use the answer and says so on the pull request. Or a later run did read it, and says that it was picked up.",
+      "why": "A REPORT of what the run read, like the no-work notice. It moves no lane, adds or removes no label and dispatches nobody. Both bodies are written by scripts/fix_context.py, which owns their tags and reads them back to tell whether the answer was used."
     },
     {
       "file": "scripts/reconcile.py",

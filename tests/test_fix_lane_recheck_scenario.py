@@ -181,6 +181,7 @@ def view(**overrides) -> dict:
         "body": "What's new: none", "createdAt": "2026-10-10T03:20:00Z",
         "author": {"is_bot": True, "login": "app/agent-bureau-bot"},
         "url": f"https://github.com/{REPO}/pull/{PR}", "files": [],
+        "isCrossRepository": False,
     }
     record.update(overrides)
     return record

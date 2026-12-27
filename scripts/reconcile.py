@@ -6283,6 +6283,21 @@ def _pull_request_card(identifier: str) -> dict | None:
     return nodes[0] if nodes else None
 
 
+def _answer_never_read(pr: dict) -> bool:
+    """`fix_context.never_read` on the whole thread, read only when the listing
+    shows that many notes. A thread that will not read lifts nothing."""
+    notes = [c for c in pr.get("comments") or [] if is_worker_bot_comment(c)
+             and fix_context.UNREAD_TAG in fix_context.first_line(c.get("body"))]
+    if len(notes) < fix_context.UNREAD_RUNS:
+        return False
+    try:
+        thread = _pr_thread(pr["number"])
+    except Exception as e:  # noqa: BLE001 — any failure is one answer: not read
+        print(f"park-gate: PR #{pr['number']}'s thread could not be read ({type(e).__name__})")
+        return True
+    return not thread or fix_context.never_read(thread, WORKER_REST_LOGIN)
+
+
 def fix_dispatch_blocked(pr: dict, *, red_checks=()) -> bool:
     """True when the PR's card is human-parked and the caller must NOT
     dispatch agent-fix for it. A ref with no card (repair/*, experiments)
@@ -6310,11 +6325,7 @@ def fix_dispatch_blocked(pr: dict, *, red_checks=()) -> bool:
             f"{', '.join(red_checks)} — the fix agent has it, for the check only "
             "(DRE-6571)"
         )
-    # The listing shows the note, and only the thread shows who answered since.
-    if fix_context.last_unread_note(
-            (is_worker_bot_comment(c), c.get("body")) for c in pr.get("comments") or []
-    ) is not None and not fix_context.answered_since_last_note(
-            _pr_thread(pr["number"]), WORKER_REST_LOGIN):
+    if _answer_never_read(pr):
         print(
             f"park-gate: PR #{pr['number']} has an answer no fix run could read, "
             "and the card asks for it again — not dispatching agent-fix"
@@ -6355,24 +6366,30 @@ def pr_for(identifier: str) -> dict | None:
     # isDraft: the review lane nudges no draft (DRE-6423).
     # author: a draft the worker bot opened and no run owns is marked ready
     # (DRE-11613); a person's draft is left alone.
-    fields = "number,url,headRefName,state,comments,headRefOid,baseRefName,isDraft,author"
+    # isCrossRepository: only our own pull request is the card's.
+    fields = ("number,url,headRefName,state,comments,headRefOid,baseRefName,isDraft,author,"
+              "isCrossRepository")
 
     def newest_match(out: str) -> dict | None:
-        return card_pr.newest([
-            pr for pr in json.loads(out or "[]")
-            if card_pr.matches_card(pr.get("headRefName"), identifier)
-        ])
+        try:
+            return card_pr.newest([
+                pr for pr in json.loads(out or "[]")
+                if card_pr.matches_card(pr.get("headRefName"), identifier) and card_pr.ours(pr)
+            ])
+        except card_pr.PrLookupError as e:
+            raise ReconcileReadError(f"{identifier}: {e}") from e
 
-    found = newest_match(gh_read(
+    searched = gh_read(
         "pr", "list", "--repo", REPO, "--state", "all", "--limit", "30",
         "--search", f"head:agent/{identifier}", "--json", fields,
-    ))
-    if found:
-        return found
-    return newest_match(gh_read(
+    )
+    found = newest_match(searched) or newest_match(gh_read(
         "pr", "list", "--repo", REPO, "--state", "all", "--limit", "100",
         "--json", fields,
     ))
+    if found is None and card_pr.full(json.loads(searched or "[]")):
+        raise ReconcileReadError(f"{identifier}: the listing is full and holds none of ours")
+    return found
 
 
 def agent_run_alive(identifier: str) -> bool:
@@ -13381,11 +13398,11 @@ def unstick_conflicts() -> None:
         # statusCheckRollup since DRE-10898: a BEHIND, red one is asked the
         # drawing reader.
         "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft,comments,"
-                  "baseRefName,statusCheckRollup",
+                  "baseRefName,statusCheckRollup,isCrossRepository",
     ) or "[]")
     pending = []  # agent PRs whose mergeable GitHub hasn't computed yet
     for pr in prs:
-        if not card_branch(pr["headRefName"]):
+        if not card_branch(pr["headRefName"]) or card_pr.whose(pr) != card_pr.OURS:
             continue
         status = pr.get("mergeStateStatus")
         if status == "UNKNOWN":
@@ -14486,7 +14503,7 @@ def retrigger_dead_heads() -> None:
         if not card_branch(pr["headRefName"]):
             continue
         read += 1
-        if pr.get("isCrossRepository") is not False:
+        if card_pr.whose(pr) != card_pr.OURS:
             other += 1  # read only our own pull requests; unsaid is not ours
             continue
         if pr.get("mergeStateStatus") == "DIRTY":
@@ -17177,7 +17194,7 @@ def _merge_sets(state: str, most: int, fields: str) -> list[dict]:
         "--limit", str(most), "--json", f"{fields},author,isCrossRepository") or "[]")
     if not isinstance(listed, list):
         raise ValueError(f"the listing is {type(listed).__name__}, not a list")
-    return [pr for pr in listed if pr["isCrossRepository"] is False
+    return [pr for pr in listed if card_pr.whose(pr) == card_pr.OURS
             and (pr["author"] or {}).get("login") == f"app/{QA_BOT_LOGIN}"]
 
 
@@ -17739,7 +17756,10 @@ def restart_answered_blockers() -> None:
         decision = fix_context.operator_decision(thread, WORKER_REST_LOGIN)
         if decision is None:
             unread = fix_context.unread_decision(thread, WORKER_REST_LOGIN)
-            if unread is None:
+            behind = fix_context.left_behind(thread, WORKER_REST_LOGIN)
+            if unread is None and behind:
+                _say_answer_not_read(pr, behind, again=True)
+            elif unread is None:
                 _report_decision_near_miss(pr, thread)
                 _report_refused_answer(pr, thread)
             elif fix_context.unread_runs_spent(thread, unread, WORKER_REST_LOGIN):

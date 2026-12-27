@@ -134,6 +134,7 @@ def pr_payload(comments, *, head: str = HEAD, merge_state: str = "BLOCKED",
         "number": number,
         "headRefName": branch,
         "headRefOid": head,
+        "isCrossRepository": False,
         "mergeStateStatus": merge_state,
         "comments": list(comments),
     }

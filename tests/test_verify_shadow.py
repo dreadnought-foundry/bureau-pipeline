@@ -178,6 +178,9 @@ def _steps() -> list[dict]:
     return _doc()["jobs"]["verify"]["steps"]
 
 
+OWN_PULL_REQUESTS = "Read only our own pull requests"
+
+
 def _keyed(steps: list[dict]) -> list[tuple[str, dict]]:
     """(key, step): the name, or `uses#ordinal` for an unnamed step."""
     out, seen = [], {}
@@ -458,8 +461,17 @@ class NoNewInputIsTodaysRunTest(unittest.TestCase):
         self.assertTrue(added, "the shadow steps are missing")
         for key, step in added:
             self.assertIn("if", step, f"{key}: a new step with no `if:` always runs")
+            if key == OWN_PULL_REQUESTS:
+                continue  # it reads a hand run's own number too — the next test
             for axes in _matrix():
                 self.assertFalse(_cond(step["if"], _ctx(**axes)), (key, axes))
+
+    def test_a_run_started_by_hand_reads_only_our_own_pull_requests(self):
+        step = dict(_keyed(_steps()))[OWN_PULL_REQUESTS]
+        for event, runs in (("workflow_dispatch", True), ("pull_request", False)):
+            ctx = _ctx()
+            ctx["github"] = {**ctx.get("github", {}), "event_name": event}
+            self.assertIs(bool(_cond(step["if"], ctx)), runs, event)
 
     def test_the_select_model_step_is_byte_for_byte_mains(self):
         step = _step("model")

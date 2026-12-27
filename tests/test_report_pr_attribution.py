@@ -85,7 +85,7 @@ class PredicateRefusesMisattributionTest(unittest.TestCase):
     STRANGER = {
         "number": 1366,
         "url": "https://github.com/o/r/pull/1366",
-        "headRefName": "agent/DRE-1366-someone-elses-card",
+        "isCrossRepository": False, "headRefName": "agent/DRE-1366-someone-elses-card",
         "state": "OPEN",
     }
 
