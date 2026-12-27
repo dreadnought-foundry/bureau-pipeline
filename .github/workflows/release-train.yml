@@ -726,6 +726,10 @@ jobs:
           # environment to the surface script, which owns the Expo calls.
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID }}
+          # Releases install their packages fresh (DRE-13610). Here and not on
+          # the job, whose own `env:` does not know `runner.temp`.
+          PIP_CACHE_DIR: ${{ runner.temp }}/release-cache/pip
+          npm_config_cache: ${{ runner.temp }}/release-cache/npm
           # Through env, never interpolated into the shell line (tests.yml).
           SURFACE: ${{ matrix.surface }}
           PLAN_SHA: ${{ matrix.sha }}
