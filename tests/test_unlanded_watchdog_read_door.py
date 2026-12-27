@@ -71,7 +71,8 @@ def _fake_gh(branches: dict[str, str], pr_refs=()):
     unless its name is in `pr_refs`."""
     def gh(*args):
         if args[:2] == ("pr", "list"):
-            return json.dumps([{"headRefName": r} for r in pr_refs])
+            return json.dumps([{"number": n, "headRefName": r, "isCrossRepository": False}
+                               for n, r in enumerate(pr_refs, 1)])
         path = args[1]
         if path == f"repos/{reconcile.REPO}":
             return "main"
