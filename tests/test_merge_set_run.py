@@ -598,12 +598,42 @@ def test_the_direct_move_is_tried_first_and_nothing_else_follows_it(hub, gate):
     assert hub.wrote("PUT", f"pulls/{pull}/merge") == [] and hub.wrote("POST", "ready") == []
 
 
-def test_a_locked_main_works_under_any_name(hub, gate):
-    """The set's subject and its pull request both follow the branch it was made for."""
-    pull, tip, _ = locked(hub, gate, 3)
-    assert hub.pulls[pull]["base"]["ref"] == "main"
-    land(hub, gate, pull)
-    assert hub.wrote("PATCH", "git/refs/heads/main") == [{"sha": tip, "force": False}]
+class Renamed:
+    """The same Hub for a project whose main branch is `team/main`."""
+
+    def __init__(self, hub):
+        self.hub, self.asked = hub, []
+
+    def _path(self, path):
+        self.asked.append(path)
+        assert "heads/main" not in path, path
+        return path.replace("heads/team/main", "heads/main")
+
+    def get(self, path):
+        return self.hub.get(self._path(path))
+
+    def send(self, method, path, body):
+        if (body or {}).get("base") == "team/main" and path.endswith("/merges"):
+            raise AssertionError("a member is merged onto the set's branch, never main")
+        answer = self.hub.send(method, self._path(path), body)
+        return answer
+
+
+def test_it_lands_where_the_main_branch_has_another_name(hub, gate):
+    for n in (9, 3):
+        hub.pull(n)
+        hub.pulls[n]["base"]["ref"] = "team/main"
+    hub.locked, github = True, Renamed(hub)
+    other = run.Sets(repo=REPO, base="team/main", qa_login=QA, declaration=ON, github=github,
+                     gate=gate, clear=lambda number, head: True, now=lambda: NOW,
+                     pause=lambda s: None)
+    answer = other.form(9, hub.pulls[9]["head"]["sha"])
+    pull = answer["pull"]
+    tip = hub.pulls[pull]["head"]["sha"]
+    hub.checks[tip] = GREEN
+    assert hub.pulls[pull]["base"]["ref"] == "team/main"
+    assert other.land(pull)["set"] == "landed" and gate.finished == [9, 3]
+    assert any("heads/team/main" in path for path in github.asked)
 
 
 @pytest.mark.parametrize("step", ["ready", "merge"])
