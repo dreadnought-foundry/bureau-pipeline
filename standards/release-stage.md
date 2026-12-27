@@ -62,7 +62,7 @@ malformed, or a read that failed. Every doubt reads `live`, the full gate.
   verdict for an earlier head, or none, is not waited for: the Verifier checks
   a head after the critic approves it.
 - **The critic still reviews every pull request**, often after the merge. The
-  findings of a merged one become a follow-up card that blocks nothing.
+  findings of a merged one become one follow-up card that blocks nothing.
 - **CI runs only the suites a pull request's paths can reach**, keeping the
   cross-checks where one area's files gate another's.
 - **A red `main` names the merge that broke it and its author.**
