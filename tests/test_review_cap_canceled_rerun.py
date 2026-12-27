@@ -361,6 +361,24 @@ class TestReplayOneRerunsAtTheCap:
         board.nudge.assert_not_called()
         assert reconcile._write_failures == []
 
+    @pytest.mark.parametrize("attempt, log, now, dispatched, asked", [
+        (3, "lost", HEAD, (CI_RUN,), True), (2, None, HEAD, (CI_RUN,), True),
+        (1, "lost", HEAD, (CI_RUN, VERIFY_RUN), False),
+        (1, "lost", "f" * 40, (), False), (1, "lost", "", (), False),
+        (3, "a real crash", HEAD, (CI_RUN, VERIFY_RUN), False)])
+    def test_the_verify_run(
+            self, monkeypatch, attempt, log, now, dispatched, asked):
+        """DRE-13625."""
+        import credential_rotation
+
+        text = f"j\ts\t2026-11-03T22:06:00Z {credential_rotation.log_line()}\n" if log == "lost" else log
+        monkeypatch.setattr(reconcile, "_failed_log", lambda run_id: text)
+        monkeypatch.setattr(reconcile, "_head_now", lambda pr: now)
+        board, github = _Board(), _GitHub(listing=_listing(attempt=attempt))
+        posted = board.sweep(_pr(), github)
+        assert github.dispatched == _reruns(*dispatched)
+        assert bool(_questions(posted)) is asked
+
     def test_a_second_pass_with_both_runs_going_writes_nothing(self):
         board, github = _Board(), _GitHub()
         pr = _pr()

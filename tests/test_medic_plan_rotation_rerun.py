@@ -560,6 +560,8 @@ def run_retry_job(*, workflow="Agent Plan", attempt="2", rule=RULE, view='{"atte
         "github.event.workflow_run.run_attempt": attempt,
         "github.event.workflow_run.name": workflow,
         "github.event.workflow_run.html_url": RUN_URL,
+        "github.event.workflow_run.head_sha": "a" * 40,
+        "github.event.workflow_run.head_branch": "main",
         "needs.classify.outputs.card": EPIC,
         "needs.classify.outputs.rule": rule,
         "secrets.LINEAR_API_KEY": "test-linear-key",
@@ -705,6 +707,7 @@ class TheDiagnosisStandsDownTest(unittest.TestCase):
             "needs.classify.outputs.rule != 'refused-by-design' && "
             "needs.classify.outputs.rule != 'superseded-on-default' && "
             f"needs.classify.outputs.rule != '{RULE}' && "
+            "needs.classify.outputs.rule != 'review-sign-in-lost' && "
             "needs.classify.outputs.limit != 'true'",
             gate)
         for rule in ("none", "", "out-of-memory-first-kill"):

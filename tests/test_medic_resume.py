@@ -210,6 +210,7 @@ class TheDiagnoseGateIsUnchangedTest(unittest.TestCase):
             "needs.classify.outputs.rule != 'superseded-on-default' && "
             # DRE-9487: a credential-rotation rerun is already re-running.
             "needs.classify.outputs.rule != 'credential-rotation-rerun' && "
+            "needs.classify.outputs.rule != 'review-sign-in-lost' && "
             "needs.classify.outputs.limit != 'true'",
             " ".join(_jobs()["diagnose"]["if"].split()))
 

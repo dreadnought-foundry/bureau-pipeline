@@ -306,7 +306,8 @@ class TheFactsAreRecordedTest(unittest.TestCase):
         "always() && !cancelled() && steps.install_claude.outcome == 'success' "
         "&& steps.decide.outputs.review == 'true' && "
         "steps.size.outputs.strategy != 'oversized' && "
-        "steps.gate1.outputs.real != 'true'"
+        "steps.gate1.outputs.real != 'true' && "
+        "steps.gate1.outputs.rotation != 'true'"  # DRE-13625
     )
 
     def test_each_stamp_carries_its_attempts_if(self):
