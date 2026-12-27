@@ -87,14 +87,18 @@ set -e
 #
 # The verdict line. On a real verdict the comment's first line is
 #
-#   🔎 QA Critic — VERDICT: <X>[ cause:<tag>] @<reviewed-sha>[ content:<id>]
+#   🔎 QA Critic — VERDICT: <X>[ cause:<tag>[ serious:<yes|no>]] @<reviewed-sha>[ content:<id>]
 #
 # `head -1` of this comment is what merge_gate's `VERDICT:` match,
 # verdict_content.py's end-anchored `content:` read and the cause tag's
 # readers all parse, so nothing is ever appended to it. `cause:` comes on a
 # REQUEST_CHANGES line from the critic's own first line, and sits before the
 # sha. `content:` is there when the reviewed commit's three-dot diff could be
-# hashed, and stays last. Every footer goes below the body.
+# hashed, and stays last. Every footer goes below the body. `serious:` stays
+# only in a prelaunch repo, on an ordinary agent/ branch: serious_word.py takes
+# it off the verdict file anywhere else, before the line is composed
+# (DRE-13702). A word that was posted is written to the step's outputs as
+# `serious=<word>` for publish_review_check.py.
 #
 # Inputs. Every one arrives in the environment and is read as data: an env
 # var expands to its value and is never re-parsed, so a value holding
@@ -362,6 +366,13 @@ if [ "${A2_OUTCOME:-}" = "unknown" ] && [ -n "$A2_SECS" ] && [ "$A2_SECS" -gt 60
 fi
 if [ "$REAL" = "true" ]; then
   # Branch 3, a real verdict, bound to its head (the verdict line).
+  SERIOUS=$(python3 "$PIPELINE_DIR"/scripts/serious_word.py settle \
+    --repo "$REPO" --pr "$PR" --verdict-file /tmp/qa-verdict.md | awk -F= '/^serious=/ { print $2 }') || SERIOUS=""
+  # No word confirmed, the script not starting included: none is posted.
+  if [ -z "$SERIOUS" ] && grep -qE '^[[:blank:]]*VERDICT:.*serious:' /tmp/qa-verdict.md; then
+    sed -E '/^[[:blank:]]*VERDICT:/s/[[:blank:]]*serious:[^[:space:]]*//g' /tmp/qa-verdict.md > /tmp/qa-verdict.bare \
+      && cat /tmp/qa-verdict.bare > /tmp/qa-verdict.md
+  fi
   { echo "🔎 QA Critic — $(head -1 /tmp/qa-verdict.md) @${REVIEWED_SHA}${CONTENT_ID:+ content:$CONTENT_ID}"; echo; tail -n +2 /tmp/qa-verdict.md; } > /tmp/qa-comment.md
   # The description footer, below the body, never on the parsed line.
   BODY_EDITED=$(gh api graphql -f query='query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){lastEditedAt}}}' \
@@ -567,10 +578,16 @@ if [ -n "${PRIVATE_CASE+set}" ]; then
   fi
 fi
 # Tried four times: the merge gate reads this comment.
+POSTED=""
 for i in 1 2 3 4; do
-  gh pr comment "$PR" --body-file /tmp/qa-comment.md && break
+  gh pr comment "$PR" --body-file /tmp/qa-comment.md && { POSTED=true; break; }
   echo "comment attempt $i failed; retrying in $((i*10))s"; sleep $((i*10))
 done
+# The word that was posted, for the review check (DRE-13702): never one from a
+# comment that was held or did not go up.
+if [ -n "${SERIOUS:-}" ] && [ -z "$HELD" ] && [ -n "$POSTED" ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
+  echo "serious=$SERIOUS" >> "$GITHUB_OUTPUT"
+fi
 # The card's copy names the model; the pull request's stays byte-identical.
 if [ -n "$CARD" ] && [ "$PRIVATE" = no ]; then
   { cat /tmp/qa-comment.md
