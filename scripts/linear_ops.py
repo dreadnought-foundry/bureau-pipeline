@@ -3419,7 +3419,7 @@ def join_parts(records: list[dict]) -> list[dict]:
     A series is the pipeline's own parts 1 to n of one n, in thread order;
     comments between them stay where they are, and a part anybody else wrote
     is a comment like any other. A whole series is ONE record: the first
-    part's, with the whole text as its body.
+    part's, with the whole text as its body and `joined_parts` (n).
 
     A series with a part missing is never joined. Its parts stay as they are,
     each under its header line, so none of them reads as the thing they were
@@ -3462,7 +3462,8 @@ def join_parts(records: list[dict]) -> list[dict]:
             first.update(missing_parts=missing, of_parts=found["n"],
                          opening=chunks.get(1, ""))
             continue
-        first["body"] = _join_chunks([chunks[i] for i in sorted(chunks)])
+        first.update(body=_join_chunks([chunks[i] for i in sorted(chunks)]),
+                     joined_parts=found["n"])
         for at in places[1:]:
             out[at] = None
     return [record for record in out if record is not None]
@@ -3470,9 +3471,12 @@ def join_parts(records: list[dict]) -> list[dict]:
 
 def parts_missing(record: dict) -> str | None:
     """What is missing of the series `record` opens, in words, or None when
-    `join_parts` found nothing missing."""
+    `join_parts` found nothing missing. A reader that knows what the joined
+    text has to hold says its own finding under `miscounted`."""
     if "missing_parts" not in record:
         return None
+    if record.get("miscounted"):
+        return record["miscounted"]
     n, missing = record["of_parts"], record["missing_parts"]
     if not missing:
         return f"its {n} parts are mixed with another note's"

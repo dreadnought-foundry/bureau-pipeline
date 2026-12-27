@@ -3086,7 +3086,7 @@ def accepted_draft(lops, identifier: str,
     issue = (lops.gql(DESCRIPTION_QUERY, {"id": identifier})
              or {}).get("issue") or {}
     previous = issue.get("description") or ""
-    records = join_parts(lops.comment_records(identifier, whole_thread=True))
+    records = join_lists(lops.comment_records(identifier, whole_thread=True))
     if pid:
         resumed = resumed_draft(records, pid, previous)
         if resumed:
@@ -3190,7 +3190,7 @@ def post_proposal(lops, card: str, proposal: dict,
               "(a proposal of 0 cards is not a decision)")
         return False
     if records is None:
-        records = join_parts(lops.comment_records(card))
+        records = join_lists(lops.comment_records(card))
     if already_proposed(proposal, records):
         print(f"proposal {proposal['id']} is already on {card} — not posting again")
         return False
@@ -4670,12 +4670,12 @@ def decision_records(lops, card: str, *, whole_thread: bool = False) -> list[dic
     CEO's decisions are taken from. The window read is asked for exactly as
     it always was, so a caller's reader sees the same call it did before.
 
-    A comment posted in parts is one record again (`linear_ops.join_parts`,
+    A comment posted in parts is one record again (`join_lists`,
     DRE-13232) before anything reads it. Vouching comes first: who wrote a
     comment is asked of every part."""
     raw = (lops.comment_records(card, whole_thread=True) if whole_thread
            else lops.comment_records(card))
-    return join_parts(vouch(raw, card=card))
+    return join_lists(vouch(raw, card=card))
 
 
 def read_decisions(records: list[dict]) -> dict:
@@ -5841,6 +5841,34 @@ def _marker_why(mark: dict) -> str:
     return f"{why} — {mark['reason']}" if mark.get("reason") else why
 
 
+#: The opening sentence's own count: every card on the Planning and Cancel lists.
+_CARDS_LINE = re.compile(r"^(\d+)[ \t]+cards?[ \t]+of[ \t]+\d+[ \t]+in[ \t]+.+?[ \t]+are proposed", re.M)
+
+
+def join_lists(records: list[dict]) -> list[dict]:
+    """`linear_ops.join_parts`, and a proposal it joined has to hold as many
+    cards as its opening sentence says (DRE-13232). One that does not is read
+    as a series with a part missing is: another list's part stands in it, or a
+    row was lost on the way. A proposal in one comment is not counted."""
+    out = join_parts(records)
+    for record in out:
+        n = record.get("joined_parts")
+        parsed = parse_proposal_comment(record["body"]) if n else None
+        if parsed is None:
+            continue
+        said = _CARDS_LINE.search(record["body"])
+        read = len(parsed["batch"]) + len(parsed["cancel"])
+        if said and int(said.group(1)) == read:
+            continue
+        text = record["body"]
+        record.update(
+            body=f"{linear_ops.PART_HEADER.format(i=1, n=n)}\n{text}",
+            missing_parts=[], of_parts=n, opening=text,
+            miscounted=(f"it says {said.group(1)} cards and {read} can be read"
+                        if said else "it does not say how many cards it holds"))
+    return out
+
+
 def broken_proposal(pid: str, records: list[dict]) -> str | None:
     """What is missing of the proposal `pid`, when it was posted in parts and
     not all of them are on the card, or None."""
@@ -5865,8 +5893,9 @@ def unreadable_newest(records: list[dict], lane: str) -> str | None:
     (DRE-13232). An older one is never the answer in its place: a caller that
     gets a sentence here moves nothing.
 
-    Unreadable is a series with a part missing (`linear_ops.join_parts`) and
-    no whole proposal for the lane after it. One whose part 1 is missing says
+    Unreadable is a series `join_lists` could not put together, and no whole
+    proposal of the pipeline's own for the lane after it: a list any other
+    account posted lifts nothing. One whose part 1 is missing says
     neither its id nor its lane, so it counts, named by when it was posted.
     One that opens as anything else, or names another lane, does not; nor
     does a second posting of a list that is on the card whole."""
@@ -5874,7 +5903,7 @@ def unreadable_newest(records: list[dict], lane: str) -> str | None:
     for record in records:
         parsed = parse_proposal_comment(record.get("body"))
         if parsed:
-            if parsed["lane"] == lane:
+            if parsed["lane"] == lane and record.get("authored_by_pipeline"):
                 whole.add(parsed["id"])
                 why = None
             continue
@@ -6827,7 +6856,7 @@ def _drafts_to_post(lops, proposal: dict) -> list[dict]:
             bureau_read.note_fallback("cards", held.reason)
             found = door_reads.linear_cards([row["identifier"]], comments=1, lops=lops)
         issue = found[0] if found else {}
-        standing = standing_draft(join_parts(
+        standing = standing_draft(join_lists(
                                       lops.comment_records(row["identifier"])),
                                   body_digest(issue.get("description")))
         if standing is None:
