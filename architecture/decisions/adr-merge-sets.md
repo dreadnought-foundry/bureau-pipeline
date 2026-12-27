@@ -148,7 +148,13 @@ a protection asks for a pull request. So:
 3. That leaves one merge commit on `main` whose files are the tested ones, because the set
    was made on `main`'s last commit. The members' own merges are below it.
 4. If GitHub refuses that too, the set is dropped, GitHub's own words are in the note, and
-   the members go on one by one. Nothing stays stuck, and the same set isn't tried again.
+   the members go on one by one, each alone at its commit. Nothing stays stuck, and none of
+   them is tested in a set again before a new commit.
+
+**A protection that asks for an approving review, or for a check that never runs on a set's
+draft (the critic's, the verifier's), refuses every set.** Do not switch sets on there. In a
+real repo, turn the protection on first, with an up-to-date branch asked for, see one
+ordinary pull request merge, and only then switch sets on.
 
 `main` can move between the last read and the merge. GitHub compares the set's commit and
 not `main`'s, so the set would land beside a change it was not tested with. The gate says so
@@ -164,7 +170,8 @@ critic doesn't review the set's own pull request: every member had its own revie
 
 What the trial must show on a protected `main`: the merge happens at exactly the tested
 commit, every member shows as merged, each card closes once, and `main`'s own checks pass.
-Then, on purpose, move `main` right before the merge.
+Then somebody moves `main` on purpose, right before the merge. That is the one move by hand
+in this trial.
 
 ## The trial, before any repo switches sets on
 

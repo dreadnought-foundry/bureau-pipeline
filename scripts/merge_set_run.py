@@ -9,7 +9,8 @@ calls it at two points, and only where the repo switches sets on:
           `bot/merge-set` and open it as a draft pull request, whose checks are the
           test.
     land  The gate woke for a set's own pull request. Green moves `main` up to
-          exactly the commit that was tested. Red tests the first half again.
+          exactly the commit that was tested, or merges the set's own pull request
+          at it where `main` is protected. Red tests the first half again.
           Anything that changed since the test takes the set apart. A set that
           landed in a run that stopped too soon is finished here too.
 
@@ -70,6 +71,9 @@ LEFT_OUT = "🧪 Merge gate: left out of a set @"
 #: How many that have not asked for their turn the gate is run for, to fill one set. Each is
 #: a whole run of the gate's own script.
 MOST_ASKED = 6
+#: How long forming may take before nobody else is asked. The set is made of those found, so
+#: the gate's own time limit never ends a run that holds the slot and has made nothing.
+FORM_SECONDS = 180
 #: The set's own record, on its own pull request: the commit the gate made, then that it
 #: is landing, then each member finished, then that nothing is left.
 MADE = "🧪 Merge gate: made this set @"
@@ -136,8 +140,11 @@ class GitHub:
         except (OSError, subprocess.SubprocessError) as e:
             raise GitHubError(0, f"gh did not answer for {path}: {e}") from e
         if done.returncode != 0:
-            found = _STATUS.search(done.stderr or "")
-            said = _line(_STATUS.sub("", (done.stderr or "").partition("\n")[0])).removeprefix("gh: ")
+            # All of what GitHub said: a rule's reason comes below its first line. A hint
+            # is `gh`'s own.
+            words = re.split(r"(?m)^hint:", done.stderr or "", maxsplit=1)[0]
+            found = _STATUS.search(words)
+            said = _line(_STATUS.sub("", words)).removeprefix("gh: ")
             raise GitHubError(int(found.group(1)) if found else 0,
                               f"{path} failed" + (f": {said}" if said else ""))
         if not done.stdout.strip():
@@ -439,6 +446,7 @@ class Sets:
             return {"set": "none", "reason": f"no set was made: {_line(e)}"}
 
     def _form(self, leader: int, head: str) -> dict:
+        started = self.now()
         pulls = [p for p in self._all("pulls?state=open")
                  if p["base"]["ref"] == self.base and self._same_repo(p)]
         first = next((p for p in pulls if p["number"] == leader), None)
@@ -473,7 +481,7 @@ class Sets:
         waiting = [self._candidate(p) for _, _, p in line]
         chosen = self._choose(lead, waiting)
         if len(chosen) < self.size:
-            ready = self._ready(chosen, [p for _, _, p in unasked])
+            ready = self._ready(chosen, [p for _, _, p in unasked], started)
             if ready:
                 chosen = self._choose(lead, waiting + ready)
         by_number = {p["number"]: p for p in pulls}
@@ -483,14 +491,16 @@ class Sets:
         named = self.declaration.get("order_sensitive_paths") or []
         return tuple(f for f in named if isinstance(f, str) and f)
 
-    def _ready(self, chosen: list[Candidate], unasked: list[dict]) -> list[Candidate]:
+    def _ready(self, chosen: list[Candidate], unasked: list[dict],
+               started: datetime) -> list[Candidate]:
         """Those that fill the set and have not asked for their turn yet (DRE-13521), the
         approved first. The gate's own script decides on each, as it does at the landing, so
         one it holds never joins and costs the others their run."""
         found: list[Candidate] = []
         asked = 0
         for pull in unasked:
-            if len(chosen) + len(found) >= self.size or asked >= MOST_ASKED:
+            if len(chosen) + len(found) >= self.size or asked >= MOST_ASKED or (
+                    self.now() - started).total_seconds() >= FORM_SECONDS:
                 break
             if not pull["head"]["ref"].startswith(merge_set.CARD_PREFIX):
                 continue
@@ -699,6 +709,9 @@ class Sets:
                 self._go_alone(members[0], why)
                 return self._drop(pull, why.rstrip("."), members[1:])
             return {"set": "waiting", "reason": "its checks have not all finished"}
+        if state == "canceled":
+            named = ", ".join(f"`{_line(n).replace('`', '')}`" for n in red)
+            return self._drop(pull, f"{named} was canceled and none failed", members)
         if state == "red":
             return self._split(pull, members, red)
         missed = self._not_run(tip, members)
@@ -735,8 +748,9 @@ class Sets:
         return (check.get("name"), (check.get("app") or {}).get("slug"), path) in REVIEW_CHECKS
 
     def _checks(self, sha: str) -> tuple[str, list]:
-        """`green`, `red` with the names that failed, or `waiting`. Green is the gate's own
-        reading (`merge_gate.precheck`). Red waits for every check, so the note names all."""
+        """`green`, `red` with the names that failed, `canceled` with the names when nothing
+        failed, or `waiting`. Green is the gate's own reading (`merge_gate.precheck`). Red
+        waits for every check, so the note names all."""
         checks, runs = self._reports(sha)
         if merge_gate.precheck(checks, runs) is None:
             return "green", []
@@ -744,8 +758,13 @@ class Sets:
         if not counted or merge_gate.unfinished_runs(runs) or any(
                 c.get("status") != "completed" for c in counted):
             return "waiting", []
-        return "red", sorted({c.get("name") or "a check" for c in counted
-                              if (c.get("conclusion") or "") not in merge_gate.GREEN_CONCLUSIONS})
+        ended = [(c.get("name") or "a check", c.get("conclusion") or "") for c in counted
+                 if (c.get("conclusion") or "") not in merge_gate.GREEN_CONCLUSIONS]
+        # A canceled check is unknown, not red (canceled_check.py).
+        failed = sorted({name for name, how in ended if how != "cancelled"})
+        if ended and not failed:
+            return "canceled", sorted({name for name, _ in ended})
+        return "red", failed
 
     def _waited_for(self, sha: str) -> str:
         """The checks that have not finished, by name, for the note that ends the wait."""
@@ -910,11 +929,15 @@ class Sets:
             refused = at == tested_on
             if refused and self._starts_late(tip):
                 return {"set": "waiting", "reason": "a check started when it was marked ready"}
-            if refused:
-                self._go_alone(members[0], "GitHub would not merge its tested set.")
+            # A rule's refusal would meet the next set of them too, so none shares again at
+            # this commit. Any other error, such as no answer, sends only the leader alone.
+            alone = members if refused and e.status in (405, 422) else (
+                members[:1] if refused else [])
+            for one in alone:
+                self._go_alone(one, f"GitHub would not merge its tested set: {_line(e)}.")
             if refused or not self._on_main(tip, at):
                 return self._drop(pull, f"GitHub refused the merge: {_line(e)}",
-                                  members[1:] if refused else members)
+                                  [m for m in members if m not in alone])
         self._say_what_it_joined(number, tip, tested_on)
         return self._finish(pull, members, tip)
 
