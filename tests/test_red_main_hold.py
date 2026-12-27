@@ -68,9 +68,10 @@ def check(name, suite, conclusion="success", status="completed"):
             "check_suite": {"id": suite}}
 
 
-def pull(number, ref, base="main"):
-    return {"number": number, "state": "open", "head": {"ref": ref, "sha": OTHER},
-            "base": {"ref": base}}
+def pull(number, ref, base="main", repo=REPO):
+    return {"number": number, "state": "open",
+            "head": {"ref": ref, "sha": OTHER, "repo": repo and {"full_name": repo}},
+            "base": {"ref": base, "repo": {"full_name": REPO}}}
 
 
 # `main` as a push left it: one CI run, every check green.
@@ -250,6 +251,32 @@ class TestARepairInFlight:
         gh(RED_CHECKS, GREEN_RUNS, pulls=[pull(77, f"repair/DRE-1-{HEAD[:12]}")])
         monkeypatch.setattr(red_main_repair, "_sha_record_re",
                             lambda sha: __import__("re").compile(r"^$never"))
+        assert read().main == "unrepaired"
+
+    @pytest.mark.parametrize("repo", ["someone/else", None])
+    def test_another_repair_pull_request_is_not_the_repair(self, gh, repo):
+        gh(RED_CHECKS, GREEN_RUNS, pulls=[pull(77, f"repair/{HEAD}", repo=repo)])
+        state = read()
+        assert (state.main, state.repair) == ("unrepaired", "none")
+
+    def test_ours_is_found_behind_another(self, gh):
+        ref = f"repair/{HEAD}"
+        gh(RED_CHECKS, GREEN_RUNS, pulls=[pull(78, ref, repo="someone/else"), pull(77, ref)])
+        state = read()
+        assert (state.main, state.repair) == ("red", "#77")
+
+    def test_one_that_does_not_say_is_unknown(self, gh):
+        unsaid = pull(77, f"repair/{HEAD}")
+        del unsaid["head"]["repo"]
+        gh(RED_CHECKS, GREEN_RUNS, pulls=[unsaid])
+        state = read()
+        assert (state.main, state.sha, state.repair) == ("unknown", HEAD, "none")
+        assert "#77" in state.reason
+
+    def test_another_branch_that_does_not_say_changes_nothing(self, gh):
+        unsaid = pull(77, "agent/DRE-1-x")
+        del unsaid["head"]["repo"], unsaid["base"]["repo"]
+        gh(RED_CHECKS, GREEN_RUNS, pulls=[unsaid])
         assert read().main == "unrepaired"
 
     def test_a_pull_request_on_another_prefix_is_not_a_repair(self, gh):
