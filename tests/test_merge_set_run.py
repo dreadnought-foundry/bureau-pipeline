@@ -305,7 +305,19 @@ def test_only_one_the_gate_is_ready_to_merge_is_invited(hub, gate, change):
     if change == "a fork":
         hub.pulls[3]["head"]["repo"] = {"full_name": "other/shop"}
     hub.pull(7)
+    gate.answers[3] = "wait"
     assert form(hub, gate)["members"] == [9, 7]
+    if change in ("draft", "another base", "a fork"):
+        assert gate.checked == [], "it isn't even asked about"
+
+
+def test_a_persons_note_gives_no_place_in_the_line(hub, gate):
+    hub.pull(9)
+    hub.pull(3, waiting=False)
+    hub.say(3, merge_slot.waiting_note(hub.pulls[3]["head"]["sha"], 1), login="someone")
+    hub.pull(7)
+    assert form(hub, gate)["members"] == [9, 7, 3]
+    assert gate.checked == [3], "the gate decides, not the note"
 
 
 def test_a_leader_alone_writes_nothing(hub, gate):
