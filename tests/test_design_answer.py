@@ -454,7 +454,7 @@ class World:
         self.refuse = refuse
         self.prs = prs if prs is not None else [
             {"number": 12, "url": "https://github.com/x/y/pull/12",
-             "headRefName": f"agent/{CARD}-design", "state": "OPEN",
+             "isCrossRepository": False, "headRefName": f"agent/{CARD}-design", "state": "OPEN",
              "headRefOid": HEAD}]
         FakeLinear(monkeypatch, nodes=nodes)
         monkeypatch.setattr(D, "_gh", self.gh)
@@ -581,7 +581,7 @@ def test_an_unreadable_thread_writes_nothing(monkeypatch):
 
 def test_no_open_pull_request_writes_nothing(monkeypatch, console_key):
     world = World(monkeypatch, nodes=answered_thread(), prs=[
-        {"number": 12, "url": "u", "headRefName": f"agent/{CARD}-design",
+        {"number": 12, "url": "u", "isCrossRepository": False, "headRefName": f"agent/{CARD}-design",
          "state": "MERGED", "headRefOid": HEAD}])
     code, _, err = run("handback", CARD, "--repo", SELF)
     assert (code, world.events) == (0, [])

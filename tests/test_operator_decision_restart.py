@@ -82,7 +82,8 @@ def _is_workflows_listing(args):
 
 
 def _pr(number=7, branch="agent/DRE-2409-x", mstate="BLOCKED"):
-    return {"number": number, "headRefName": branch, "mergeStateStatus": mstate}
+    return {"number": number, "headRefName": branch,
+            "isCrossRepository": False, "mergeStateStatus": mstate}
 
 
 def sweep(prs, comments, busy="[]", parked=True):

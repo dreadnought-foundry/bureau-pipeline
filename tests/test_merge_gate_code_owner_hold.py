@@ -860,6 +860,7 @@ def run_shipped(*, reviews=(), rules=None, codeowners=CODEOWNERS, stub=STUB_WITH
     fixture = {
         "pr": {"headRefName": BRANCH, "state": "OPEN", "mergeStateStatus": "BLOCKED",
                "isDraft": False, "headRefOid": HEAD, "baseRefName": "main",
+               "isCrossRepository": False,
                "url": f"https://github.com/{REPO}/pull/{PR}"},
         "check_runs": green_checks() if check_runs is None else check_runs,
         "compare": {"status": "ahead", "files": [{"filename": f} for f in FILES]},

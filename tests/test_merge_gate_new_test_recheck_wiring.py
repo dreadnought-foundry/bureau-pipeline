@@ -516,6 +516,7 @@ def run_shipped_step(*, declared=None, workflow_runs=None, since_run=SINCE_RUN,
             "state": "OPEN",
             "mergeStateStatus": "CLEAN",
             "isDraft": False,
+            "isCrossRepository": False,
             "headRefOid": head,
             "baseRefName": "main",
             "url": f"https://github.com/{REPO}/pull/{PR}",
@@ -611,7 +612,7 @@ def todays_calls(*, base_advance):
     calls = [
         ["pr", "view", str(PR), "--json",
          "headRefName,state,mergeStateStatus,isDraft,headRefOid,"
-         "baseRefName,body,createdAt,author,url,files"],
+         "baseRefName,body,createdAt,author,url,files,isCrossRepository"],
         ["api", "--paginate", "--slurp",
          f"repos/{REPO}/commits/{HEAD}/check-runs?per_page=100"],
         ["api", f"repos/{REPO}/actions/runs?head_sha={HEAD}&per_page=100"],

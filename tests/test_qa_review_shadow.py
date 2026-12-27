@@ -899,7 +899,8 @@ class ShadowPostsNothingTest(unittest.TestCase):
 
 class ReviewedHeadTest(unittest.TestCase):
     def test_the_workspace_checkout_is_at_replay_sha(self):
-        checkout = _steps()[_index(_step(id="shadow_shape")) + 2]
+        # The step before it reads only our own pull requests.
+        checkout = _steps()[_index(_step(id="shadow_shape")) + 3]
         self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
         self.assertNotIn("repository", checkout.get("with") or {})
         self.assertEqual(_render(checkout["with"]["ref"], _shadow()), REPLAY_SHA)

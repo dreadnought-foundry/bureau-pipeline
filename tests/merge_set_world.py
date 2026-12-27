@@ -416,6 +416,7 @@ class GitHub:
         view = {"headRefName": pull["branch"], "headRefOid": self.head(args[0]),
                 "state": "MERGED" if pull["merged"] else pull["state"].upper(),
                 "isDraft": pull["draft"], "mergeStateStatus": "CLEAN",
+                "isCrossRepository": False,
                 "baseRefName": pull["base"], "body": pull["body"] or "What's new: none",
                 "createdAt": pull["made"], "url": f"https://github.com/{self.now['repo']}/{args[0]}",
                 "author": {"is_bot": True, "login": pull["author"]},

@@ -131,6 +131,7 @@ def _pr(number=141, comments=(), sha=SHA):
         "headRefName": f"agent/DRE-{3400 + number}-widget",
         "headRefOid": sha,
         "baseRefName": "main",
+        "isCrossRepository": False,
         "mergeStateStatus": "CLEAN",
         "isDraft": False,
         "comments": list(comments),

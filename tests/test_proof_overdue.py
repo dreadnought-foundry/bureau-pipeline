@@ -417,7 +417,7 @@ class RecordingGitHub:
         self.calls.append(args)
         if args[:2] == ["pr", "list"]:
             return json.dumps([{"number": 3876, "state": "CLOSED", "createdAt": CREATED,
-                                "headRefName": "agent/DRE-9000-proof-record",
+                                "isCrossRepository": False, "headRefName": "agent/DRE-9000-proof-record",
                                 "headRefOid": "4a61f7c", "url": "u",
                                 "files": [{"path": "architecture/proofs/logs.md",
                                            "changeType": "MODIFIED"}]}]
@@ -482,7 +482,7 @@ class ReleaseGitHub(RecordingGitHub):
         args = list(args)
         if args[:2] == ["pr", "list"] and "head:agent/DRE-9201" in args:
             self.calls.append(args)
-            return json.dumps([{"number": 41, "url": "u", "headRefName": "agent/DRE-9201-x",
+            return json.dumps([{"number": 41, "url": "u", "isCrossRepository": False, "headRefName": "agent/DRE-9201-x",
                                 "state": "MERGED", "mergeCommit": {"oid": "abc1234"},
                                 "mergedAt": CREATED}])
         if args[0] == "api" and args[1].endswith("/contents/.github/bureau/release.json"):

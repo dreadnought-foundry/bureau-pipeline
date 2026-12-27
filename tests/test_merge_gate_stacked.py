@@ -661,6 +661,7 @@ def run_shipped_step(threads) -> tuple:
     fixture = {
         "pr": {"headRefName": "agent/DRE-4070-capacity-ipad", "state": "OPEN",
                "mergeStateStatus": "CLEAN", "isDraft": False,
+               "isCrossRepository": False,
                "headRefOid": HEAD_2585, "baseRefName": "main",
                "url": f"https://github.com/{REPO}/pull/2585"},
         "check_runs": green_checks(),

@@ -7,7 +7,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -228,7 +228,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -400,7 +400,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -633,7 +633,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -805,7 +805,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -926,7 +926,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -1098,7 +1098,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -1284,7 +1284,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -1416,7 +1416,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -1538,7 +1538,7 @@
      "view",
      "247",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -1670,7 +1670,7 @@
      "view",
      "500",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -1802,7 +1802,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -2029,7 +2029,7 @@
      "view",
      "247",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -2211,7 +2211,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -2243,7 +2243,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -2279,7 +2279,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -2446,7 +2446,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -2673,7 +2673,7 @@
      "view",
      "301",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -2892,7 +2892,7 @@
      "view",
      "301",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -3056,7 +3056,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -3287,7 +3287,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -3469,7 +3469,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -3712,7 +3712,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -3894,7 +3894,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -4015,7 +4015,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -4197,7 +4197,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -4393,7 +4393,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -4535,7 +4535,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -4667,7 +4667,7 @@
      "view",
      "247",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -4809,7 +4809,7 @@
      "view",
      "500",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -4951,7 +4951,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -5188,7 +5188,7 @@
      "view",
      "247",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -5380,7 +5380,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -5412,7 +5412,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -5448,7 +5448,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -5615,7 +5615,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -5812,7 +5812,7 @@
      "view",
      "301",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -6031,7 +6031,7 @@
      "view",
      "301",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -6195,7 +6195,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -6315,7 +6315,7 @@
      "view",
      "247",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -6433,7 +6433,7 @@
      "view",
      "500",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -6551,7 +6551,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -6673,7 +6673,7 @@
      "view",
      "247",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -6797,7 +6797,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -6927,7 +6927,7 @@
      "view",
      "247",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -7055,7 +7055,7 @@
      "view",
      "500",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -7183,7 +7183,7 @@
      "view",
      "246",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",
@@ -7315,7 +7315,7 @@
      "view",
      "247",
      "--json",
-     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files"
+     "headRefName,state,mergeStateStatus,isDraft,headRefOid,baseRefName,body,createdAt,author,url,files,isCrossRepository"
     ],
     [
      "api",

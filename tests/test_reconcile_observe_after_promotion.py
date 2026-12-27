@@ -683,7 +683,8 @@ class TestBuildMerges:
         def gh(args, **kw):
             asked.append(list(args))
             return ('[{"number": 7, "url": "u", "headRefName": "agent/DRE-9001-x", '
-                    '"state": "MERGED", "mergedAt": "2026-12-07T20:00:00Z"}]')
+                    '"state": "MERGED", "mergedAt": "2026-12-07T20:00:00Z", '
+                    '"isCrossRepository": false}]')
 
         with patch.object(reconcile, "REPO_SLUG", "bureau-pipeline"), patch.object(
                 reconcile.linear_ops, "gql", return_value=page), patch.object(

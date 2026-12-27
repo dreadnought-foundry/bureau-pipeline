@@ -687,7 +687,7 @@ def _log(repo, run_id):
 def _cards(repo, ident):
     """The `gh pr list` argv `card_pr.find` runs for a card, as the fixture keys it."""
     return (f"gh pr list --repo {repo} --state all --limit 30 "
-            f"--json number,url,headRefName,state --search head:agent/{ident}")
+            f"--json number,url,headRefName,state,isCrossRepository --search head:agent/{ident}")
 
 
 def _ahead(repo, base, sha):
@@ -704,6 +704,7 @@ def _rework(*, merged):
         "headRefOid": "e" * 40, "comments": []})
     doc["gh"][_cards(PORTICO, "DRE-4108")] = json.dumps([{
         "number": merged, "url": f"https://github.com/{PORTICO}/pull/{merged}",
-        "headRefName": "agent/DRE-4108-first", "state": "MERGED"}])
+        "headRefName": "agent/DRE-4108-first", "state": "MERGED",
+        "isCrossRepository": False}])
     doc["gh"][_ahead(PORTICO, "main", "e" * 40)] = "0\n"
     return doc

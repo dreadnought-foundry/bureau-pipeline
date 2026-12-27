@@ -63,6 +63,7 @@ APPROVE = f"🔎 QA Critic — VERDICT: APPROVE @{HEAD}"
 VIEW_FIELDS = (
     "headRefName", "state", "mergeStateStatus", "isDraft", "headRefOid",
     "baseRefName", "body", "createdAt", "author", "url", "files",
+    "isCrossRepository",
 )
 # The fields a decision is made on: absent or null stops the step.
 HARD_FIELDS = (
@@ -235,6 +236,7 @@ def view(**overrides) -> dict:
         "createdAt": "2026-09-01T17:00:00Z",
         "author": {"is_bot": True, "login": "app/agent-bureau-bot"},
         "url": f"https://github.com/{REPO}/pull/{PR}",
+        "isCrossRepository": False,
     }
     record.update(overrides)
     return record

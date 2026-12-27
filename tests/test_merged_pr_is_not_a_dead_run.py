@@ -65,7 +65,7 @@ BRANCH = f"agent/{CARD}-dead-run-terminal-race"
 MERGED_PR = {
     "number": 137,
     "url": "https://github.com/dreadnought-foundry/bureau-pipeline/pull/137",
-    "headRefName": BRANCH,
+    "isCrossRepository": False, "headRefName": BRANCH,
     "state": "MERGED",
 }
 OPEN_PR = dict(MERGED_PR, number=138, state="OPEN")

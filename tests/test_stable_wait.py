@@ -67,7 +67,7 @@ PIPELINE = ("repo:bureau-pipeline",)
 
 def _merged(identifier=NAMED, sha=SHA, number=1788):
     return {"number": number, "url": f"https://github.com/x/pull/{number}",
-            "headRefName": f"agent/{identifier}-waits-for-stable", "state": "MERGED",
+            "isCrossRepository": False, "headRefName": f"agent/{identifier}-waits-for-stable", "state": "MERGED",
             "mergeCommit": {"oid": sha}}
 
 
