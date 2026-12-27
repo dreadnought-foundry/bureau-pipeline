@@ -423,11 +423,14 @@ gh workflow run promote-channel.yml \
 ```
 
 Run the check first: a `yes` cancels a promotion that is running, even when it
-then refuses. If the run itself ends canceled, a newer one took its place in
+then refuses. One a bot started cancels nothing. If the run itself ends canceled, a newer one took its place in
 the queue; run it again.
 
 Both print the merged changes it undoes and the workflow files that change
-back. Whether a change needs newer data than the older version can read is
+back. The reason is printed in the run's log, which anybody can read. A run
+already going when the tag moves may fail once, because its workflow file is
+the newer one and its next job reads the older scripts; the run after it is
+whole. Whether a change needs newer data than the older version can read is
 recorded nowhere in this repository, and the run says so rather than guess.
 
 The run refuses, and goes red, for a bot login (a bot's re-run of a person's

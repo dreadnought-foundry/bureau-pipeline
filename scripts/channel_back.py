@@ -40,6 +40,7 @@ HOLD = "CHANNEL_HOLD"
 RECORD_PAGES = 5        # 100 moves a page, newest first
 SHOWN = 20              # merged changes named in the preview
 REASON_CHARS = 300
+READS = 5               # of CHANNEL_HOLD, before a failure counts
 
 
 class Refused(RuntimeError):
@@ -54,6 +55,10 @@ def say(*lines: str) -> None:
         with open(path, "a") as fh:
             fh.write("\n".join(line.replace("::error::", "**Not done.** ")
                                for line in lines) + "\n\n")
+
+
+def pause() -> None:
+    time.sleep(float(os.environ.get("CHANNEL_BACK_WAIT", "2")))
 
 
 def one_line(text: str) -> str:
@@ -128,6 +133,8 @@ def plan(reader, repo: str, *, wanted: str, reason: str, by: list) -> tuple[str,
         *([f"- and {len(chain) - SHOWN} more"] if len(chain) > SHOWN else []),
         f"Workflow files that change back: {', '.join(changed) or 'none read'}. A repo "
         f"already passing an input one of them gained would stop starting.",
+        "A run already going may fail once: its workflow file is the newer one, "
+        "and its next job reads the older scripts. The run after it is whole.",
         "Whether any of it needs newer data than the older version can read is "
         "unknown: nothing in this repository records that. Read the list.")
     return stable, to
@@ -150,16 +157,19 @@ def live_hold(repo: str) -> str:
 
 
 def hold_now(repo: str) -> str:
-    """What an ordinary promotion is handed. An unread hold holds; a token that
-    may not read variables could not have set one here either, so that run goes
-    on with its own `vars`, as before."""
-    try:
-        return " ".join(live_hold(repo).split())
-    except GhReadError as e:
-        print(f"{HOLD} could not be read: {e}", file=sys.stderr)
-        if not_allowed(e.stderr):
-            return ""
-        return f"{HOLD} could not be read just now, so nothing moves until it can"
+    """What an ordinary promotion is handed. An unread hold holds, once a few
+    tries have failed; a token that may not read variables could not have set
+    one here either, so that run goes on with its own `vars`, as before."""
+    for left in reversed(range(READS)):
+        try:
+            return " ".join(live_hold(repo).split())
+        except GhReadError as e:
+            print(f"{HOLD} could not be read: {e}", file=sys.stderr)
+            if not_allowed(e.stderr):
+                return ""
+        if left:
+            pause()
+    return f"{HOLD} could not be read just now, so nothing moves until it can"
 
 
 def set_hold(repo: str, *, frm: str, to: str, reason: str, by: str, seen: str) -> int:
@@ -173,10 +183,10 @@ def set_hold(repo: str, *, frm: str, to: str, reason: str, by: str, seen: str) -
                               capture_output=True, text=True)
         if done.returncode != 0:
             raise RuntimeError(done.stderr.strip())
-        for _ in range(5):
+        for _ in range(READS):
             if live_hold(repo) == text:
                 break
-            time.sleep(float(os.environ.get("CHANNEL_BACK_WAIT", "2")))
+            pause()
         else:
             raise RuntimeError("it did not read back as written")
     except RuntimeError as e:      # GhReadError is one

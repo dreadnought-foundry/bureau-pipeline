@@ -213,8 +213,8 @@
 #   Q2 WHICH SECRETS STORE. The one the tag move already reads. The hold is set
 #      with that same App token, which asks for no permission subset; the
 #      workflow's own token cannot write a repository variable.
-#   Q3 RETRY / RE-RUN. A bot's re-run is refused. A person's finds `stable`
-#      already there and changes nothing.
+#   Q3 RETRY / RE-RUN. A bot's re-run is refused, in a concurrency group of its
+#      own. A person's finds `stable` already there and changes nothing.
 #   Q4 COMMAND LIMITS. A run's `vars` may date from when it was queued, so an
 #      ordinary promotion reads CHANNEL_HOLD again (`hold_now`) before it
 #      decides; otherwise a run queued before the hold could undo the go-back.
@@ -284,10 +284,12 @@ on:
 # DRE-4111 it covers the by-hand dispatch too — a person and the automatic
 # mover queue for the ref rather than racing for it. A go-back does not wait
 # out a promotion that may take 46 minutes: it cancels it, and starts once it
-# has stopped. A go-back check moves nothing, so it queues for nobody.
+# has stopped. A go-back check moves nothing, so it queues for nobody. Nor does
+# a `yes` a bot started (the medic re-runs a failed run once): the job refuses
+# it, and until then it must not cancel or displace the person's next try.
 concurrency:
-  group: ${{ inputs.go_back == 'check' && format('promote-channel-check-{0}', github.run_id) || 'promote-channel' }}
-  cancel-in-progress: ${{ inputs.go_back == 'yes' }}
+  group: ${{ (inputs.go_back == 'check' || (inputs.go_back == 'yes' && endsWith(github.triggering_actor, '[bot]'))) && format('promote-channel-check-{0}', github.run_id) || 'promote-channel' }}
+  cancel-in-progress: ${{ inputs.go_back == 'yes' && !endsWith(github.triggering_actor, '[bot]') }}
 
 permissions:
   contents: read
