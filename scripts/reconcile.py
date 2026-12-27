@@ -11427,14 +11427,16 @@ def promote_ready(
         # Delivered by another card's pull request (DRE-13580): a declared
         # wait, never `stand()`-ed. Asked before every gate below, since a card
         # that was told is read by that pull request's number, however long a
-        # gate holds it. A read that failed is said past them all, where the
-        # card would be promoted; until then the gate that holds it speaks.
-        unread = None
+        # gate holds it. A read that failed is said where the card would be
+        # promoted, or moved to another lane by a gate; a gate that only
+        # holds it speaks for itself. Its own name: the prose gate below
+        # binds `unread` for its reads, and a success there is no answer here.
+        joined_unread = None
         if not card_is_epic(card, bodies):
             try:
                 carrier = joined.carrying(card["identifier"], bodies)
             except (ReconcileReadError, joined_pull.Unread) as e:
-                unread = e
+                joined_unread = e
             else:
                 if carrier is not None:
                     say_in_joined_pull(card["identifier"], carrier)
@@ -11647,6 +11649,9 @@ def promote_ready(
                 )
             undeclared -= history
         if undeclared:
+            if joined_unread is not None:
+                _joined_unread(card["identifier"], joined_unread, QUEUE_LANE)
+                continue
             notice = prose_blockers.card_refusal(card["identifier"], undeclared)
             print(
                 f"promotion: {card['identifier']} is not being promoted — "
@@ -11662,6 +11667,9 @@ def promote_ready(
         # sweep hands it to its class's module (DRE-6448), outside the read
         # guard: the resolver WRITES, and a refused write is no bad reference.
         if blocker is not None:
+            if resolve_blockers and joined_unread is not None:
+                _joined_unread(card["identifier"], joined_unread, QUEUE_LANE)
+                continue
             ident = card["identifier"]
             head = f"promotion: {ident} agent-blocker class={blocker.cls}"
             stands = True  # left in Backlog with its marker open (DRE-4210)
@@ -11910,6 +11918,9 @@ def promote_ready(
         except linear_ops.LinearError as e:
             skip_bad_reference(card["identifier"], e)
             continue
+        if to_planning and joined_unread is not None:
+            _joined_unread(card["identifier"], joined_unread, QUEUE_LANE)
+            continue
         if refusal is not None:
             print(
                 f"promotion: {card['identifier']} is not being promoted — "
@@ -11972,6 +11983,9 @@ def promote_ready(
                 if stale is not None else None
             )
             if sent_back is not None:
+                if joined_unread is not None:
+                    _joined_unread(card["identifier"], joined_unread, QUEUE_LANE)
+                    continue
                 print(
                     f"promotion: {card['identifier']} was sent back from Green "
                     f"Light at {sent_back} — not promoted; parked in "
@@ -12072,8 +12086,8 @@ def promote_ready(
                     _surface_once(ident, reading.told[0], "\n\n".join(reading.told))
         # Whether another card's pull request delivers it, asked above and not
         # answered (DRE-13580): promoted on a guess, it could be built twice.
-        if unread is not None:
-            _joined_unread(card["identifier"], unread, QUEUE_LANE)
+        if joined_unread is not None:
+            _joined_unread(card["identifier"], joined_unread, QUEUE_LANE)
             continue
         # The card's own `Waits for stable:` line (DRE-10856), asked of every
         # card here, before the live re-check and the sign-in probe: a card
