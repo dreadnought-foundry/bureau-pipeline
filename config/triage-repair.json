@@ -40,6 +40,12 @@
       "why": "the critic's verdict on the open pull request was held twice by the evidence gate for a finding it gave no evidence for; only a person can answer the finding, then push a new commit or re-run the review"
     },
     {
+      "unit": "reconcile.py#_say_answer_not_read",
+      "repair": "none",
+      "marker": {"tag": "answer-not-read"},
+      "why": "three fix runs could not read whether the answer on its pull request came from a member of the project, and no run tries that answer again; only a person can go on, by answering again on the pull request"
+    },
+    {
       "unit": "planning_route.py#_refuse_no_repo",
       "repair": "relabel",
       "marker": {"hold": "no-route"}

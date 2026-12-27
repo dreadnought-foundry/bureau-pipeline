@@ -677,10 +677,10 @@ def standing_decision(comments, worker_login: str) -> Optional[dict]:
 # It answers with standing_decision — the SAME reading reconcile's restart
 # sweep arms on — so the comment start and the sweep can never disagree about
 # whether an answer is live. Everything that grants the answer its authority
-# is unchanged and none of it is loosened: a non-bot human author (REST is
-# fetched precisely because it carries user.type), newer than the latest
-# worker-bot 🛑 blocker, leading its first line with the phrase, and not
-# already consumed by a worker-bot comment.
+# is read there: a member of the project (from_member; REST is fetched
+# precisely because it carries user.type and author_association), newer than
+# the critic verdict the latest worker-bot 🛑 blocker is about, leading its
+# first line with the phrase, and not already consumed by a worker-bot comment.
 #
 # A SKIP names the predicate that refused. Silence was the DRE-2409 failure —
 # "the operator has not answered yet" and "the pipeline did not recognise the

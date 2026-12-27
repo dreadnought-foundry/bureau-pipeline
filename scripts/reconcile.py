@@ -17656,20 +17656,22 @@ def _say_answer_not_read(pr: dict, answer: dict, again: bool = False,
     """Say once on the card that an answer has not been read. `again` asks for
     the answer again, because it is newer than a member's and stands in its
     way. `last` does too, because no fix run will try it any more, and puts
-    the card back in the operator's queue; otherwise the card stays where it
-    is. Never on the pull request: a worker comment there would read as the
-    loop moving on the answer (`fix_context.decision_consumed`)."""
+    the card back in the operator's queue, opening with the tag Triage Repair
+    knows it by; otherwise the card stays where it is. Never on the pull
+    request: a worker comment there would read as the loop moving on the answer
+    (`fix_context.decision_consumed`)."""
     card = branch_card(pr.get("headRefName") or "")
     if not card:
         return
     mark = f"(comment {answer.get('id')}{', last try' if last else ''})"
+    opens = f"{fix_context.UNREAD_TAG}: " if last else ""
     then = ("Please answer again on the pull request to go on." if again or last else
             "The sweep reads it again on its own.")
     try:
         if any(mark in (b or "") for b in linear_ops.comment_bodies(card)):
             return
         linear_ops.cmd_comment(card, (
-            f"⏳ An answer on PR #{pr['number']} has not been read {mark}. GitHub "
+            f"⏳ {opens}An answer on PR #{pr['number']} has not been read {mark}. GitHub "
             "did not say whether its writer can write to this project, so nothing "
             f"has started and this card {'is back' if last else 'stays'} in your "
             f"queue. {then}"

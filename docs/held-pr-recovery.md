@@ -75,12 +75,19 @@ answer up on its next pass, normally within about fifteen minutes
 one restart; a further answer buys another.
 
 **A skip says which rule refused.** The run prints it — `bot-author`,
-`not-a-member`, `older-than-latest-verdict`, `mention-only`,
-`decision-consumed`, `no-blocker` — and the sweep posts a note on the pull
-request for the two a person can act on: the near-miss notice below when the
-wording was not recognized, and `answer-not-from-a-member` when the writer is
-not a member of the project. That second note names no one, comes once for each
+`not-a-member`, `access-not-read`, `older-than-latest-verdict`,
+`mention-only`, `decision-consumed`, `no-blocker` — and the sweep posts a note
+on the pull request for the two a person can act on: the near-miss notice below
+when the wording was not recognized, and `answer-not-from-a-member` when the
+writer is not a member of the project. That second note names no one, comes once for each
 newer answer and at most three times on one pull request.
+
+`access-not-read` means GitHub did not say whether the writer can write to the
+project. The answer still stands: the card says so once, the sweep reads it
+again, and you need do nothing unless the card asks you to answer again. It
+asks when an older answer from a member is waiting behind this one, or when
+three fix runs could not read it. After those three runs the card also goes
+back to Triage.
 
 ## `gh workflow run agent-fix.yml` is not a second way out
 
