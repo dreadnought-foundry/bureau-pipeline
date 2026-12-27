@@ -107,6 +107,8 @@ PRE_CHANGE_STEPS = [
     ('Take the GitHub-calls before points', None),
     ('Resolve PR', "steps.decide.outputs.review == 'true'"),
     ('Read the card once (read door, else one Linear read)', "steps.decide.outputs.review == 'true'"),
+    # DRE-13620: asked in every review, before anything shows a finding.
+    ('Is this a private fix?', "steps.decide.outputs.review == 'true'"),
     ('Size the diff and pick the review strategy', "steps.decide.outputs.review == 'true'"),
     ('Assemble critic context', "steps.decide.outputs.review == 'true'"),
     ('Plan visual QA', "steps.decide.outputs.review == 'true' && steps.size.outputs.strategy != 'oversized'"),
@@ -1053,6 +1055,7 @@ class ShadowVerdictFileTest(unittest.TestCase):
         known = dict(_shadow("claude-opus-5"), **{
             "steps.gate1.outputs.real": gate1,
             "steps.gate2.outputs.real": gate2,
+            "steps.private.outputs.case": "no",
             "github.server_url": "https://github.com",
             "github.repository": REPO,
             "github.run_id": "4242",

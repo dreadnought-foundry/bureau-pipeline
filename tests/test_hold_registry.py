@@ -116,7 +116,7 @@ class TestTheRealTree:
         )
         assert out.returncode == 0, out.stdout + out.stderr
 
-    def test_twenty_one_writer_sites_each_match_exactly_one_row(self):
+    def test_twenty_three_writer_sites_each_match_exactly_one_row(self):
         # Fifteen until DRE-6186 folded main()'s two dead-run caps into
         # `hand_dead_run_to_planner`, whose one `hold.apply` serves both;
         # fifteen again since the create seam files an operator step held
@@ -127,10 +127,11 @@ class TestTheRealTree:
         # twenty with the planning exit's no-repo refusal (DRE-8145);
         # twenty-one with the medic's hold on an inherited red main (DRE-8849);
         # twenty-two with an open deferral card turned to a hand card
-        # (DRE-11538).
+        # (DRE-11538);
+        # twenty-three with a private fix's card for a person (DRE-13620).
         doc = _real_doc()
         sites = hold.discover()
-        assert len(sites) == 22, [s.where for s in sites]
+        assert len(sites) == 23, [s.where for s in sites]
         for site in sites:
             hits = [r for r in doc["sites"] if hold.row_matches(r, site)]
             assert len(hits) == 1, f"{site.where} ({site.scope}) matches {len(hits)} rows"
@@ -138,13 +139,14 @@ class TestTheRealTree:
             hits = [s for s in sites if hold.row_matches(row, s)]
             assert len(hits) == 1, f"row {row['anchor']!r} matches {len(hits)} sites"
 
-    def test_the_twelve_files_the_cards_name_are_the_files_discovered(self):
+    def test_the_thirteen_files_the_cards_name_are_the_files_discovered(self):
         # Six from DRE-6173; `scripts/linear_ops.py` since DRE-6428;
         # `scripts/hand_work_migration.py` since DRE-6429;
         # `scripts/release_deferral.py` since DRE-5235;
         # `scripts/repo_held_epics.py` since DRE-7754;
         # `scripts/planning_route.py` since DRE-8145;
-        # `.github/workflows/medic.yml` since DRE-8849.
+        # `.github/workflows/medic.yml` since DRE-8849;
+        # `scripts/review_follow_up.py` since DRE-13620.
         files = {s.file for s in hold.discover()}
         assert files == {
             "scripts/reconcile.py", "scripts/dead_run.py",
@@ -153,7 +155,7 @@ class TestTheRealTree:
             "scripts/model_adoption_actions.py", "scripts/linear_ops.py",
             "scripts/hand_work_migration.py", "scripts/release_deferral.py",
             "scripts/repo_held_epics.py", "scripts/planning_route.py",
-            ".github/workflows/medic.yml",
+            ".github/workflows/medic.yml", "scripts/review_follow_up.py",
         }
 
     def test_every_row_carries_reasons_lifts_readers_and_tried_first(self):
