@@ -16,7 +16,9 @@ posts it, and the word stays only when all of these are proven:
   * the head is an ordinary `agent/` branch: not a proof record, which closes
     on an approve;
   * its changed files were listed and `.github/bureau/release.json` is not
-    among them: a change to the mark is always gated as `live`.
+    among them: a change to the mark is always gated as `live`;
+  * the gate has nothing against its `What's new:` line. It holds on that line
+    in either stage, and the fix run this word would stop is what mends it.
 
 Anything else, a failed read included, takes the word off the verdict line, so
 the comment is the comment that repo has always had, byte for byte. A verdict
@@ -36,6 +38,7 @@ import re
 import subprocess  # nosec B404 — fixed-arg calls to the gh CLI only
 import sys
 
+import merge_gate
 import proof_record
 import release_stage
 from verdict_cause import SERIOUS_PREFIX, verdict_serious
@@ -52,13 +55,14 @@ def _gh(path: str, *flags: str):
 
 
 def read_pull(repo: str, pr: str) -> dict:
-    """The pull request's head branch and every path it changes, a rename's old
-    path included. Raises when either cannot be read."""
-    ref = _gh(f"repos/{repo}/pulls/{pr}")["head"]["ref"]
+    """The pull request's head branch, body, creation time and every path it
+    changes, a rename's old path included. Raises when either read fails."""
+    pull = _gh(f"repos/{repo}/pulls/{pr}")
     pages = _gh(f"repos/{repo}/pulls/{pr}/files?per_page=100", "--paginate", "--slurp")
     files = [f[key] for page in pages for f in page
              for key in ("filename", "previous_filename") if f.get(key)]
-    return {"ref": ref, "files": files}
+    return {"ref": pull["head"]["ref"], "files": files,
+            "body": pull.get("body") or "", "created_at": pull.get("created_at") or ""}
 
 
 def refused(repo: str, pr: str) -> str:
@@ -75,6 +79,8 @@ def refused(repo: str, pr: str) -> str:
             return "its changed files could not be listed"
         if RELEASE_PATH in files:
             return f"it changes {RELEASE_PATH}"
+        if merge_gate.evaluate_whats_new(ref, at["body"], at["created_at"]):
+            return "the gate holds on its What's new line"
     except Exception as e:  # noqa: BLE001 — every doubt takes the word off
         return f"a read failed ({type(e).__name__})"
     return ""
