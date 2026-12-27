@@ -46,7 +46,7 @@ def decided(tmp_path, capsys, log: str, **over) -> dict:
     return dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines() if "=" in line)
 
 
-@pytest.mark.parametrize("name", ["QA Review", "Verify"])
+@pytest.mark.parametrize("name", ["QA Review", "Verify", "QA Review #12", "Verify #12"])
 def test_a_lost_sign_in_starts_the_review_again(tmp_path, capsys, name):
     out = decided(tmp_path, capsys, LOST, **{"--workflow": name})
     assert (out["retry"], out["rule"]) == ("true", RULE)
@@ -69,18 +69,30 @@ def test_no_other_end_starts_it_again_this_way(tmp_path, capsys, log):
     {"--event": "workflow_dispatch"},
     *({"--workflow": n} for n in ("Release Gate", "Deploy", "Deploy Console", "Promote Channel",
                                   "Merge Gate", "Agent Task", "Agent Fix", "Machine Steps",
-                                  "Release after Verify", "Verify release", "QA Review deploy", ""))])
+                                  "Release after Verify", "Verify release", "QA Review deploy", "Verify release #12",
+                                  "QA Review #12 deploy", ""))])
 def test_nothing_else_starts_again_by_this_rule(tmp_path, capsys, change):
     assert decided(tmp_path, capsys, LOST, **change)["rule"] != RULE
 
 
-@pytest.mark.parametrize("name", ["QA Review", "Verify"])
+@pytest.mark.parametrize("name", ["QA Review", "Verify", "QA Review #12"])
 @pytest.mark.parametrize("change", [
     {"--run-attempt": "2"}, {"--run-attempt": "3"}, {"--run-attempt": ""}, {"--tip-sha": ""},
     {"--event": "workflow_dispatch"}])
 def test_the_rule_declines(tmp_path, capsys, name, change):
     out = decided(tmp_path, capsys, LOST, **{"--workflow": name, **change})
     assert (out["retry"], out["rule"]) == ("false", LOST_RULE)
+
+
+@pytest.mark.parametrize("change, says, never", [
+    ({"--run-attempt": "2"}, "started again once already", "could not be read"),
+    ({"--run-attempt": ""}, "which attempt it was could not be read", "already"),
+    ({"--tip-sha": ""}, "the commit its pull request stands at could not be read", "already"),
+    ({"--event": "workflow_dispatch"}, "no pull request started it", "could not be read"),
+    ({"--event": "workflow_dispatch", "--tip-sha": ""}, "no pull request started it", "could not be read")])
+def test_the_sentence_gives_the_reason_that_held_it(tmp_path, capsys, change, says, never):
+    why = decided(tmp_path, capsys, LOST, **change)["detail"]
+    assert says in why and never not in why
 
 
 @pytest.mark.parametrize("name, log", [("Verify", "a real crash\n"), ("CI", LOST), ("Agent Task", LOST)])
