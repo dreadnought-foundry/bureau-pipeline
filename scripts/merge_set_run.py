@@ -76,6 +76,8 @@ MADE = "🧪 Merge gate: made this set @"
 LANDING = "🧪 Merge gate: landing this set @"
 FINISHED = "🧪 Merge gate: finished "
 OVER = "🧪 Merge gate: nothing is left to do for this set @"
+#: On a set that landed beside a change it was not tested with.
+BESIDE = "🧪 Merge gate: main moved while this set landed @"
 #: How often a member is asked about again because its reviews changed while others were.
 MOST_LOOKS = 3
 #: How often, and how long apart, GitHub is asked whether it marked the members merged.
@@ -99,6 +101,10 @@ _RECORD = re.compile(r"([0-9a-f]{40}) on main's ([0-9a-f]{40})(?![0-9a-f])")
 _BEFORE_REVIEW = re.compile(r"^Merging before their review: (.+)$", re.MULTILINE)
 _SKIPPED = re.compile(r"""\bSKIPPED_REVIEW=["']?yes\b""")
 _CARD = re.compile(r"DRE-[0-9]+", re.IGNORECASE)
+#: A draft can't merge, and only GraphQL takes the draft mark off.
+_READY = """mutation($id: ID!) {
+  markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } }
+}"""
 #: When each comment was last edited, or null for never. Only GraphQL says it.
 _EDITED = """query($ids: [ID!]!) {
   nodes(ids: $ids) { ... on IssueComment { id lastEditedAt } }
@@ -131,7 +137,9 @@ class GitHub:
             raise GitHubError(0, f"gh did not answer for {path}: {e}") from e
         if done.returncode != 0:
             found = _STATUS.search(done.stderr or "")
-            raise GitHubError(int(found.group(1)) if found else 0, f"{path} failed")
+            said = _line(_STATUS.sub("", (done.stderr or "").partition("\n")[0])).removeprefix("gh: ")
+            raise GitHubError(int(found.group(1)) if found else 0,
+                              f"{path} failed" + (f": {said}" if said else ""))
         if not done.stdout.strip():
             return {}
         try:
@@ -840,6 +848,8 @@ class Sets:
         except GitHubError as e:
             # An error can hide a move that was made. Only `main` itself says.
             at = self._tip()
+            if e.status == 422 and at == tested_on:
+                return self._through_its_pull(pull, members, tested_on)
             refused = at == tested_on
             if refused:  # `main` never moved, so the same set would be refused again
                 self._go_alone(lead, "GitHub would not move main to its tested set.")
@@ -847,6 +857,51 @@ class Sets:
                 return self._drop(pull, f"GitHub refused the move: {_line(e)}",
                                   members[1:] if refused else members)
         return self._finish(pull, members, tip)
+
+    def _through_its_pull(self, pull: dict, members: list[Member], tested_on: str) -> dict:
+        """Where `main` takes a change only through a pull request, the set's own is merged
+        (DRE-13521), at the tested commit and no other. That adds one merge commit, and its
+        files are the tested ones, because the set was made on `main`'s last commit.
+
+        GitHub holds the set's commit to the one named here, and not `main`'s. So `main` is
+        read last, and again from the merge: a change that slipped in between is said on the
+        set. A lock that also asks for an up-to-date branch leaves no such moment."""
+        number, tip = pull["number"], pull["head"]["sha"]
+        named = ", ".join(f"#{m.number}" for m in members)
+        try:
+            answer = self.github.send("POST", "graphql", {
+                "query": _READY, "variables": {"id": pull["node_id"]}})
+            if answer.get("errors"):
+                raise GitHubError(0, f"#{number} stayed a draft: {_line(answer['errors'])}")
+            if self._tip() != tested_on:
+                return self._drop(pull, f"{self.base} moved while it was landing", members)
+            self._send("PUT", f"pulls/{number}/merge", {
+                "sha": tip, "merge_method": "merge",
+                "commit_title": merge_set.merge_subject(
+                    number, f"{self.repo.partition('/')[0]}/{merge_set.BRANCH}"),
+                "commit_message": f"Merge set: {named}"})
+        except GitHubError as e:
+            at = self._tip()
+            refused = at == tested_on
+            if refused:
+                self._go_alone(members[0], "GitHub would not merge its tested set.")
+            if refused or not self._on_main(tip, at):
+                return self._drop(pull, f"GitHub refused the merge: {_line(e)}",
+                                  members[1:] if refused else members)
+        self._say_what_it_joined(number, tip, tested_on)
+        return self._finish(pull, members, tip)
+
+    def _say_what_it_joined(self, number: int, tip: str, tested_on: str) -> None:
+        """A line on the set when `main` had moved under it. It has landed, so nothing here
+        may stop the run: `main`'s own checks test what came of it."""
+        try:
+            made = self._get(f"git/commits/{self._tip()}")
+            parents = [p["sha"] for p in made["parents"]]
+            if parents[1:] == [tip] and parents[0] != tested_on:
+                self._write(number, f"{BESIDE}{tip}\n\nIt was tested on {tested_on} and merged "
+                            f"onto {parents[0]}. The checks on {self.base} test the two together.")
+        except GitHubError as e:
+            print(f"merge-set: what the set joined was not read: {_line(e)}", file=sys.stderr)
 
     def _finish_again(self, pull: dict, record: list, landing: tuple) -> dict:
         """A set that landed, in a run that stopped before every member was finished, or
