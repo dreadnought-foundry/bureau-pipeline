@@ -1126,13 +1126,18 @@ stage_look_if_asked() {
     gate_decision > /tmp/gate-decision
   fi
 }
+# One that still asks for the owner's answer (DRE-13710) is not printed: the
+# owner look below prints the decision that is acted on.
+say_decision() {
+  grep -qx 'owner_answer=ask' /tmp/gate-decision || cat /tmp/gate-decision
+}
 if grep -qx 'stage=ask' /tmp/gate-decision || [ -n "$STANDING_HOLD" ]; then
   stage_look
   gate_decision > /tmp/gate-decision
 else
   cat /tmp/gate-decision-first.err >&2
 fi
-cat /tmp/gate-decision
+say_decision
 
 # The Verifier scope second look (DRE-7165): only after the stale-verifier
 # hold (`verifier_scope=ask`), the card is read ONCE, the read the Verifier
@@ -1148,7 +1153,7 @@ if grep -qx 'verifier_scope=ask' /tmp/gate-decision; then
   gate_decision > /tmp/gate-decision
   stage_look_if_asked
   echo "verifier scope: the stale verdict judged by the Verifier's rule at $SHA"
-  cat /tmp/gate-decision
+  say_decision
 fi
 
 # Condition F's second look (DRE-6577): only a wait whose reason cites
@@ -1190,7 +1195,7 @@ if fix_lane_wait; then
     echo "fix-lane read $LANE_READ: $(fix_lane_answer) — the gate answers $(grep -m1 '^decision=' /tmp/gate-decision | cut -d= -f2-)"
   done
   # The answer acted on, last in the log where a reader looks for it.
-  cat /tmp/gate-decision
+  say_decision
 fi
 
 # The owner look (DRE-13710), after every other second look: in a prelaunch
