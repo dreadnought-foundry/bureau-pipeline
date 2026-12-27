@@ -419,11 +419,14 @@ class TestHandBuilt:
     def test_the_door_guards_read_hand_marks(self, flipped):
         """`labels_absent` on the nudge loop's moves into Todo is the
         vocabulary's hand marks, so a card a person took in the meantime is
-        never moved back into the build queue — and a `no-code` card is."""
+        never moved back into the build queue — and a `no-code` card is.
+
+        Four places: the stranded card's hold, a card another pull request delivers
+        (`left_to_joined_pull`, DRE-13580), the dead run, and the closed pull request."""
         source = (ROOT / "scripts" / "reconcile.py").read_text()
         assert "labels_absent=(HOLD_LABEL, HAND_BUILT_LABEL)" not in source
         assert "labels_absent=(HOLD_LABEL, *routing_verdict.person_marks())" not in source
-        assert source.count("labels_absent=(HOLD_LABEL, *routing_verdict.hand_marks())") == 3
+        assert source.count("labels_absent=(HOLD_LABEL, *routing_verdict.hand_marks())") == 4
 
 
 # --------------------------------------------------------------------------
