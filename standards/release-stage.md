@@ -55,8 +55,8 @@ malformed, or a read that failed. Every doubt reads `live`, the full gate.
   word nobody can read hold until a newer verdict replaces that one. So do a
   crashed review and a pull request too large to review, by their red check.
   With `serious:no` nothing waits and no fix run starts. The word is posted
-  only on an ordinary `agent/` branch that leaves this file alone
-  (`scripts/serious_word.py`).
+  only on an ordinary `agent/` branch that leaves
+  `.github/bureau/release.json` alone (`scripts/serious_word.py`).
 - **A Verifier FAIL of the head still holds.** The gate never merges past a
   Verifier verdict for the head it would merge that does not pass. A Verifier
   verdict for an earlier head, or none, is not waited for: the Verifier checks

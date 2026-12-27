@@ -3,7 +3,8 @@
 
 The CEO, 2026-12-14: *"If it's not in production we should be running it hot
 and fast."* Every fleet repo has a stage. `prelaunch` (no customers yet) merges
-on a green build and is reviewed after; `live` is today's gate, unchanged.
+on a green build unless the review found a serious fault, and is often reviewed
+after; `live` is today's gate, unchanged.
 `standards/release-stage.md` says what each stage means. This module is the one
 place the stage is read. It changes no gate by itself: nothing calls it until
 the gate card of the epic lands.
