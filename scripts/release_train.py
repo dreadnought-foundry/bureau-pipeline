@@ -2423,8 +2423,9 @@ def _run_shown(argv, *, cwd, env, show, one_stream=False):
     writes to a job's pipe, which Python would otherwise hold back. The two
     streams are read side by side and shown in the order they arrive, or are
     one stream with `one_stream`. Nothing about showing a line may stop the
-    script halfway: a byte that is no text is replaced, and when `show` fails
-    the rest is still read, and its error is raised once the script has ended.
+    script halfway: a byte that is no text is replaced, and when `show` or a
+    read fails the rest is still read, and the error is raised once the script
+    has ended.
     Stopped itself, this process stops the script, as `subprocess.run` does.
     """
     process = subprocess.Popen(
@@ -2438,19 +2439,28 @@ def _run_shown(argv, *, cwd, env, show, one_stream=False):
         try:
             for line in stream:
                 came.put((k, line))
+        except Exception as error:  # noqa: BLE001 — raised once the script ended
+            came.put((k, error))
+            # The rest is lost, and still read: a script nobody reads stops at
+            # a full pipe.
+            while os.read(stream.fileno(), 65536):
+                pass
         finally:
             came.put((k, None))
 
-    for k, stream in enumerate(streams):
-        threading.Thread(target=read, args=(k, stream), daemon=True).start()
     kept: list[list[str]] = [[] for _ in streams]
-    failed = None
+    failed = unread = None
     try:
+        for k, stream in enumerate(streams):
+            threading.Thread(target=read, args=(k, stream), daemon=True).start()
         left = len(streams)
         while left:
             k, text = came.get()
             if text is None:
                 left -= 1
+                continue
+            if isinstance(text, Exception):
+                unread = text
                 continue
             kept[k].append(text)
             if failed is not None:
@@ -2475,8 +2485,8 @@ def _run_shown(argv, *, cwd, env, show, one_stream=False):
         raise
     for stream in streams:
         stream.close()
-    if failed is not None:
-        raise failed
+    if failed is not None or unread is not None:
+        raise failed or unread
     texts = ["".join(lines) for lines in kept]
     return subprocess.CompletedProcess(
         argv, process.returncode, texts[0], None if one_stream else texts[1])
