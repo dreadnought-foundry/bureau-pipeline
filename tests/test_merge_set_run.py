@@ -55,6 +55,7 @@ class Hub:
         self.conflicts, self.broken, self.writes = set(), set(), []
         self.unmarked: set = set()
         self.edited: dict = {}  # a comment's id, and when it was edited
+        self.locked = False  # `main` takes a change only through a pull request
         self.refs["main"] = self.commit([], "start")
 
     def commit(self, parents, message):
@@ -69,7 +70,8 @@ class Hub:
         head = self.commit([self.refs["main"]], f"work {number}")
         self.refs[branch] = head
         self.pulls[number] = {
-            "number": number, "state": "open", "draft": draft, "merged": False, "body": body,
+            "number": number, "node_id": f"PR_{number}",
+            "state": "open", "draft": draft, "merged": False, "body": body,
             "title": f"feat: {number}", "user": {"login": author},
             "changed_files": len(paths or (1,)), "created_at": "2026-12-24T02:00:00Z",
             "head": {"sha": head, "ref": branch, "repo": {"full_name": REPO}},
@@ -140,6 +142,11 @@ class Hub:
         path = path.removeprefix(f"repos/{REPO}/")
         if any(b == f"{method} {path}" for b in self.broken):
             raise run.GitHubError(502, path)
+        if (method, path) == ("POST", "graphql") and "markPullRequestReadyForReview" in body["query"]:
+            self.writes.append((method, "ready", body["variables"]))
+            [one] = [p for p in self.pulls.values() if p["node_id"] == body["variables"]["id"]]
+            one["draft"] = False
+            return {"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": False}}}}
         if (method, path) == ("POST", "graphql"):  # a read: when each comment was edited
             assert "lastEditedAt" in body["query"]
             known = {c["node_id"] for notes in self.notes.values() for c in notes}
@@ -163,7 +170,8 @@ class Hub:
         if (method, path) == ("POST", "pulls"):
             number = 9000 + len(self.pulls)
             self.pulls[number] = {
-                "number": number, "state": "open", "draft": body["draft"], "merged": False,
+                "number": number, "node_id": f"PR_{number}",
+                "state": "open", "draft": body["draft"], "merged": False,
                 "body": body["body"], "title": body["title"], "user": {"login": QA},
                 "changed_files": 1, "created_at": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "head": {"sha": self.refs[body["head"]], "ref": body["head"],
@@ -175,14 +183,22 @@ class Hub:
             return {}
         if method == "PATCH" and path == "git/refs/heads/main":
             assert body["force"] is False
+            if self.locked:
+                raise run.GitHubError(422, "main: Changes must be made through a pull request.")
             if not self.holds(body["sha"], self.refs["main"]):
                 raise run.GitHubError(422, "Update is not a fast forward")
-            self.refs["main"] = body["sha"]
-            for n, p in self.pulls.items():
-                if p["state"] == "open" and n not in self.unmarked \
-                        and self.holds(body["sha"], p["head"]["sha"]):
-                    p.update(state="closed", merged=True)
-            return {}
+            return self.main_is(body["sha"])
+        if method == "PUT" and path.startswith("pulls/") and path.endswith("/merge"):
+            one = self.pulls[int(path.split("/")[1])]
+            if one["draft"]:
+                raise run.GitHubError(405, "Pull Request is still a draft")
+            if one["head"]["sha"] != body["sha"]:
+                raise run.GitHubError(409, "Head branch was modified. Review and try the merge again.")
+            assert body["merge_method"] == "merge"
+            made = self.commit([self.refs["main"], body["sha"]],
+                               f"{body['commit_title']}\n\n{body['commit_message']}")
+            self.main_is(made)
+            return {"sha": made, "merged": True}
         if method == "DELETE" and path.startswith("git/refs/heads/"):
             gone = path.removeprefix("git/refs/heads/")
             del self.refs[gone]
@@ -194,6 +210,14 @@ class Hub:
             self.say(int(path.split("/")[1]), body["body"])
             return self.notes[int(path.split("/")[1])][-1]
         raise AssertionError(f"{method} {path}")
+
+    def main_is(self, sha):
+        self.refs["main"] = sha
+        for n, p in self.pulls.items():
+            if p["state"] == "open" and n not in self.unmarked \
+                    and self.holds(sha, p["head"]["sha"]):
+                p.update(state="closed", merged=True)
+        return {}
 
     def wrote(self, method, path):
         return [b for m, p, b in self.writes if (m, p) == (method, path)]
@@ -541,6 +565,117 @@ def test_green_moves_main_to_exactly_what_was_tested(hub, gate):
     assert gate.checked == [9, 3, 7] and gate.finished == [9, 3, 7]
     assert gate.facts == {9: None, 3: None, 7: None}, "what each check left is still there"
     assert "bot/merge-set" not in hub.refs
+
+
+# -- where `main` takes a change only through a pull request (DRE-13521) -----
+
+def locked(hub, gate, *others):
+    pull, tip = formed(hub, gate, *others)
+    hub.checks[tip], hub.locked = GREEN, True
+    return pull, tip, hub.refs["main"]
+
+
+def test_on_a_locked_main_it_lands_through_its_own_pull_request(hub, gate):
+    pull, tip, start = locked(hub, gate, 3, 7)
+    answer = land(hub, gate, pull)
+    assert answer == {"set": "landed", "sha": tip, "members": [9, 3, 7]}
+    made = hub.commits[hub.refs["main"]]
+    assert [p["sha"] for p in made["parents"]] == [start, tip]
+    [sent] = hub.wrote("PUT", f"pulls/{pull}/merge")
+    assert (sent["sha"], sent["merge_method"]) == (tip, "merge"), "only the tested commit"
+    assert made["message"].startswith(f"Merge pull request #{pull} from acme/bot/merge-set\n\n")
+    assert "Merge set: #9, #3, #7" in made["message"]
+    assert all(hub.pulls[n]["merged"] for n in (9, 3, 7, pull))
+    assert gate.released == [9] and gate.finished == [9, 3, 7]
+    assert "bot/merge-set" not in hub.refs
+    assert land(hub, gate, pull)["set"] == "none" and gate.finished == [9, 3, 7]
+
+
+def test_the_direct_move_is_tried_first_and_nothing_else_follows_it(hub, gate):
+    pull, tip = formed(hub, gate, 3)
+    hub.checks[tip] = GREEN
+    land(hub, gate, pull)
+    assert hub.wrote("PUT", f"pulls/{pull}/merge") == [] and hub.wrote("POST", "ready") == []
+
+
+def test_a_locked_main_works_under_any_name(hub, gate):
+    """The set's subject and its pull request both follow the branch it was made for."""
+    pull, tip, _ = locked(hub, gate, 3)
+    assert hub.pulls[pull]["base"]["ref"] == "main"
+    land(hub, gate, pull)
+    assert hub.wrote("PATCH", "git/refs/heads/main") == [{"sha": tip, "force": False}]
+
+
+@pytest.mark.parametrize("step", ["ready", "merge"])
+def test_refused_that_way_too_it_is_dropped_and_they_go_one_by_one(hub, gate, step):
+    pull, _, start = locked(hub, gate, 3)
+    send = hub.send
+
+    def refuse(method, path, body):
+        if (step == "merge" and method == "PUT") or (
+                step == "ready" and "markPullRequestReady" in str(body)):
+            raise run.GitHubError(405, "At least 1 approving review is required.")
+        return send(method, path, body)
+    hub.send = refuse
+    answer = land(hub, gate, pull)
+    assert (answer["set"], answer["nudge"]) == ("dropped", 9)
+    assert "At least 1 approving review is required." in answer["reason"]
+    assert hub.refs["main"] == start and gate.finished == [] and gate.released == []
+    assert hub.pulls[pull]["state"] == "closed" and "bot/merge-set" not in hub.refs
+    assert hub.said(9, run.ALONE) and hub.said(3, run.DROPPED)
+    assert form(hub, gate)["set"] == "none", "the same set would only be refused again"
+
+
+def test_a_main_that_moves_after_the_refusal_is_never_merged_into(hub, gate):
+    pull, tip, _ = locked(hub, gate, 3)
+    send = hub.send
+
+    def late(method, path, body):
+        answer = send(method, path, body)
+        if "markPullRequestReady" in str(body):
+            hub.refs["main"] = hub.commit([hub.refs["main"]], "someone else's merge")
+        return answer
+    hub.send = late
+    answer = land(hub, gate, pull)
+    assert answer["set"] == "dropped" and not hub.holds(hub.refs["main"], tip)
+    assert hub.wrote("PUT", f"pulls/{pull}/merge") == [] and gate.finished == []
+
+
+def test_a_main_that_moves_in_the_same_moment_is_said_and_its_members_finished(hub, gate):
+    """GitHub checks the set's commit and not `main`'s, unless the lock asks for an
+    up-to-date branch. The members did merge, so they are finished, and the set says it."""
+    pull, tip, _ = locked(hub, gate, 3)
+    send = hub.send
+
+    def late(method, path, body):
+        if method == "PUT":
+            hub.refs["main"] = hub.commit([hub.refs["main"]], "someone else's merge")
+        return send(method, path, body)
+    hub.send = late
+    answer = land(hub, gate, pull)
+    assert answer["set"] == "landed" and gate.finished == [9, 3]
+    [note] = hub.said(pull, run.BESIDE)
+    assert tip in note
+
+
+def test_a_merge_github_made_but_did_not_confirm_is_finished(hub, gate):
+    pull, _, _ = locked(hub, gate, 3)
+    send = hub.send
+
+    def lost(method, path, body):
+        answer = send(method, path, body)
+        if method == "PUT":
+            raise run.GitHubError(502, "merge")
+        return answer
+    hub.send = lost
+    assert land(hub, gate, pull)["set"] == "landed" and gate.finished == [9, 3]
+
+
+def test_a_run_that_stops_after_that_merge_is_finished_by_the_next(hub, gate):
+    pull, _, _ = locked(hub, gate, 3, 7)
+    stopped(hub, gate, pull, 3)
+    assert land(hub, gate, pull)["set"] == "landed"
+    assert gate.finished == [9, 3, 7] and gate.released == [9]
 
 
 def test_running_checks_wait_and_write_nothing(hub, gate):
@@ -1299,6 +1434,19 @@ def test_only_a_member_finished_again_is_marked_so(the_script, tmp_path):
     gate.finish(3, {"SHA": "abc"})
     assert (tmp_path / "log").read_text().splitlines() == [
         "finish 3 again=no", "finish 3 again=yes"]
+
+
+def test_what_github_said_is_kept(tmp_path, monkeypatch, few_programs):
+    gh = tmp_path / "gh"
+    gh.write_text('#!/bin/sh\necho "gh: Changes must be made through a pull request. (HTTP 422)"'
+                  ' >&2\nexit 1\n')
+    gh.chmod(0o755)  # nosec B103 — a test stub on PATH
+    monkeypatch.setenv("PATH", f"{tmp_path}{run.os.pathsep}{run.os.environ['PATH']}")
+    with pytest.raises(run.GitHubError) as e:
+        run.GitHub().send("PATCH", "repos/a/b/git/refs/heads/main", {"sha": "x"})
+    assert e.value.status == 422
+    assert "Changes must be made through a pull request." in str(e.value)
+    assert str(e.value).count("HTTP 422") == 1
 
 
 @pytest.mark.parametrize("path, token", [
