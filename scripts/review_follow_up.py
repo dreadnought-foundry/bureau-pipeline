@@ -139,6 +139,16 @@ anchor (`POLISH_LINE`), and never the findings mode's act — the merged-review
 backstop (DRE-10732) reads that one as proof the findings were filed, and a
 polish card filed before the merge proves nothing about a later head. A run
 that files nothing posts nothing.
+
+## A private fix (DRE-13620)
+
+A shortened verdict (`private_fix.shorten`) shows no findings and gets no fixer,
+so its card goes to a person, with fixed words and `PERSON_LABELS`. Merged, it is
+titled `PRIVATE_TITLE` and named on the pull request like any other
+(`file_for_a_person`). Still OPEN, it is titled `SENT_BACK_TITLE`
+(`file_while_open`), and no comment is posted: this act's comment says the
+findings were filed after the merge, and the backstop believes it. One such card
+is open at a time, and a merge that finds it open names it and files no second.
 """
 from __future__ import annotations
 
@@ -180,6 +190,7 @@ FINDINGS_TITLE = "{slug}: review findings on #{pr} after it merged — {card}"
 UNREVIEWED_TITLE = "{slug}: review never finished on #{pr} after it merged — {card}"
 POLISH_TITLE = "{slug}: polish findings on #{pr} — {card}"
 PRIVATE_TITLE = "{slug}: a person reads the review of #{pr} after it merged — {card}"
+SENT_BACK_TITLE = "{slug}: a person fixes #{pr}, which its review sent back — {card}"
 NO_CARD = "no card"
 #: The polish card's first line, which the epic's proof (DRE-10843) reads.
 POLISH_FIRST = "Polish list: findings on #{pr} the critic sorted under Polish."
@@ -288,6 +299,57 @@ def kept_back(record: dict, verdict_body: str | None) -> str | None:
     return None
 
 
+def _person_title(template: str, record: dict, slug: str) -> str:
+    return template.format(slug=slug, pr=record.get("number"), card=card_of(record) or NO_CARD)
+
+
+def waits_for_a_person(record: dict, comments: list, qa_login: str) -> bool:
+    """Was this open pull request sent back by a review that shows no findings, so
+    that nothing but a person goes on with it? A review that couldn't read the
+    card or the pull request is asked for once more by the sweep first. Read off
+    the comments alone: an ordinary open pull request costs no request here."""
+    latest = merge_gate.latest_verdict_record(comments, qa_login, merge_gate.CRITIC_MARKER)
+    if latest is None or merge_gate.verdict_token(_line(latest), merge_gate.CRITIC_MARKER) != REQUEST_CHANGES:
+        return False
+    body, head = latest.get("body"), record.get("headRefOid") or ""
+    if private_fix.unread(body):
+        return bool(head) and any(f"{private_fix.REREAD_TAG} @{head}" in (c.get("body") or "")
+                                  for c in comments)
+    return private_fix.is_short(body)
+
+
+def file_while_open(repo: str, pr: str, record: dict) -> int:
+    """One card with fixed words for an open pull request `waits_for_a_person`
+    says yes to. The open card is the count, so nothing is posted."""
+    slug = upload_agent_log.repo_slug(repo)
+    if not slug:
+        print(f"{NONE}{repo} is not in config/repo-map.json, so no card can be routed — "
+              "nothing was filed")
+        return 1
+    named = _person_title(SENT_BACK_TITLE, record, slug)
+    try:
+        found = linear_ops.find_open(named)
+    except Exception as e:  # noqa: BLE001 — any Linear or transport failure
+        print(f"{NONE}the lookup for an open {named!r} failed, so nothing was filed ({e})")
+        return 1
+    if found:
+        print(f"{NONE}{found} is already open as {named!r}")
+        return 0
+    card = linear_ops.create_card(named, "\n".join([
+        f"The review of #{record.get('number')} asked for changes. Its findings aren't shown on "
+        "GitHub or here, and no agent fixes them.", "",
+        f"- Pull request: #{record.get('number')} in {repo} — {record.get('url') or ''}",
+        f"- The reviewed head: {record.get('headRefOid') or 'unknown'}",
+        f"- The pull request's card: {card_of(record) or 'none — its branch names no card'}", "",
+        "Run the same check on your own Mac to see what it found.", "",
+        "## Acceptance criteria", "",
+        f"- [ ] #{record.get('number')} is fixed and its newest review approves it, or it is closed.",
+        ""]),
+        repo_slug=slug, labels=list(PERSON_LABELS), lane=LANE)
+    print(f"follow-up: {card['identifier']} asks a person to fix #{pr}")
+    return 0
+
+
 def file_for_a_person(repo: str, pr: str, record: dict, comments: list, slug: str, why: str,
                       *, red: bool) -> int:
     """One card with fixed words after a red review of a merged pull request.
@@ -295,12 +357,13 @@ def file_for_a_person(repo: str, pr: str, record: dict, comments: list, slug: st
     if not red:
         print(f"{NONE}the findings of #{pr} aren't shown, and no red review waits on it")
         return 0
-    named = PRIVATE_TITLE.format(slug=slug, pr=record.get("number"), card=card_of(record) or NO_CARD)
+    named = _person_title(PRIVATE_TITLE, record, slug)
     if filed_already(comments, unreviewed=False):
         print(f"{NONE}#{pr} already carries this act's comment naming its {named!r} card")
         return 0
     try:
-        found = linear_ops.find_open(named)
+        found = (linear_ops.find_open(named)
+                 or linear_ops.find_open(_person_title(SENT_BACK_TITLE, record, slug)))
     except Exception as e:  # noqa: BLE001 — any Linear or transport failure
         print(f"{NONE}the lookup for an open {named!r} failed, so nothing was filed ({e})")
         return 1
@@ -757,6 +820,8 @@ def file(repo: str, pr: str, *, qa_login: str, unreviewed: bool) -> int:
         split = split_of(repo, comments, qa_login)
         if split is not None:
             return file_split(repo, pr, record, comments, *split)
+        if not merged(record) and waits_for_a_person(record, comments, qa_login):
+            return file_while_open(repo, pr, record)
         verdict, why = blocking_verdict(record, comments, qa_login)
         if verdict is None:
             print(NONE + why)

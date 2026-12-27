@@ -103,6 +103,13 @@ token defanged so nothing reads the quote as a rejection, and the job's own
 red line names the hold and the rule that held it instead of saying the critic
 crashed.
 
+A private fix is the exception (DRE-13620), and so is a pull request or a card
+the pipeline couldn't read. There the hold keeps its first line, one fixed
+sentence and the line naming the head and the run. The findings are quoted
+nowhere, neither in the comment nor in the job log. The review is still re-asked
+once, and a second hold still sends the card to Triage. A person then runs the
+same check on their own Mac (`docs/private-fixes.md`).
+
 **A held review is re-asked with its reason, never re-run blind** (DRE-9230).
 On portico #1107 the hold failed the review job, the sweep called it a crashed
 review and re-ran the same review, told nothing, and it held again. The hold

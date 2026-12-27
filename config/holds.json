@@ -460,6 +460,25 @@
       ]
     },
     {
+      "file": "scripts/review_follow_up.py",
+      "scope": "<module>",
+      "anchor": "The card a person reads",
+      "note": "PERSON_LABELS: the card about a private fix's review is created in Intake already held, with no stamp. The review's findings are shown nowhere, so no agent can work from it, and a person fixes the pull request or reads the review after it merged (DRE-13620).",
+      "reasons": [
+        {
+          "reason": "manual",
+          "lifts": "manual",
+          "tried_first": "none — a private fix is a person's by design, and no fix run starts on one"
+        }
+      ],
+      "readers": [
+        "sweep",
+        "fix-dispatch",
+        "medic",
+        "limit-recovery"
+      ]
+    },
+    {
       "file": "scripts/release_deferral.py",
       "scope": "<module>",
       "anchor": "a person finishes it, nothing builds it",

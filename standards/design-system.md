@@ -268,7 +268,10 @@ and the repo's own record (`LOCK.json`, or Portico's `atoms.approved.test.ts`)
 read it, the way the merge gate reads `🔎 proof-row-accepted:`
 (`standards/card-quality.md`). `parts_review.provisional_records(text)` returns
 `(name, path, reasoning)` for every such line. The record is readable from
-files and comments, never from a person's memory.
+files and comments, never from a person's memory. When a verdict is shortened
+because its pull request is a private fix or couldn't be read
+(`scripts/private_fix.py`, DRE-13620), the line stays with its name and path,
+and its reasoning reads `not shown here`.
 
 ### The one question (rule 4(c))
 

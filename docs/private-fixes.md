@@ -13,7 +13,8 @@ and a link to the run.
   and the review runs once more by itself. When the card doesn't exist, the comment says so.
 - **When a check doesn't pass,** run the same check on your own Mac. No agent fixes a private fix.
 
-After a merge, a review that asked for changes files one card in Intake. It asks a person to read the
-review and names no finding.
+A review that asks for changes files one card in Intake, for a person. Before the merge it asks for the
+fix, and after it for somebody to read the review. It names no finding. A failed tester's check files
+no card, so look at the pull request.
 
 `scripts/private_fix.py` holds the rule.

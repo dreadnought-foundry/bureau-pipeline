@@ -5,7 +5,9 @@ A private fix says on GitHub only "Security fix, details in chat". Its tester
 and its reviewer still read everything, and the merge gate still decides on
 their verdicts, but their comments, their copies on the card and the medic's
 words name what they found. So on a private fix each of them says the verdict,
-one fixed sentence and a link to the run, and nothing else.
+one fixed sentence and a link to the run, and nothing else. Two lines of an
+approval are records another reader needs, and they stay with their reasons taken
+out (`_records`): an accepted proof row and a provisional part.
 
 THIS FILE IS THE ONE PLACE THAT HOLDS THE RULE. Everything else asks it:
 
@@ -18,8 +20,9 @@ THIS FILE IS THE ONE PLACE THAT HOLDS THE RULE. Everything else asks it:
   * `check_critic_result.py` and `verdict_evidence.py` keep the review's own
     words out of the job log (`log_words`), and `execution_result.py` and
     `death_receipt.py` its last message (`last_words_may_stand`);
-  * `review_follow_up.py` files one card for a person after a merge, with fixed
-    words, `agent-fix.yml` doesn't start, and the sweep sends no fixer;
+  * `review_follow_up.py` files one card for a person, with fixed words, when a
+    private fix is sent back and again when it merges that way, `agent-fix.yml`
+    doesn't start, and the sweep sends no fixer;
   * the sweep asks once per commit for a red review that couldn't read the card
     or the pull request (`unread`, `reread_note`);
   * `medic.yml` puts fixed words in place of the diagnosis (`quiet-medic`).
@@ -83,7 +86,7 @@ _NOT_PASSED = ("Private fix. The check didn't pass. The run is linked here, but 
                "show the reason. Run the same check on your own Mac. {run}")
 _NO_VERDICT = ("Private fix. The check didn't finish, so there is no verdict. "
                "Run the review again. {run}")
-#: One sentence says why nothing is shown; `findings_withheld` finds it again.
+#: One sentence says why nothing is shown.
 _UNREAD = {
     CARD_UNREAD: "The card couldn't be read, so the findings aren't shown here.",
     PULL_UNREAD: "The pull request couldn't be read, so the findings aren't shown here.",
@@ -95,6 +98,11 @@ _MISSING_REST = " Open the pull request again from a branch that names the right
 REREAD_TAG = "review-asked-again-unread"
 REREADS = 1
 _LOG_LINE = "the review's own words are left out of this log"
+#: Ends the sentence of every shortened comment, and doesn't show on GitHub. The
+#: readers know a short comment by this mark and its place, never by the sentence:
+#: a review of this rule quotes the sentence, and must still get its fixer.
+_MARK = "<!-- private-fix-comment: {case} -->"
+_MARKED = re.compile(r" <!-- private-fix-comment: ([a-z-]+) -->$")
 
 
 # --- which pull request is private --------------------------------------------------
@@ -224,7 +232,13 @@ def once_more(settled: str, repo: str, pr: str, card: str) -> str:
     """The answer just before a comment is posted, which can be an hour after it
     was settled. Words added in the meantime count, and an outage that is over
     gives an ordinary pull request its findings. An outage that began in the
-    meantime doesn't take them away again."""
+    meantime doesn't take them away again.
+
+    It costs at most one GitHub read and one card read per posted verdict, with no
+    second try. The card is asked at the read door where that is on, never during a
+    Linear hold, and not at all once the pull request's own words settle it. The
+    run's snapshot would be cheaper and can be an hour old, and a finding that is
+    public once can't be taken back."""
     if settled == PRIVATE:
         return PRIVATE
     now = case_of(repo, pr, card)
@@ -269,20 +283,23 @@ def decide_run(repo: str, *, event: str, branch: str, default: str, sha: str, ca
 # --- what is left of a comment --------------------------------------------------------
 
 
-_KINDS = (
-    ("🔎", "QA Critic", ("APPROVE", "REQUEST_CHANGES")),
-    ("🧪", "QA Verifier", ("PASS", "FAIL", "SKIP")),
-)
+#: Who writes a comment: the badge, the name, the verdicts and what a neutral
+#: line says it is not.
+_KINDS = {
+    "critic": ("🔎", "QA Critic", ("APPROVE", "REQUEST_CHANGES"), "code"),
+    "tester": ("🧪", "QA Verifier", ("PASS", "FAIL", "SKIP"), "feature"),
+}
 _PASSES = ("APPROVE", "PASS", "SKIP")
 _UNREADABLE_LINE = ("left a first line that isn't shown here — re-review needed, "
-                    "this is NOT a code rejection.")
+                    "this is NOT a {what} rejection.")
 _CONTENT = re.compile(r" content:([0-9a-f]{64})$")
 
 
-def _first_line(line: str) -> tuple[str, str]:
+def _first_line(line: str, by: str) -> tuple[str, str]:
     """The first line as it may stand, and its verdict ("" for none). A verdict's
     line is put together again from the parts the readers use, because it began
-    as the first line of a file the reviewer wrote."""
+    as the first line of a file the reviewer wrote. A line nobody can read gets
+    the badge of `by`, the check that posts it."""
     import held_verdict
     import merge_gate
     import verdict_cause
@@ -290,7 +307,7 @@ def _first_line(line: str) -> tuple[str, str]:
     if line.startswith(held_verdict.HOLD_OPENING):  # the evidence gate's own line
         return (f"{held_verdict.HOLD_OPENING} — re-review needed, "
                 "this is not a code rejection."), ""
-    for badge, name, words in _KINDS:
+    for badge, name, words, _what in _KINDS.values():
         if not merge_gate.opens_with_marker(line, name):
             continue
         verdict = merge_gate.verdict_token(line, name)
@@ -303,8 +320,8 @@ def _first_line(line: str) -> tuple[str, str]:
                 f" {verdict_cause.CAUSE_PREFIX}{cause}" if cause else "",
                 f" @{sha}" if sha else "",
                 f" content:{content.group(1)}" if content else "")), verdict
-        return f"{badge} {name} {_UNREADABLE_LINE}", ""
-    return f"🔎 QA Critic {_UNREADABLE_LINE}", ""
+    badge, name, _words, what = _KINDS[by]
+    return f"{badge} {name} {_UNREADABLE_LINE.format(what=what)}", ""
 
 
 def _hold_line(body: str) -> list[str]:
@@ -312,7 +329,28 @@ def _hold_line(body: str) -> list[str]:
     import held_verdict
 
     last = body.rstrip().splitlines()[-1:]
-    return last if last and held_verdict._FOOTER.match(last[0]) else []
+    return last if last and held_verdict.is_footer(last[0]) else []
+
+
+_NOT_SHOWN = "not shown here"
+#: What a part's name and its file look like, so no prose passes for either.
+_PART_NAME, _PART_PATH = re.compile(r"[\w.]+"), re.compile(r"[\w./@()\[\]-]+")
+
+
+def _records(body: str) -> list[str]:
+    """The lines of an approval that other readers act on, put together again without
+    their reasons. The merge gate reads an accepted proof row, whose two quotes are
+    of the committed record. The weekly sweep reads a provisional part, whose name
+    and file are in the diff."""
+    import parts_review
+    import proof_record
+
+    return [f"{proof_record.ACCEPTANCE_MARK} “{criterion}” — seen: “{seen}” — "
+            f"differs: {_NOT_SHOWN} — reason: {_NOT_SHOWN}"
+            for criterion, seen in proof_record.acceptances(body)] + [
+        f"{parts_review.PROVISIONAL_MARK} `{part.name}` at `{part.path}` — reasoning: {_NOT_SHOWN}"
+        for part in parts_review.provisional_records(body)
+        if _PART_NAME.fullmatch(part.name) and _PART_PATH.fullmatch(part.path)]
 
 
 def sentence(case: str, verdict: str, run: str) -> str:
@@ -327,30 +365,35 @@ def sentence(case: str, verdict: str, run: str) -> str:
     return said.format(run=run).rstrip()
 
 
-def shorten(body: str, case: str, run: str) -> str:
-    """The comment a private fix gets in place of `body`."""
-    first, verdict = _first_line(body.splitlines()[0] if body.strip() else "")
-    return "\n\n".join([first, sentence(case, verdict, run), *_hold_line(body)]) + "\n"
+def shorten(body: str, case: str, run: str, *, by: str = "critic") -> str:
+    """The comment a private fix gets in place of `body`, which `by` wrote."""
+    first, verdict = _first_line(body.splitlines()[0] if body.strip() else "", by)
+    return "\n\n".join([first, f"{sentence(case, verdict, run)} {_MARK.format(case=case)}",
+                        *(_records(body) if verdict == "APPROVE" else []), *_hold_line(body)]) + "\n"
 
 
-def _says(body: str | None, sentences: tuple[str, ...]) -> bool:
-    return any(line.startswith(sentences) for line in (body or "").splitlines())
+def short_case(body: str | None) -> str:
+    """The case `shorten` wrote this comment for, or "" for any other comment. Its
+    mark ends the third line and counts nowhere else, so a quoted one doesn't."""
+    lines = (body or "").splitlines()
+    m = _MARKED.search(lines[2].rstrip()) if len(lines) > 2 and not lines[1].strip() else None
+    return m.group(1) if m and m.group(1) in CASES else ""
 
 
 def unread(body: str | None) -> bool:
     """Was this comment shortened because a read failed, one that can work now?"""
-    return _says(body, tuple(_UNREAD.values()))
+    return short_case(body) in _UNREAD
 
 
 def findings_withheld(body: str | None) -> bool:
     """Was this comment shortened only because nobody could tell? Then it holds
     nothing a fixer could work from."""
-    return unread(body) or _says(body, (_MISSING,))
+    return unread(body) or short_case(body) == CARD_MISSING
 
 
 def is_short(body: str | None) -> bool:
     """Is this a comment `shorten` wrote, for whichever reason?"""
-    return findings_withheld(body) or _says(body, ("Private fix. ",))
+    return short_case(body) != ""
 
 
 def reread_note(sha: str) -> str:
@@ -445,6 +488,7 @@ def main(argv: list[str]) -> int:
     p = mode("shorten", "--repo", "--pr", "--card", "--file", "--run-url",
              repo=True, pr=True, file=True)
     p.add_argument("--settled", default=None)
+    p.add_argument("--by", choices=sorted(_KINDS), default="critic", help="whose comment it is")
     p.add_argument("--whole", action="store_true",
                    help="the pipeline wrote this status itself: say the case, keep the text")
     mode("withheld", "--file", file=True)
@@ -465,7 +509,7 @@ def main(argv: list[str]) -> int:
         if case != ORDINARY and not args.whole:
             path = Path(args.file)
             body = path.read_text(encoding="utf-8", errors="replace")
-            path.write_text(shorten(body, case, args.run_url), encoding="utf-8")
+            path.write_text(shorten(body, case, args.run_url, by=args.by), encoding="utf-8")
         return _say(case)
 
     kept, files = Path(args.words), (Path(args.report), Path(args.question), Path(args.choices))
