@@ -272,6 +272,9 @@ OUTCOME_BY_HAND_FORCED = "by-hand-forced-promoting"
 OUTCOME_FORCE_NEEDS_REASON = "by-hand-force-needs-reason"
 OUTCOME_FORCE_NOT_OPERATOR = "by-hand-force-not-operator"
 OUTCOME_NOT_ON_TRUNK = "by-hand-candidate-not-on-main"
+#: A person put the channel back (`channel_back.py`). Never this module's
+#: answer, and never a promoting outcome: nothing here moves backwards.
+OUTCOME_WENT_BACK = "by-hand-went-back"
 
 #: The mirror check's two refusals (DRE-6496). Named apart for the same reason
 #: the harness's are: "agent-bureau's mirror of this change is behind" and

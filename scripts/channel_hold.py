@@ -62,7 +62,8 @@ What is needed next is exactly one of `NEXT_STEPS`:
   * a fix — a job failed at a step (a test or a harness scenario), or the
     decision is `mirror-tests-failed`;
   * a person — the run is already on attempt 2 or later, the decision is
-    `channel-held` (paused by hand, the `CHANNEL_HOLD` text quoted),
+    `channel-held` (paused by hand, the `CHANNEL_HOLD` text quoted) or
+    `by-hand-went-back` (a person put `stable` back, which holds it too),
     `mirror-check-blocked` or a by-hand refusal, or a diagnosis read failed
     (named);
   * a wait — no job has failed or gone 2 hours, and the decision is
@@ -242,7 +243,10 @@ OUTCOME_NEXT = {
     # job stuck 2 hours is named by `running_job` before this is read.
     pc.OUTCOME_UNIT_NOT_FINISHED: WAIT,
     pc.OUTCOME_UNIT_UNPROVEN: RERUN,
+    pc.OUTCOME_WENT_BACK: PERSON,
 }
+#: A person paused the channel, or put it back, which pauses it too.
+PAUSED = (pc.OUTCOME_HELD, pc.OUTCOME_WENT_BACK)
 #: The decisions that are a person's whatever the jobs say.
 PERSON_OUTCOMES = frozenset(o for o, step in OUTCOME_NEXT.items() if step == PERSON)
 DECISION_OUTCOMES = frozenset(NOT_A_HOLD | set(OUTCOME_NEXT))
@@ -532,7 +536,7 @@ def promotions(reader, repo: str, at: datetime | None,
         newest = newest or decision
         if not want_stable:
             break
-        if decision.outcome in pc.PROMOTING_OUTCOMES:
+        if decision.outcome in (*pc.PROMOTING_OUTCOMES, pc.OUTCOME_WENT_BACK):
             m = PROMOTED_SHA.search(decision.reason)
             if m:
                 stable = m.group("sha")
@@ -752,7 +756,7 @@ def next_step(reading: Reading, hold_text: str = "") -> tuple[str, str]:
     """(one of NEXT_STEPS, the one sentence why)."""
     decision, job = reading.decision, reading.failing
     outcome = decision.outcome if decision else None
-    if outcome == pc.OUTCOME_HELD:
+    if outcome in PAUSED:
         said = _held_text(hold_text, decision)
         return PERSON, (f"the channel is paused by hand — CHANNEL_HOLD reads "
                         f"\"{said}\"; clear it to let {pc.CHANNEL} move."
@@ -824,7 +828,7 @@ def _doing(job: Job) -> str:
 def job_label(reading: Reading) -> tuple[str, str]:
     """(the failing job's name or what stands for it, the run to open)."""
     decision = reading.decision
-    if decision and decision.outcome == pc.OUTCOME_HELD:
+    if decision and decision.outcome in PAUSED:
         return "no failing job — paused by hand", decision.run_url or "none"
     if reading.failing:
         return reading.failing.name, reading.failing.run_url or "none"
@@ -837,7 +841,7 @@ def job_word(reading: Reading) -> str:
     """`Stuck job` for a job named because it is still going, else
     `Failing job`."""
     decision, job = reading.decision, reading.failing
-    if decision and decision.outcome == pc.OUTCOME_HELD:
+    if decision and decision.outcome in PAUSED:
         return "Failing job"
     return "Stuck job" if job and job.state not in FAILING else "Failing job"
 
