@@ -57,7 +57,7 @@ for needle, err in refuse.items():
     if needle in line:
         done(code=1, err=err)
 if args[:2] == ["variable", "set"]:
-    state["hold"] = option("--body")
+    state["hold"] = "" if state.get("deaf") else option("--body")
     done()
 chain = state["chain"]
 url = next(a for a in args if a.startswith("repos/"))
@@ -288,6 +288,21 @@ def test_a_hold_a_person_already_set_is_enough_when_it_cannot_be_written(yard):
     y = yard(refuse={"variable set": "HTTP 403", "actions/variables": "HTTP 403"})
     failed, said = y.go(seen="who=octocat since=2026-12-20 bad version")
     assert not failed and y.state["stable"] == B, said
+
+
+@pytest.mark.parametrize("state", [
+    {"refuse": {"variable set": "HTTP 502"}},
+    {"refuse": {"actions/variables": "HTTP 502"}},
+    {"refuse": {"variable set": "HTTP 403: API rate limit exceeded"}},
+    {"deaf": True},                     # written, and never reads back
+])
+def test_a_hold_the_run_only_remembers_is_not_enough(yard, state):
+    """The run's own `vars` may be out of date. Only a token that may not
+    write variables at all falls back on them."""
+    y = yard(**state)
+    failed, said = y.go(seen="who=octocat since=2026-12-20 cleared since")
+    assert failed and y.state["stable"] == C, said
+    assert not any("PATCH" in c["args"] for c in y.writes())
 
 
 def test_a_hold_already_there_keeps_its_own_words(yard):
