@@ -307,7 +307,8 @@ label, does not lift, even if the slug in its stamp has since joined the rail.
 A Queued card whose blockers are all terminal can still be refused at five
 exits of `promote_ready` that used to only log, since DRE-9882 waits at a
 sixth for its own `Observe after:` time, and since DRE-10856 for its own
-`Waits for stable:` line. Each is now said on the card,
+`Waits for stable:` line. Since DRE-13771 an urgent bug that declares a step for
+the CEO waits too. Each is now said on the card,
 once per card per reason (DRE-8646). The first line is
 
     🧾 promotion-wait: <reason> — <card id> <plain sentence>
@@ -374,6 +375,13 @@ followed by what the card waits on and what releases it. `<reason>` is one of:
   card: it is promoted as before, with one plain comment saying the line was
   not read and why. Only a sweep that runs this code reads the line, so a
   repo whose sweep rides `@stable` reads it once `stable` carries DRE-10856.
+
+- `owner-step` — a bug labeled P0 or P1, its level confirmed or not,
+  that declares a step for the CEO: a kept act, or any line or criterion
+  `auto_start.card_step` reads (DRE-13771). The sweep does not start it. A move
+  by hand works as before. The log says
+  `owner-step-waits: <card> <P0|P1> — it declares a step for the CEO; not
+  started` on every pass.
 
 The once-only key is the pair `(card, reason)`: the comment's own head,
 `🧾 promotion-wait: <reason> —`, read back off the card's whole thread through

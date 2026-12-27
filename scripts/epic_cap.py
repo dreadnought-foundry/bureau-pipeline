@@ -145,9 +145,13 @@ CAP_PATH = os.path.join(ROOT, "config", "epic-cap.json")
 QUEUED_LABEL = "epic-queued"
 QUEUED_TAG = "epic-queued"
 STARTED_TAG = "epic-started"
+#: What both receipts of the automatic start say, and no other start does.
+NO_PRESS = "started this epic with no press"
 REDISPATCHED_TAG = "epic-start-redispatched"
+LEFT_TAG = "epic-left-line"
 QUEUED_ACT = "epic-approval-queued"
 STARTED_ACT = "epic-queue-started"
+LEFT_ACT = "epic-line-second-reading"
 REDISPATCHED_ACT = "epic-start-redispatched"
 #: The sweep's hold on the children of an epic the cap has not decided yet
 #: (DRE-6493) — `promotion_refusal`.
@@ -971,7 +975,7 @@ def auto_started_receipt(reason: str, in_motion: int, cap: int) -> str:
     the CEO's approval."""
     return (
         f"▶️ {STARTED_TAG}: all five conditions of the automatic start held, so "
-        f"the sweep started this epic with no press — {reason}. {in_motion} of "
+        f"the sweep {NO_PRESS} — {reason}. {in_motion} of "
         f"{cap} epics are now in motion, this one included."
     )
 
@@ -983,9 +987,32 @@ def bug_started_receipt(reason: str, in_motion: int, cap: int) -> str:
     and may be above `cap`, which a bug is allowed to pass."""
     return (
         f"▶️ {STARTED_TAG}: a confirmed P0 or P1 bug skips the limits, so the "
-        f"sweep started this epic with no press — {reason}. {in_motion} of "
+        f"sweep {NO_PRESS} — {reason}. {in_motion} of "
         f"{cap} epics are now in motion, this one included."
     )
+
+
+def left_the_line_receipt() -> str:
+    """`✋ epic-left-line:` — the second reading of an epic that had started by
+    itself leaves it to the CEO, and it lost its place (DRE-13771). The reason
+    stays in the sweep's log."""
+    return (
+        f"✋ {LEFT_TAG}: this plan is no longer in line. It started by itself "
+        f"once; read again before its next start, it needs an approval. It waits "
+        f"in {GREEN_LIGHT}. Next, read the plan again; to approve it, move it to "
+        f"{IN_PROGRESS}."
+    )
+
+
+def started_by_itself(records) -> bool:
+    """Whether the automatic start ever began this epic: a pipeline receipt of
+    `auto_started_receipt` or `bug_started_receipt` is on its thread, however
+    old and whatever start came after it (DRE-13771). `records` is
+    `linear_ops.comment_records(..., whole_thread=True)`."""
+    return any(record.get("authored_by_pipeline")
+               and (record.get("body") or "").lstrip().startswith(f"▶️ {STARTED_TAG}:")
+               and NO_PRESS in record["body"]
+               for record in records or ())
 
 
 def released_started_receipt(fleet: dict, identifier: str, waited_on) -> str:

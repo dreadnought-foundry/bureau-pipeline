@@ -33,6 +33,10 @@ own `**Waits for stable:** DRE-N` line names a merge bureau-pipeline's
 (`scripts/stable_wait.py`). It is a declared wait too, never clocked: a stuck
 channel raises its own alert (`scripts/channel_hold.py`).
 
+A ninth came with DRE-13771: `owner-step`, said once when an urgent bug card
+declares a step for the owner. The sweep does not start it, and its
+log names it on every pass (`reconcile.OWNER_WAITS_TAG`).
+
 `SAYS_WHY` is every opener a Queued card's thread may carry as the sweep's
 answer for why it has not moved: this module's, the hold stamp, the agent
 blocker's marker, and the ten refusals that already post once. The PROOF card
@@ -79,11 +83,14 @@ OBSERVE_AFTER_RELEASE = "observe-after-release"
 #: `stable` tag does not carry yet (DRE-10856): a declared wait for the
 #: channel, which the first pass after `stable` carries the merge ends.
 WAITS_FOR_STABLE = "waits-for-stable"
+#: An urgent bug card declares a step for the owner (DRE-13771).
+#: A move by hand works as before.
+OWNER_STEP = "owner-step"
 
 #: Every reason the comment may name, in the order `promote_ready` meets them
 #: at the budget exit and after it.
 REASONS = (WIP_CAP, HELD, EPIC_NOT_ACTIVE, EPIC_GATE, EPIC_CAP_QUEUED, OBSERVE_AFTER,
-           OBSERVE_AFTER_RELEASE, WAITS_FOR_STABLE)
+           OBSERVE_AFTER_RELEASE, WAITS_FOR_STABLE, OWNER_STEP)
 
 # `reconcile` owns these two, and importing it here would be a cycle — it
 # imports this module. `tests/test_promotion_wait.py` pins both to the
@@ -251,6 +258,11 @@ def notice(reason: str, card: str, *, epic: str | None = None,
         releases = (f"bureau-pipeline's `stable` tag moving to a commit that "
                     f"carries {named}'s merge. The first sweep after that "
                     "promotes it as usual.")
+    elif reason == OWNER_STEP:
+        first = f"{card} is ready to build, and its card declares a step for the owner."
+        waits = ("the owner. The sweep does not start an urgent bug that names a "
+                 "step of theirs.")
+        releases = "the step being settled. Next, move the card to In Progress."
     else:  # EPIC_CAP_QUEUED — key() refused anything else above
         first = f"{card} waits on its epic {epic}, which the epic cap has queued in line."
         waits = (f"a place under the epic cap for epic {epic}, which waits its "

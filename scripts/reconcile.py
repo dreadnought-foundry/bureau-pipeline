@@ -5118,13 +5118,29 @@ def front_bug_level(card: dict, viewer: str | None) -> str | None:
 #: registry must declare, and this is a log line, not an act.
 BUG_SKIP_TAG = ("bug-skip:")
 
+#: What `bug_skips` puts before the kind of a declared step that is no kept act.
+BUG_SKIP_STEP = ("step: ")
+
+
+def _owner_act(card: dict, rules) -> str | None:
+    """What this bug names for the CEO, or None: `auto_start.kept_act`'s act, or
+    `BUG_SKIP_STEP` and the kind of any other step it declares for the owner."""
+    act, _why = auto_start.kept_act(card["identifier"], card.get("title") or "",
+                                    card.get("description") or "", rules=rules)
+    if act is not None:
+        return act
+    step = auto_start.card_step(card.get("title"), card.get("description"))
+    return f"{BUG_SKIP_STEP}{step}" if step else None
+
 
 def bug_skips(cards, viewer: str | None) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
     """`(skips, kept)` over `cards`: each card whose confirmed P0 or P1 skips
     the limits, mapped to its level, and each such card that names a kept
     act instead, mapped to `(level, act)` — `act` as `auto_start.kept_act`
-    hands it back, never parsed out of its sentence. The operator rules are
-    read once, and only when a card's level skips.
+    hands it back, never parsed out of its sentence, or `BUG_SKIP_STEP` and the
+    kind of any other step the card declares for the owner
+    (`auto_start.card_step`, DRE-13771). The operator rules are read once, and
+    only when a card's level skips.
 
     Asked with no `allowed`, deliberately: the epic route passes its
     mandate's `kept_acts` (`auto_start._no_kept_act`), but the sweep reads
@@ -5141,8 +5157,7 @@ def bug_skips(cards, viewer: str | None) -> tuple[dict[str, str], dict[str, tupl
             rules = auto_start.operator_rules.load_rules()
         ident = card["identifier"]
         level = bug_level.confirmed_level(card, viewer)
-        act, _why = auto_start.kept_act(ident, card.get("title") or "",
-                                        card.get("description") or "", rules=rules)
+        act = _owner_act(card, rules)
         if act is None:
             skips[ident] = level
         else:
@@ -5153,14 +5168,46 @@ def bug_skips(cards, viewer: str | None) -> tuple[dict[str, str], dict[str, tupl
 def bug_skip_kept_line(identifier: str, level: str, act: str) -> str:
     """The line for a confirmed P0 or P1 the CEO's rules hold, worded for
     what `auto_start.kept_act` found: a kept act, the destructive-go rule,
-    or a `**Kept act:**` line naming something that is not a kept act."""
+    a `**Kept act:**` line naming something that is not a kept act, or another
+    step the card declares for the owner. A public log: it never repeats a word
+    of the card."""
     if act in auto_start.operator_rules.KEPT_ACTS:
         what = f"names the kept act {act}"
     elif act == auto_start.operator_rules.DESTRUCTIVE_GO:
         what = f"matches the CEO's {act} rule"
+    elif act.startswith(BUG_SKIP_STEP):
+        what = f"declares a step for the CEO ({act.removeprefix(BUG_SKIP_STEP)})"
     else:
-        what = f"names {act}, not a kept act"
+        what = "names something that is not a kept act"
     return f"{BUG_SKIP_TAG} {identifier} {level} — no skip: {what}; left to the CEO"
+
+
+#: Opens the line the promotion prints, on every pass, for each urgent bug that
+#: waits for the owner (DRE-13771). A log line, not an act: see `BUG_SKIP_TAG`.
+OWNER_WAITS_TAG = ("owner-step-waits:")
+
+
+def owner_waits(cards) -> dict[str, str]:
+    """Each urgent bug in `cards` the sweep must not start because it names
+    something for the CEO (`_owner_act`), mapped to its level.
+
+    The level is the label's, confirmed or not. A label alone never lets a bug
+    skip a limit, but a level this pass cannot confirm must not start one that
+    waits: every doubt holds it."""
+    waits: dict[str, str] = {}
+    rules = None
+    for card in cards:
+        level = next(filter(bug_level.skips, bug_level.levels_on(card)), None)
+        if level is None or not bug_level.is_bug(card) or card.get("parent"):
+            continue
+        if rules is None:
+            rules = auto_start.operator_rules.load_rules()
+        act = _owner_act(card, rules)
+        bodies = card_comment_bodies(card)
+        if (act is not None and act != f"{BUG_SKIP_STEP}{auto_start.AFTER_MERGE}"
+                and dispatches_a_build(bodies) and not card_is_epic(card, bodies)):
+            waits[card["identifier"]] = level
+    return waits
 
 
 def _confirmed_at(card: dict, viewer: str | None) -> datetime | None:
@@ -11251,9 +11298,18 @@ def promote_ready(
     # The skip (DRE-10069), asked of this repo's cards alone: another repo's
     # card is that repo's sweep's to count. A card in `kept` is said where
     # the cap holds it, below.
-    skips, kept = bug_skips(
-        [c for c in candidates if card_repo(c) == REPO_SLUG], viewer)
+    own = [c for c in candidates if card_repo(c) == REPO_SLUG]
+    skips, kept = bug_skips(own, viewer)
     skipped = 0  # of `skips` — promoted with the budget already spent
+    # A bug that declares a step for the owner is not started (DRE-13771):
+    # said on every pass, room or none, and once on the card.
+    waits_for_owner = owner_waits(own)
+    for card in candidates:
+        if card["identifier"] in waits_for_owner:
+            print(f"{OWNER_WAITS_TAG} {card['identifier']} "
+                  f"{waits_for_owner[card['identifier']]} — it declares a step for "
+                  "the CEO; not started")
+            _say_promotion_wait(card, card_comment_bodies(card), promotion_wait.OWNER_STEP)
     # ONE read for every epic this gate will ask about (DRE-3642), before the
     # loop rather than inside it: `epic_gate` above already made it one read
     # per EPIC per sweep, and on a board with nine active epics that was still
@@ -11372,6 +11428,8 @@ def promote_ready(
             # epic that does not admit the card `epic-not-active`, and only
             # then the budget. The epic gate and the cap's queue each cost a
             # read, so they are said past this exit, on a pass with room.
+            if card["identifier"] in waits_for_owner:
+                continue  # said above
             waiting_on = card.get("parent")
             _say_promotion_wait(card, bodies, promotion_wait.budget_reason(
                 labels, bodies,
@@ -11379,6 +11437,8 @@ def promote_ready(
                     card, (waiting_on.get("state") or {}).get("name"))),
                 active=active_count, cap=MAX_WIP)
             continue
+        if card["identifier"] in waits_for_owner:
+            continue  # said before the loop (DRE-13771)
         # The sign-in hold (DRE-9341), once the pass KNOWS the sign-in is
         # refused: every later FLEET card is held here, beside the WIP cap and
         # before any gate below that buys a Linear read (the stale verdict's
@@ -12591,6 +12651,22 @@ def _say_epic_start_held(ident: str, blockers: dict[str, str]) -> None:
         print(f"ERROR: {ident}'s epic-waits receipt did not post: {e}", file=sys.stderr)
 
 
+def _line_decision(epic: dict, fleet: dict):
+    """What the automatic start decides about `epic`, next in the cap's line —
+    or None for one the CEO approved, which starts as it did (DRE-13771).
+
+    Only an epic the automatic start began itself is decided again
+    (`epic_cap.started_by_itself`); the cap can send such a one back to the
+    line. Read off its whole thread, so a later start from the line does not
+    hide where it came from. In doubt it is read again."""
+    ident = epic["identifier"]
+    if not epic_cap.started_by_itself(linear_ops.comment_records(ident, whole_thread=True)):
+        return None
+    count = admission.count(_shadow_read("admission board", admission.read))
+    cap = _shadow_read("admission cap", admission.load)["cap"]
+    return dict(_shadow_decisions([epic], count, cap, fleet=fleet))[ident]
+
+
 def start_queued_epics(close_pass: bool = False) -> None:
     """Start the next waiting epics while the cap has room.
 
@@ -12619,6 +12695,13 @@ def start_queued_epics(close_pass: bool = False) -> None:
     is told once (`_say_epic_start_held`), and the next in line is asked in
     its place. Relations that cannot be read start nothing: a read failure,
     and the pass stops.
+
+    A second one (DRE-13771): an epic the automatic start began with no press,
+    sent back to the line by the cap, is decided again by the automatic
+    start's own rules (`_line_decision`). One it would now leave to the CEO is
+    not started and loses the label, so it waits in Green Light for him and no
+    longer in the line, and its card says so (`✋ epic-left-line:`); one it would queue keeps its place. Either way the
+    next in line is asked. A reading that fails stops the pass.
 
     While the automatic start's switch is live (DRE-10075) a free slot is
     not enough: the admission limit must have room too, read once a pass
@@ -12703,6 +12786,32 @@ def start_queued_epics(close_pass: bool = False) -> None:
                   f"{_named_blockers(blockers) or '(see its epic-gate line)'} — not "
                   "started; the next in line is asked")
             _say_epic_start_held(ident, blockers)
+            continue
+        # A plan nobody pressed for is read again (DRE-13771): its text and its
+        # cards may have changed since the automatic start decided it.
+        try:
+            decision = _line_decision(fresh, fleet)
+        except (linear_ops.LinearError, _ShadowReadFailed) as e:
+            _read_failures.append(f"epic start {ident}: its second reading: {e}")
+            print(f"ERROR: start_queued_epics: {ident} could not be read again ({e}) "
+                  "— not started; stopped this pass", file=sys.stderr)
+            return
+        if decision is not None and decision.answer != auto_start.START:
+            if decision.answer == auto_start.CEO:
+                try:
+                    linear_ops.remove_label(ident, epic_cap.QUEUED_LABEL)
+                    # The `epic-line-second-reading` act, under epic_cap's constants.
+                    linear_ops.cmd_comment(ident, pipeline_act.receipt(
+                        epic_cap.LEFT_ACT, epic_cap.left_the_line_receipt()))
+                except Exception as e:  # noqa: BLE001 — the next pass reads it again
+                    _write_failures.append(f"{ident} leaving the line: {e}")
+                    print(f"ERROR: {ident} is left for the CEO, and its "
+                          f"`{epic_cap.QUEUED_LABEL}` label did not come off, or its "
+                          f"card was not told: {e}",
+                          file=sys.stderr)
+            print(f"epic-start: {ident} was started with no press and is read again — "
+                  + ("left for the CEO" if decision.answer == auto_start.CEO
+                     else "keeps its place") + f": {decision.reason}")
             continue
         try:
             linear_ops.cmd_advance(ident, epic_cap.IN_PROGRESS, epic_cap.GREEN_LIGHT)

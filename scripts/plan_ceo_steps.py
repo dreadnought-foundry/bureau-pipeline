@@ -154,8 +154,12 @@ def steps(record: dict, doc: dict | None = None) -> list[str]:
     if plan_proof_reach.is_operator_card(record, doc=doc):
         title = _collapse(record.get("title") or "")
         return [f"operator card “{title}”" if title else "an operator card"]
-    return [f"criterion “{_collapse(c)}”"
-            for c in plan_proof_reach.criteria(record.get("body") or "")
+    return [f"criterion “{_collapse(c)}”" for c in person_criteria(record.get("body"))]
+
+
+def person_criteria(body: str | None) -> list[str]:
+    """The criteria in `body` that stand on a person's row."""
+    return [c for c in plan_proof_reach.criteria(body or "")
             if plan_proof_reach._person_row(c)]
 
 

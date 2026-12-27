@@ -249,7 +249,9 @@ P1 — starts at once, on both of the sweep's routes, unless it names a kept act
   condition 4) gets neither skip. It is ordered and held exactly as a P2 is,
   and left to the CEO. The same holds for a card matching the CEO's
   destructive-go rule, and for one whose `**Kept act:**` line names something
-  that is not a kept act; the line says which of the three it was. The card
+  that is not a kept act, and for one that declares any other step for the CEO
+  (`auto_start.card_step`, DRE-13771); the line says which it was. For what
+  the sweep does with it, see `owner-step` in `docs/holds.md`. The card
   is asked with no mandate's allowance, as the sweep reads no mandate for a
   single card.
 
@@ -261,13 +263,14 @@ bug-skip: <card> <P0|P1> — promoted with the WIP cap full (<active>/<cap>)
 bug-skip: <card> <P0|P1> — moved Intake → Planning past the per-sweep count (<used> of <cap>)
 bug-skip: <card> <P0|P1> — no skip: names the kept act <act>; left to the CEO
 bug-skip: <card> <P0|P1> — no skip: matches the CEO's destructive-go rule; left to the CEO
-bug-skip: <card> <P0|P1> — no skip: names <act>, not a kept act; left to the CEO
+bug-skip: <card> <P0|P1> — no skip: names something that is not a kept act; left to the CEO
+bug-skip: <card> <P0|P1> — no skip: declares a step for the CEO (<kind>); left to the CEO
 bug-skip: <repo> — <k> confirmed P0/P1 card(s) in Queued, <s> promoted past the cap
 ```
 
 The first prints per card the promotion moved past a full cap, `<active>` the
 active total before it went. The second prints per card the fast path moved
-past its count, `<used>` the window's receipts before its own. The three
+past its count, `<used>` the window's receipts before its own. The four
 `no skip:` lines print where a cap would otherwise have been skipped — the
 promotion's WIP cap holding the card, or the fast path's count leaving it to
 wait. The last prints once on every pass that reaches promotion — an idle

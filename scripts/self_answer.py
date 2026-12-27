@@ -50,7 +50,9 @@ question for the CEO (`answer == CEO`):
      question's three lines name a kept act, read as `auto_start` condition
      4 reads one (`auto_start.kept_act`: `operator_rules.rule_outcome`, then
      a `**Kept act:**` line) with nothing allowed: a kept act always waits
-     for the CEO, whatever the mandate lists.
+     for the CEO, whatever the mandate lists. Neither declares any other step
+     for the CEO, read by `auto_start.card_step` as the automatic start reads
+     one (DRE-13771). The reason names the kind of line, never its words.
   4. `no-spending` — no phrase of `self_answer.spending_phrases` appears,
      case-insensitively, in the Finding, Question or Recommendation line.
      Only those three lines, unlike condition 3, which reads the title and
@@ -290,13 +292,17 @@ def _failed(k: int, inputs: Inputs, esc) -> str | None:
                                             allowed=())
             if why:
                 return f"{why} — a kept act always waits for the CEO"
+            step = auto_start.card_step(title, text)
+            if step:
+                return (f"{inputs.identifier} declares a step for the CEO ({step}) — "
+                        "it always waits for the CEO")
         return None
     if k == 4:
-        for line in three_lines(inputs.question_body).values():
+        for prefix, line in three_lines(inputs.question_body).items():
             low = line.lower()
             for phrase in inputs.spending_phrases:
                 if phrase.lower() in low:
-                    return f"“{phrase}” in “{line}”"
+                    return f"“{phrase}” in the {prefix.strip(' :').split(' ', 1)[-1]} line"
         return None
     if k == 5:
         if inputs.asked_at is None:
