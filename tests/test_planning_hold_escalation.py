@@ -142,7 +142,7 @@ class _Board:
 
     def __init__(self, cards, prs=()):
         self.cards = list(cards)
-        #: None stands for an UNREADABLE listing, which `_open_pr_listing`
+        #: None stands for an UNREADABLE listing, which `_every_open_pr`
         #: answers with rather than `[]` (DRE-2034).
         self.prs = None if prs is None else list(prs)
         self.posted: list[tuple[str, str]] = []
@@ -202,8 +202,8 @@ class _Board:
         with patch.object(
             reconcile, "active_cards", side_effect=self.active_cards
         ), patch.object(
-            reconcile, "_open_pr_listing",
-            side_effect=lambda: None if self.prs is None else list(self.prs),
+            reconcile, "_every_open_pr",
+            side_effect=lambda *_, **__: None if self.prs is None else list(self.prs),
         ), patch.object(
             reconcile.linear_ops, "cmd_comment", side_effect=self.cmd_comment
         ), patch.object(

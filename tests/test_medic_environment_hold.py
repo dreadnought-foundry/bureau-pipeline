@@ -236,7 +236,7 @@ class FleetWitnessTest(unittest.TestCase):
 
 # ── 3. the gates, evaluated ──────────────────────────────────────────────────
 _TERM = re.compile(
-    r"^(?P<left>[\w.\-]+)\s*(?P<op>==|!=|>=|<=|>|<)\s*(?P<right>'[^']*'|\d+)$"
+    r"^(?P<left>[\w.\-]+)\s*(?P<op>==|!=|>=|<=|>|<)\s*(?P<right>'[^']*'|\d+|github\.repository)$"
 )
 
 
@@ -272,6 +272,8 @@ def _reads_true(term: str, context: dict) -> bool:
     actual = context[left]
     if right.startswith("'"):
         expected = right[1:-1]
+    elif right in context:
+        expected = context[right]
     else:
         actual, expected = int(actual), int(right)
     if operator == "==":
@@ -304,6 +306,9 @@ def fires(gate: str, context: dict) -> bool:
     that as `&&` of terms would evaluate a different expression than the one
     the workflow runs.
     """
+    # One of our own runs, unless the context says otherwise.
+    context = {"github.repository": "o/r",
+               "github.event.workflow_run.head_repository.full_name": "o/r", **context}
     assert len(_split_top_level(gate, "||")) == 1, (
         f"this evaluator cannot read an unparenthesized `||` in {gate!r}"
     )
@@ -509,6 +514,7 @@ def _payload(**overrides) -> dict:
         "github.event.workflow_run.html_url": RUN_URL,
         "github.event.workflow_run.name": "Agent Task (reusable)",
         "github.event.workflow_run.id": RUN_ID,
+        "github.event.workflow_run.head_repository.full_name": "o/r",
         "needs.classify.outputs.class": "environment_crash",
         "needs.classify.outputs.card": "DRE-3416",
         "needs.classify.outputs.signature": "native-binary-missing",

@@ -116,7 +116,7 @@ def _fake_gh(branches, pr_refs, pulls, compare, listing):
                 raise listing
             if listing is not None:
                 return listing
-            return json.dumps([{"headRefName": r} for r in pr_refs])
+            return json.dumps([{"headRefName": r, "isCrossRepository": False} for r in pr_refs])
         if args[0] == "api":
             path = args[1]
             if path == f"repos/{reconcile.REPO}":

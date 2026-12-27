@@ -116,7 +116,7 @@ def _fake_gh(branches, pr_refs, pulls=None, compare=None, calls=None,
             if listing is not None:
                 return listing
             return json.dumps([
-                {"headRefName": r, **({"number": pr_numbers[r]} if r in pr_numbers else {})}
+                {"headRefName": r, "isCrossRepository": False, **({"number": pr_numbers[r]} if r in pr_numbers else {})}
                 for r in pr_refs
             ])
         if args[0] == "api":

@@ -1297,7 +1297,7 @@
   "gh": {
     "gh api repos/dreadnought-foundry/bureau-pipeline": "{\"full_name\": \"dreadnought-foundry/bureau-pipeline\", \"archived\": false}",
     "gh api repos/dreadnought-foundry/agent-bureau-demo": "{\"full_name\": \"dreadnought-foundry/agent-bureau-demo\", \"archived\": true}",
-    "gh pr list --repo dreadnought-foundry/bureau-pipeline --state all --limit 30 --json number,url,headRefName,state,isCrossRepository --search head:agent/DRE-4431": "[{\"number\": 688, \"url\": \"https://github.com/dreadnought-foundry/bureau-pipeline/pull/688\", \"headRefName\": \"agent/DRE-4431-proof\", \"state\": \"OPEN\", \"isCrossRepository\": false}]",
-    "gh pr list --repo dreadnought-foundry/bureau-pipeline --state all --limit 30 --json number,url,headRefName,state,isCrossRepository --search head:agent/DRE-4432": "[]"
+    "gh pr list --repo dreadnought-foundry/bureau-pipeline --state all --limit 30 --json number,url,headRefName,state,isCrossRepository --search head:agent/DRE-4431 sort:created-desc": "[{\"number\": 688, \"url\": \"https://github.com/dreadnought-foundry/bureau-pipeline/pull/688\", \"headRefName\": \"agent/DRE-4431-proof\", \"state\": \"OPEN\", \"isCrossRepository\": false}]",
+    "gh pr list --repo dreadnought-foundry/bureau-pipeline --state all --limit 30 --json number,url,headRefName,state,isCrossRepository --search head:agent/DRE-4432 sort:created-desc": "[]"
   }
 }

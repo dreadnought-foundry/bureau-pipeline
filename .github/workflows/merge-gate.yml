@@ -236,7 +236,7 @@ jobs:
           # The one leg that reaches this job (DRE-4279) is a workflow_run
           # that named no PR: look our own open one up by head branch. No
           # checkout here, so the repo is named explicitly.
-          PR=$(gh pr list --repo "${{ github.repository }}" --head "$WR_BRANCH" --state open --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].number' || true)
+          PR=$(gh pr list --repo "${{ github.repository }}" --head "$WR_BRANCH" --state open --limit 100 --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].number' || true)
           if [ -z "${PR:-}" ] || [ "$PR" = "null" ]; then
             echo "no open PR — nothing to do"
             PR=""

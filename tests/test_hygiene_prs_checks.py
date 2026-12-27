@@ -687,7 +687,7 @@ def _log(repo, run_id):
 def _cards(repo, ident):
     """The `gh pr list` argv `card_pr.find` runs for a card, as the fixture keys it."""
     return (f"gh pr list --repo {repo} --state all --limit 30 "
-            f"--json number,url,headRefName,state,isCrossRepository --search head:agent/{ident}")
+            f"--json number,url,headRefName,state,isCrossRepository --search head:agent/{ident} sort:created-desc")
 
 
 def _ahead(repo, base, sha):

@@ -68,6 +68,7 @@ def _iso(minutes_ago: float) -> str:
 def _pr(number=780, branch=BRANCH, head=STALE, comments=()):
     return {
         "number": number,
+        "isCrossRepository": False,
         "headRefName": branch,
         "headRefOid": head,
         "comments": list(comments),

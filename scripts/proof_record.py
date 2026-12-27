@@ -94,6 +94,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import card_pr  # noqa: E402 — whose pull request it is, spelled once
 import linear_ops  # noqa: E402 — the proof line's mark and tags, spelled once
 import proof_reach  # noqa: E402 — the cause words, spelled once
 import spoken_thread  # noqa: E402 — who said each comment, signature checked
@@ -926,9 +927,10 @@ def _blob_path(repo: str, branch: str, gh) -> tuple:
     (`branch_record`, DRE-9598); `(None, why)`. The card's `**Files:**` line
     is not read. A read GitHub refused raises."""
     prs = json.loads(gh(["pr", "list", "--repo", repo, "--head", branch,
-                         "--state", "open", "--json", "number"]) or "null")
+                         "--state", "open", "--json", "number,isCrossRepository"]) or "null")
     if not isinstance(prs, list):
         return None, f"the open pull requests of {branch} could not be read"
+    prs = card_pr.our_own(prs)
     if prs:
         view = json.loads(gh(["pr", "view", str(prs[0]["number"]), "--repo", repo,
                               "--json", "files"]) or "null")

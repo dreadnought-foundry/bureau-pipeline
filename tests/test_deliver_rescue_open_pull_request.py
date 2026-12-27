@@ -61,7 +61,7 @@ if argv[:2] == ["pr", "list"]:
     if fx.get("fail") and "--head" not in argv:
         sys.stderr.write("HTTP 401: Bad credentials\\n")
         sys.exit(1)
-    rows = [{"number": 2000 + n, "headRefName": f"agent/DRE-1{n:04d}-filler",
+    rows = [{"number": 2000 + n, "isCrossRepository": False, "headRefName": f"agent/DRE-1{n:04d}-filler",
              "state": "OPEN", "url": ""} for n in range(fx.get("filler", 0))]
     rows += fx.get("rows", [])
     if "--head" in argv:
@@ -226,7 +226,7 @@ class _Rescue:
 
 
 def _row(number: int, branch: str, state: str = "OPEN") -> dict:
-    return {"number": number, "headRefName": branch, "state": state,
+    return {"number": number, "isCrossRepository": False, "headRefName": branch, "state": state,
             "url": f"https://github.com/{REPO}/pull/{number}"}
 
 

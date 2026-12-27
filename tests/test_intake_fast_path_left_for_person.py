@@ -121,7 +121,8 @@ class GitHub:
         if pulls:
             for pr in self.prs:
                 if (pr["owner"], pr["repo"], str(pr["number"])) == pulls.groups():
-                    return json.dumps({"head": {"ref": pr["head"]}})
+                    return json.dumps({"head": {"ref": pr["head"], "repo": {
+                        "full_name": f"{pr['owner']}/{pr['repo']}"}}})
         raise AssertionError(f"an unexpected GitHub call: {args}")
 
     @staticmethod

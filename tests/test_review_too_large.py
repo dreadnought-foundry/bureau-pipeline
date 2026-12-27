@@ -95,7 +95,7 @@ def _pr(sha=SHA, comments=None) -> dict:
     if comments is None:
         comments = [_too_large_notice(), _redispatch_receipt(sha),
                     _too_large_notice("2026-11-12T20:31:00Z")]
-    return {"number": 10, "headRefName": BRANCH, "headRefOid": sha,
+    return {"number": 10, "isCrossRepository": False, "headRefName": BRANCH, "headRefOid": sha,
             "mergeStateStatus": "BLOCKED", "isDraft": False, "comments": comments}
 
 

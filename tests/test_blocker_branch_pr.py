@@ -260,8 +260,8 @@ class TestTheStampedCreate:
         assert run.calls[1] == ["gh", "api",
                                 f"repos/{REPO}/git/matching-refs/heads/agent/{CARD}-"]
         assert run.calls[2] == ["gh", "pr", "list", "--repo", REPO, "--head", BRANCH,
-                                "--state", "closed", "--json", "number,url,mergedAt",
-                                "--limit", "5"]
+                                "--state", "closed", "--json", "number,url,mergedAt,isCrossRepository",
+                                "--limit", "30"]
         assert run.calls[3][2] == f"repos/{REPO}/compare/main...{BRANCH}"
 
     def test_the_note_quotes_at_most_120_characters_of_the_reason_on_one_line(self, stubs):
@@ -387,7 +387,7 @@ class TestAPullRequestAPersonClosed:
     @pytest.mark.parametrize("marker,reason", [(STAMPED_MARKER, STAMPED_REASON),
                                                (LEGACY_MARKER, LEGACY_REASON)])
     def test_closed_unmerged_gets_no_successor(self, stubs, marker, reason):
-        closed = (0, json.dumps([{"number": 880, "url": URL, "mergedAt": None}]), "")
+        closed = (0, json.dumps([{"number": 880, "isCrossRepository": False, "url": URL, "mergedAt": None}]), "")
         run, _, linear = stubs(run=StubRun(closed=closed))
         assert module.resolve(_card(marker), reason, repo=REPO) is None
         assert run.creates() == []
@@ -395,7 +395,7 @@ class TestAPullRequestAPersonClosed:
         assert linear.calls == []
 
     def test_a_merged_row_alone_lets_the_compare_and_create_proceed(self, stubs):
-        closed = (0, json.dumps([{"number": 880, "url": URL,
+        closed = (0, json.dumps([{"number": 880, "isCrossRepository": False, "url": URL,
                                   "mergedAt": "2026-10-01T00:00:00Z"}]), "")
         run, _, _ = stubs(run=StubRun(closed=closed))
         action, _ = module.resolve(_card(STAMPED_MARKER), STAMPED_REASON, repo=REPO)

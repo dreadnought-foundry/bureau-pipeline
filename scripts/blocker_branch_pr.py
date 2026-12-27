@@ -137,9 +137,14 @@ def _closed_by_a_person(repo: str, branch: str, identifier: str) -> bool:
     without this read every closed pull request would get a successor."""
     rows = _read_json(
         ["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "closed",
-         "--json", "number,url,mergedAt", "--limit", "5"],
+         "--json", "number,url,mergedAt,isCrossRepository", "--limit", "30"],
         "the closed pull-request listing", identifier, list)
-    return any(isinstance(row, dict) and not row.get("mergedAt") for row in rows)
+    try:
+        rows = card_pr.our_own([row for row in rows if isinstance(row, dict)])
+    except card_pr.PrLookupError as e:
+        raise blocker_class.NotNow(
+            f"the closed pull-request listing unreadable for {identifier}: {e}") from e
+    return any(not row.get("mergedAt") for row in rows)
 
 
 def pr_body(card: dict, reason: str, branch: str, *, legacy: bool) -> str:

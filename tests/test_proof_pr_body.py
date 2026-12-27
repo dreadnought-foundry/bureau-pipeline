@@ -139,7 +139,8 @@ class FakeGh:
     out, RuntimeError for a refused call."""
 
     def __init__(self, *, prs=None, record=FIRST, files=None, refuse=(), view=None):
-        self.prs = [{"number": 3589, "headRefOid": "abc123"}] if prs is None else prs
+        self.prs = [{"isCrossRepository": False,
+                     "number": 3589, "headRefOid": "abc123"}] if prs is None else prs
         self.record = record
         self.files = ([{"path": RECORD_PATH, "changeType": "ADDED"}]
                       if files is None else files)
@@ -194,7 +195,8 @@ class RefreshTest(unittest.TestCase):
         gh = FakeGh(record=FIRST)
         self._refresh(gh)
         gh.record = AMENDED
-        gh.prs = [{"number": 3589, "headRefOid": "def456"}]
+        gh.prs = [{"isCrossRepository": False,
+                   "number": 3589, "headRefOid": "def456"}]
         self._refresh(gh)
         self.assertEqual(2, len(gh.bodies))
         self.assertEqual(FIRST_TABLE, _table_in(gh.bodies[0]))

@@ -115,6 +115,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import card_pr  # noqa: E402
 import dependabot_card  # noqa: E402
 import failed_tests  # noqa: E402
 import github_output  # noqa: E402
@@ -1016,10 +1017,10 @@ class _SettleOps:
     def open_pull_head_refs(self):
         return [
             pr.get("headRefName") or ""
-            for pr in self._json(
+            for pr in card_pr.every_own(self._json(
                 "pr", "list", "--repo", self.github_repo, "--state", "open",
-                "--limit", "50", "--json", "headRefName",
-            )
+                "--limit", "50", "--json", "number,headRefName,isCrossRepository",
+            ), 50)
         ]
 
     def workflow_runs(self, workflow_name: str):
@@ -1046,10 +1047,14 @@ class _SettleOps:
         """The state of every pull request of ANY state on `branch`, or None."""
         listing = self._json_or_none(
             "pr", "list", "--repo", self.github_repo, "--head", branch,
-            "--state", "all", "--json", "state")
+            "--state", "all", "--json", "number,state,isCrossRepository")
         if not isinstance(listing, list):
             return None
-        return [pr.get("state") or "" for pr in listing if isinstance(pr, dict)]
+        try:
+            return [pr.get("state") or "" for pr in card_pr.our_own(
+                [pr for pr in listing if isinstance(pr, dict)])]
+        except card_pr.PrLookupError:
+            return None
 
     def compare(self, base: str, head: str):
         """GitHub's compare payload for `base...head`, or None."""

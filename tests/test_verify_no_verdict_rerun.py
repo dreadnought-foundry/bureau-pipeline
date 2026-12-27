@@ -122,6 +122,7 @@ def _qa(body):
 def _pr(case, **over):
     pr = {
         "number": case.number,
+        "isCrossRepository": False,
         "headRefName": case.branch,
         "headRefOid": case.head,
         "baseRefName": "main",
