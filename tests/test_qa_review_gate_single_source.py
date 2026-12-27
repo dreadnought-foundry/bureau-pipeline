@@ -42,6 +42,10 @@ DEPENDABOT_GUARD = (
     "(github.event_name != 'pull_request' || github.actor != 'dependabot[bot]')"
 )
 
+# Whose pull request it is, asked before the first step.
+OWN_GUARD = ("(!github.event.pull_request || "
+             "github.event.pull_request.head.repo.full_name == github.repository)")
+
 
 def _job_if(workflow: str, job: str) -> str:
     doc = yaml.safe_load((WORKFLOWS / workflow).read_text())
@@ -84,14 +88,14 @@ class TestPolicyLivesInExactlyOnePlace:
         )
 
     def test_gate_is_the_mechanical_guard_and_nothing_else(self):
-        """The gate should carry the dependabot guard alone.
+        """The gate should carry the dependabot guard and our-own guard alone.
 
         The event allowlist went too: this is a REUSABLE workflow, and which
         events call it is the caller stub's decision, not this file's. A
         second-guessing clause here can only ever subtract from what a stub
         asked for — silently, since a job that never starts writes no verdict.
         """
-        assert _job_if("qa-review.yml", "review") == DEPENDABOT_GUARD
+        assert _job_if("qa-review.yml", "review") == f"{DEPENDABOT_GUARD} && {OWN_GUARD}"
 
     def test_workflow_dispatch_route_survives(self):
         """The manual/reconcile-driven review route must keep working — it is
