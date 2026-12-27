@@ -164,6 +164,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import card_pr  # noqa: E402 — whose pull request it is, spelled once
 import gh_calls  # noqa: E402 — the step's closing count, under `sweep` only (DRE-9509)
 
 gh_calls.install_for_main()
@@ -389,10 +390,10 @@ def _post_hold(card: str, blocking: list, now: datetime, head: str, comment: Cal
 def _pulls(repo: str, branch: str, gh: Callable) -> list:
     """The branch's pull requests, newest first. RuntimeError when unread."""
     pulls = json.loads(gh(["pr", "list", "--repo", repo, "--head", branch, "--state", "all",
-                           "--json", "number,state,mergedAt"]) or "null")
+                           "--json", "number,state,mergedAt,isCrossRepository"]) or "null")
     if not isinstance(pulls, list):
         raise RuntimeError(f"the pull requests of {branch} could not be read")
-    return sorted(pulls, key=lambda p: -int(p["number"]))
+    return sorted(card_pr.our_own(pulls), key=lambda p: -int(p["number"]))
 
 
 def _body(card: str, card_url: str) -> str:
@@ -565,7 +566,8 @@ def sweep(repo: str, *, gh: Callable | None = None, comment: Callable | None = N
     now = now or datetime.now(timezone.utc)
     try:
         pulls = json.loads(read(["pr", "list", "--repo", repo, "--state", "open", "--limit",
-                                 str(LIST_LIMIT), "--json", "number,headRefName,headRefOid"])
+                                 str(LIST_LIMIT), "--json",
+                                 "number,headRefName,headRefOid,isCrossRepository"])
                            or "null")
         if not isinstance(pulls, list):
             raise ValueError("the answer was not a list")
@@ -576,11 +578,16 @@ def sweep(repo: str, *, gh: Callable | None = None, comment: Callable | None = N
     if len(pulls) >= LIST_LIMIT:
         print(f"{SWEEP_TAG} the list reached its limit of {LIST_LIMIT} open pull requests — "
               "any past it were not read")
-    records = sorted((p for p in pulls if proof_record.proof_record_branch(p.get("headRefName"))),
+    records = sorted((p for p in pulls if proof_record.proof_record_branch(p.get("headRefName"))
+                      and card_pr.whose(p) != card_pr.OTHER),
                      key=lambda p: int(p["number"]))
     closed, kept, unread, failed = [], 0, 0, False
     for pr in records:
         number, branch = pr["number"], pr["headRefName"]
+        if card_pr.whose(pr) != card_pr.OURS:
+            failed = True
+            print(f"{SWEEP_TAG} ERROR: #{number}: GitHub did not say whether it is our own")
+            continue
         card = _CARD.fullmatch(branch).group(1)
         try:
             view = json.loads(read(["pr", "view", str(number), "--repo", repo, "--json",

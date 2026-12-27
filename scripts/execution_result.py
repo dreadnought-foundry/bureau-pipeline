@@ -42,6 +42,7 @@ gates quietly stop agreeing about what a death looks like.
 from __future__ import annotations
 
 import json
+import os
 
 # Printed, in this order, when the final result message has is_error=true.
 # Everything the action records about WHY it stopped; nothing about WHAT the
@@ -143,7 +144,13 @@ def failure_detail(execution: dict | None) -> list[str]:
     """
     if not isinstance(execution, dict) or execution.get("is_error") is not True:
         return []
-    return _field_lines(execution, _DIAGNOSTIC_FIELDS)
+    fields = _DIAGNOSTIC_FIELDS
+    if "PRIVATE_CASE" in os.environ:  # DRE-13620: only a job that settled the question
+        import private_fix
+
+        if not private_fix.last_words_may_stand(execution):
+            fields = tuple(f for f in fields if f not in ("result", "errors"))
+    return _field_lines(execution, fields)
 
 
 def completion_detail(execution: dict | None) -> list[str]:

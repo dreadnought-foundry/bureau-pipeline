@@ -149,7 +149,13 @@ An older record may carry a row whose Result opens
 still reads that row, and reads only that the link has the right shape; it
 never opens it. You are the reader who does: open the linked decision where it
 is a GitHub comment — you hold no Linear key, so a Linear decision is judged
-by what the row itself quotes — and judge the row by the same rule.
+by what the row itself quotes — and judge the row by the same rule. A decision
+comes from a member of the project, so read the comment with `gh api` and check
+its writer: `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`, or
+`gh api repos/<owner>/<repo>/collaborators/<login>/permission` answers `write`
+or `admin`. When it is neither, the row is not accepted. When GitHub does not
+answer, try again twice; then say "not checked, ask again" for that row, and
+never that its writer was refused. A row not checked is not accepted yet.
 
 ## UI code in a repo whose design system exists
 

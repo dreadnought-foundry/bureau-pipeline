@@ -11,9 +11,14 @@ ever sent its review again.
 
 This module is the decision behind the missing step and nothing else: pure
 functions over the pull request's comments, no I/O, in the shape of
-`stale_merge_ref.py`. The sweep is the caller, and it consults this only for
-a head `_report_crashed_review_cap` returned a `Capped` row for — after the
-runner-environment hold, after limit recovery and after the report.
+`stale_merge_ref.py`. The sweep is the caller. For a card's pull request it
+consults this only for a head `_report_crashed_review_cap` returned a `Capped`
+row for — after the runner-environment hold, after limit recovery and after
+the report. For a Dependabot pull request, which has no card and none of
+those, `review_dependabot_prs` asks as soon as a dispatched review ends with
+no verdict: it says once that it waits (`wait_note`), and `revoked` never
+waits there, because nothing resets it. `renewed` is no limit, so it is
+retried there as a crash is.
 
 THE NOTICE. When the critic cannot run, `scripts/post_verdict.sh` posts the
 could-not-run notice: its first line carries
@@ -26,7 +31,8 @@ DRE-1998), so a notice anybody else wrote is invisible.
 BOUND BY TIME. A notice names no head sha, and a review that ended
 `cancelled` or `timed_out` posts none, so the newest notice on a pull request
 can belong to an older head or an older crash. A notice counts only when it
-was posted after the head's newest `crashed-review-redispatch` receipt and,
+was posted after the head's newest `crashed-review-redispatch` receipt (a
+Dependabot head's is `dependabot-review-dispatch`) and,
 when there is one, after its newest note of this act (`bound_notice`). A head
 with no bound notice has no cause, and nothing is sent.
 
@@ -68,6 +74,9 @@ TAG = "review-resend-after-clear"
 ACT = "review-resent-after-cause-cleared"
 #: Re-sends per head sha.
 REVIEW_RESEND_CAP = 2
+#: What opens the note that a review waits (`wait_note`). Read back so each
+#: cut-off is said once; no act, so it is a key and not a tag.
+WAIT_KEY = "review-waits-for-limit"
 #: Signal 3: minutes since the bound notice.
 REVIEW_RESEND_WAIT_MINUTES = 60
 
@@ -230,6 +239,18 @@ def note(sha: str, decision: Decision, k: int, cap: int = REVIEW_RESEND_CAP) -> 
     word = decision.cause.word if decision.cause else "unknown"
     return (f"{TAG} @{sha}: the review of this head could not run ({word}) "
             f"and was sent again because {_signal_words(decision)}, {k} of {cap}")
+
+
+def wait_note(sha: str, decision: Decision, reset: str = "") -> str:
+    """What a Dependabot pull request says while its review waits. `reset` is
+    the stated reset as a person reads it, "" when the notice states none."""
+    when = (f"once the limit resets, at {reset}" if reset
+            else f"about {REVIEW_RESEND_WAIT_MINUTES} minutes after it stopped")
+    word = decision.cause.word if decision.cause else "unknown"
+    return (f"⏳ {WAIT_KEY} @{sha}: the review of this head was cut off by a limit "
+            f"({word}), not by a fault in the reviewer. The sweep sends it again "
+            f"{when}, or sooner if another review here finishes first. After two "
+            "tries, a person has to send it.")
 
 
 def log_line(number: int, sha: str, decision: Decision, sent: int,

@@ -131,6 +131,7 @@ def _pr(number=141, comments=(), sha=SHA):
         "headRefName": f"agent/DRE-{3400 + number}-widget",
         "headRefOid": sha,
         "baseRefName": "main",
+        "isCrossRepository": False,
         "mergeStateStatus": "CLEAN",
         "isDraft": False,
         "comments": list(comments),
@@ -409,7 +410,7 @@ def test_a_full_sweep_lists_the_open_pull_requests_once_each():
         reconcile.recover_crashed_reviews()
         reconcile.report_fleet_reviewer_outage()
     limits = [c[c.index("--limit") + 1] for c in calls if c[:2] == ("pr", "list")]
-    assert limits == [str(reconcile.OPEN_PR_LISTING_CEILING), "30"], (
+    assert limits == [str(reconcile.OPEN_PR_LISTING_CEILING), "100"], (
         f"one whole listing for the recovery, one of 30 for the backstop: {limits}"
     )
 
@@ -448,7 +449,7 @@ def test_the_open_pr_listing_is_read_once_and_shared():
     )
 
 
-def test_the_listing_carries_the_same_seven_fields_as_today():
+def test_the_listing_carries_its_eight_fields():
     """DRE-3431 builds on this helper; the fields it reads are the contract."""
     seen: list = []
 
@@ -462,11 +463,11 @@ def test_the_listing_carries_the_same_seven_fields_as_today():
     args = seen[0]
     assert args[:2] == ("pr", "list")
     assert "--state" in args and args[args.index("--state") + 1] == "open"
-    assert "--limit" in args and args[args.index("--limit") + 1] == "30"
+    assert "--limit" in args and args[args.index("--limit") + 1] == "100"
     fields = args[args.index("--json") + 1].split(",")
     assert fields == [
         "number", "headRefName", "headRefOid", "baseRefName",
-        "mergeStateStatus", "isDraft", "comments",
+        "mergeStateStatus", "isDraft", "comments", "isCrossRepository",
     ]
 
 

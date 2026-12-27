@@ -141,6 +141,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import private_fix  # noqa: E402 — what may stand in the job log (DRE-13620)
 from verdict_cause import verdict_decision  # noqa: E402
 
 #: Only a BLOCKING verdict is gated — see the module docstring.
@@ -906,7 +907,8 @@ def main(argv: list[str]) -> int:
     print(f"verdict evidence gate: FAIL — {len(found)} unevidenced "
           "claim(s) in a blocking verdict:")
     for defect in found:
-        print(f"  {defect.line()}")
+        # The rule's name always; the reviewer's own claim not on a private fix.
+        print(f"  {private_fix.log_words(defect.line())}")
     _write_output(args.github_output, "defective", found)
     if args.hold_file:
         try:

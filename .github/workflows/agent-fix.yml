@@ -458,6 +458,36 @@ jobs:
             --login "$GH_CALLS_WORKER_APP:$GH_CALLS_WORKER_INSTALLATION:GH_CALLS_WORKER_TOKEN" \
             --login "$GH_CALLS_BOT_APP:$GH_CALLS_BOT_INSTALLATION:GH_CALLS_BOT_TOKEN"
 
+      # A PRIVATE FIX IS A PERSON'S (DRE-13620). Its comments name no finding,
+      # and everything this job writes would. So the job stops here, silently,
+      # before its first comment. It stops too when it can't tell, when this
+      # step fails, and when the comment that started it holds no findings
+      # because something couldn't be read. scripts/private_fix.py is the rule.
+      - name: Is this a private fix?
+        id: private
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ steps.reader.outputs.token }}
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+          BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
+          BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+          BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+          BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number || github.event.inputs.pr_number }}
+          # env, not inline (DRE-1996): a comment is agent-influenced text.
+          STARTED_BY: ${{ github.event.comment.body }}
+        run: |
+          printf '%s\n' "$STARTED_BY" > "${RUNNER_TEMP:-/tmp}/started-by.md"
+          if [ "$(python3 .bureau-pipeline/scripts/private_fix.py withheld --file "${RUNNER_TEMP:-/tmp}/started-by.md")" != false ]; then
+            echo "the comment that started this run holds no findings, so there is nothing to fix from"
+            exit 0
+          fi
+          python3 .bureau-pipeline/scripts/private_fix.py settle \
+            --repo "$REPO" --pr "$PR_NUMBER" --github-output "$GITHUB_OUTPUT"
+
       # DRE-3451: the expensive half of the comment gate. The job `if` above
       # admitted a User comment on a pull request; this decides whether that
       # comment is an OPERATOR DECISION the loop may act on, and it decides it
@@ -480,7 +510,7 @@ jobs:
       # DRE-1988 door and it is admitted unchanged.
       - name: Decide a comment-triggered start
         id: decision
-        if: github.event_name == 'issue_comment'
+        if: github.event_name == 'issue_comment' && steps.private.outputs.case == 'no'
         env:
           # A READ, so the pool-selected token (DRE-4282). The login below is
           # still the WRITER's: it names whose markers to count, not who asks.
@@ -541,7 +571,7 @@ jobs:
       # "carry on" or every sweep restart and conflict repair would die here.
       - name: Resolve PR, mode, and attempt budget
         id: pr
-        if: steps.decision.outputs.start != 'skip'
+        if: steps.decision.outputs.start != 'skip' && steps.private.outputs.case == 'no'
         env:
           # Reads only (the PR record, the thread) — the pool-selected token
           # (DRE-4282); the login below stays the writer's.

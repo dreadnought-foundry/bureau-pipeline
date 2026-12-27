@@ -106,6 +106,7 @@ def _pr(number=PR_NUMBER, branch=BRANCH, sha=HEAD):
         "headRefName": branch,
         "headRefOid": sha,
         "baseRefName": "main",
+        "isCrossRepository": False,
         "mergeStateStatus": "BLOCKED",
         "isDraft": False,
         "comments": [],

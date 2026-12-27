@@ -103,6 +103,10 @@ token defanged so nothing reads the quote as a rejection, and the job's own
 red line names the hold and the rule that held it instead of saying the critic
 crashed.
 
+**A private fix's hold quotes nothing** (DRE-13620), nor does one where the card
+or the pull request couldn't be read: the comment keeps the hold and its last
+line, and `docs/private-fixes.md` says where the finding goes instead.
+
 **A held review is re-asked with its reason, never re-run blind** (DRE-9230).
 On portico #1107 the hold failed the review job, the sweep called it a crashed
 review and re-ran the same review, told nothing, and it held again. The hold

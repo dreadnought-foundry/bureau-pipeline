@@ -165,7 +165,7 @@ class _Rescue:
 
     def answer(self, state: str = "OPEN", *, fail: bool = False, rows=None):
         if rows is None:
-            rows = [{"number": PR, "state": state, "headRefOid": self.remote_head}]
+            rows = [{"number": PR, "isCrossRepository": False, "state": state, "headRefOid": self.remote_head}]
         self.fixture.write_text(json.dumps({"fail": fail, "rows": rows}))
 
     def gh_calls(self) -> list[list[str]]:
@@ -397,8 +397,8 @@ class ThePullRequestIsNoLongerOpen(_FixRunCase):
         """`--state all` lists every pull request the branch ever had; the
         branch is live while any of them is open."""
         self.r.answer(rows=[
-            {"number": PR, "state": "OPEN", "headRefOid": self.r.remote_head},
-            {"number": 12, "state": "CLOSED", "headRefOid": self.r.remote_head},
+            {"number": PR, "isCrossRepository": False, "state": "OPEN", "headRefOid": self.r.remote_head},
+            {"number": 12, "isCrossRepository": False, "state": "CLOSED", "headRefOid": self.r.remote_head},
         ])
         self.assertEqual(self.apply(), 0, self.calls)
         self.assertNotEqual(self.r.remote_branch(), self.r.remote_head)

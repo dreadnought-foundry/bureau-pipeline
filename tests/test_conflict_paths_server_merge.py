@@ -311,6 +311,7 @@ def _cpr(number, status="BEHIND", red=True, conclusion=None):
         "headRefName": f"agent/DRE-{number}-drawing",
         "headRefOid": f"{number:040x}",
         "baseRefName": "main",
+        "isCrossRepository": False,
         "mergeStateStatus": status,
         "isDraft": False,
         "comments": [],

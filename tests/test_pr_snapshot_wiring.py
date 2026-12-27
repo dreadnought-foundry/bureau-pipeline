@@ -137,9 +137,11 @@ class TheReviewWiringTest(unittest.TestCase):
         for step in _steps("qa-review.yml", "review"):
             for line in _shell_lines(step_shell.step_shell(step) if "run" in step else ""):
                 if "gh pr view" in line:
-                    # The two different reads: the files listing (DRE-3091)
-                    # and the live body the critic is handed.
-                    self.assertTrue("--json files" in line or "--json body" in line,
+                    # The three different reads: the files listing (DRE-3091),
+                    # the live body the critic is handed, and whether a replay
+                    # is of our own pull request.
+                    self.assertTrue(any(f"--json {f}" in line
+                                        for f in ("files", "body", "isCrossRepository |")),
                                     f"{step.get('name')}: {line}")
 
     def test_the_job_names_the_record_s_fields_once(self):

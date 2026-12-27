@@ -16,6 +16,10 @@
 # PR's merge ref, letting a PR that edits qa-review.yml choose the logic that
 # reviews itself. @main pins the critic to the already-merged version.
 name: QA Review
+# Every run is titled for its pull request, as in self-agent-fix.yml, so the medic
+# knows which one a check started by hand was for (DRE-13652). The quotes keep
+# YAML from reading ` #` as a comment.
+run-name: "QA Review #${{ github.event.pull_request.number || inputs.pr_number }}"
 
 on:
   pull_request:

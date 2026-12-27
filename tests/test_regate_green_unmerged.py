@@ -148,7 +148,7 @@ def pr_payload(comments, *, head: str = OTHER_HEAD, number: int = 4639,
                branch: str = "agent/DRE-9030-terminal-endpoint") -> dict:
     return {
         "number": number,
-        "headRefName": branch,
+        "isCrossRepository": False, "headRefName": branch,
         "headRefOid": head,
         "baseRefName": "main",
         "mergeStateStatus": merge_state,

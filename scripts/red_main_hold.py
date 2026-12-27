@@ -35,12 +35,12 @@ attached to `main`'s head never makes `main` red here. `green`, `pending` and
 
 **A repair in flight** is either of two records:
 
-  1. an open pull request into the default branch whose head branch is Red-Main
-     Repair's attempt at the failing head itself,
+  1. our own open pull request into the default branch whose head branch is
+     Red-Main Repair's attempt at the failing head itself,
      `red_main_repair._sha_record_re(<head>)`, imported. A `repair/` pull
      request for another commit holds nothing. While one is open the hold
      stands whatever its checks say, because Red-Main Repair sends no other
-     repair while one is open (`red_main_repair.decide`'s `repair-in-flight`);
+     repair while one of ours is open (`red_main_repair.decide`'s `repair-in-flight`);
      a stalled one is in the ordinary fix lane, whose spent budget holds it
      for a person, and every held pull request names it;
   2. an unfinished `workflow_run` run at the head that calls the reusable
@@ -79,6 +79,7 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import card_pr  # noqa: E402
 import merge_gate  # noqa: E402
 import red_main_repair  # noqa: E402
 import release_train  # noqa: E402
@@ -141,7 +142,7 @@ def _gh_rows(path: str, jq: str, what: str, token=None) -> list:
     shape `release_train._gh_lines` reads, raising `_ReadError` instead."""
     out = _gh_json(path, what, token=token, jq=jq, paginate=True)
     try:
-        return [json.loads(line) for line in out.splitlines() if line.strip()]
+        return [json.loads(line) for line in out.split("\n") if line.strip()]
     except ValueError as e:
         raise _ReadError(f"{what} is not JSON: {e}") from e
 
@@ -153,14 +154,16 @@ def first_failing_check(checks) -> str:
 
 
 def repair_pull(pulls, sha: str) -> Optional[int]:
-    """The number of the open pull request that is Red-Main Repair's attempt
-    at `sha` itself, or None."""
+    """The number of our own open pull request that is Red-Main Repair's
+    attempt at `sha` itself, or None. Raises `card_pr.PrLookupError` when an
+    open one names no branch, or is on such a branch and does not say whether
+    it is ours."""
     record = red_main_repair._sha_record_re(sha)
     for p in pulls or []:
         if not isinstance(p, dict) or p.get("state", "open") != "open":
             continue
-        ref = (p.get("head") or {}).get("ref")
-        if isinstance(ref, str) and record.match(ref) and p.get("number") is not None:
+        if (record.match(card_pr.rest_branch(p)) and p.get("number") is not None
+                and card_pr.ours_rest(p)):
             return p["number"]
     return None
 
@@ -208,30 +211,27 @@ def read(repo: str, default_branch: str, actions_token=None) -> MainState:
         return MainState(MAIN_GREEN, sha, "", NO_REPAIR,
                          f"{default_branch} reads {checks.state} at {sha[:12]}: {checks.detail}")
     check = first_failing_check(checks)
-    # Two reads more, made only when `main` is red. The open pull requests are
-    # one page: GitHub lists them newest first by default, and the repair's
-    # pull request, opened for the head that just went red, is among the
-    # newest, so a hundred older ones never hide it. The workflow runs are
-    # every page (vendor-boundaries question 4): GitHub lists them newest
-    # first too, but a head that has sat a while carries more than a hundred,
-    # and a repair run missed there would read `unrepaired` — the hold would
-    # fail open. The runs at this head were read once already, inside
-    # `fetch_checks`, whose projection keeps neither `head_sha` nor
-    # `referenced_workflows`. Reading them again here, deliberately, leaves
-    # the release train's own read as it is.
+    # Two reads more, made only when `main` is red: each is every page, so none
+    # is missed (vendor-boundaries question 4). The runs at this head were read
+    # once already, inside `fetch_checks`, whose projection keeps neither
+    # `head_sha` nor `referenced_workflows`. Reading them again here,
+    # deliberately, leaves the release train's own read as it is.
     try:
-        pulls = _gh_json(f"repos/{repo}/pulls?state=open&base={quote(default_branch, safe='')}"
-                         "&per_page=100", "the open pull requests")
+        pulls = _gh_rows(f"repos/{repo}/pulls?state=open&base={quote(default_branch, safe='')}"
+                         "&per_page=100", ".[]", "the open pull requests")
         runs = _gh_rows(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
                         ".workflow_runs[]", f"the workflow runs at {sha[:12]}",
                         token=actions_token)
     except _ReadError as e:
         return _unknown(sha, str(e))
-    if not isinstance(pulls, list):
-        return _unknown(sha, "the open pull requests are not a list")
+    if not all(isinstance(p, dict) for p in pulls):
+        return _unknown(sha, "the open pull requests are not a record")
     if not all(isinstance(r, dict) for r in runs):
         return _unknown(sha, f"the workflow runs at {sha[:12]} are not a record")
-    number = repair_pull(pulls, sha)
+    try:
+        number = repair_pull(pulls, sha)
+    except card_pr.PrLookupError as e:
+        return _unknown(sha, str(e))
     run_id = None if number is not None else repair_run(runs, sha)
     if number is not None:
         repair = f"#{number}"

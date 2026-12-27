@@ -62,6 +62,7 @@ def _pr(number, comments=(), draft=True, status="DIRTY"):
         "number": number,
         "headRefName": f"agent/DRE-10791-pr-{number}",
         "headRefOid": f"{number:040x}",
+        "isCrossRepository": False,
         "mergeStateStatus": status,
         "isDraft": draft,
         "comments": list(comments),

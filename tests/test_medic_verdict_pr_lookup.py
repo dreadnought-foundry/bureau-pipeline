@@ -69,7 +69,7 @@ def _step() -> dict:
 
 def _pr(number: int, head: str, state: str = "OPEN") -> dict:
     return {"number": number, "url": f"https://github.com/{PORTICO}/pull/{number}",
-            "headRefName": head, "state": state}
+            "isCrossRepository": False, "headRefName": head, "state": state}
 
 
 STUB_LOG = """

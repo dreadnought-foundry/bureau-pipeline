@@ -197,6 +197,8 @@ def run_target_step(*, log="the failed log\n", log_rc=0) -> dict:
         "github.event.workflow_run.id": RUN_ID,
         "github.event.workflow_run.head_branch": "main",
         "github.event.workflow_run.name": "Agent Plan",
+        "github.event.workflow_run.event": "repository_dispatch",
+        "github.event.workflow_run.head_repository.full_name": "dreadnought-foundry/agent-bureau",
         "github.event.workflow_run.head_sha": "a1b2c3",
         "github.event.repository.default_branch": "main",
     }

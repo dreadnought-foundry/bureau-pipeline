@@ -41,7 +41,8 @@ def _iso(when: datetime) -> str:
 
 
 def _pr(number=3876, card="DRE-5357", *, draft=False, files=RECORD, hours=60):
-    return {"number": number, "url": f"https://github.com/o/r/pull/{number}",
+    return {"isCrossRepository": False,
+            "number": number, "url": f"https://github.com/o/r/pull/{number}",
             "headRefName": f"agent/{card}-proof-record", "isDraft": draft,
             "createdAt": _iso(NOW - timedelta(hours=hours)), "files": files}
 
@@ -60,7 +61,8 @@ def _card(ident="DRE-5357", lane="In Review", labels=(), comments=(), partial=Fa
 
 
 def _closed(number=3876, card="DRE-5357", hours_ago=1.0):
-    return {"number": number, "headRefName": f"agent/{card}-proof-record",
+    return {"isCrossRepository": False,
+            "number": number, "headRefName": f"agent/{card}-proof-record",
             "closedAt": _iso(NOW - timedelta(hours=hours_ago))}
 
 

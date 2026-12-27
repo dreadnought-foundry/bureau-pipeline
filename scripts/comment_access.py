@@ -9,8 +9,9 @@ depend on that. The answer is written on the comment under `ACCESS`, which is
 never a field of GitHub's own, and `fix_context` stays free of requests.
 
 Only comments that read as an answer are looked up, each person once, newest
-first, at most `LOOKUPS`. A read that fails leaves the answer unread: nothing
-starts on it, and the log says so by comment number, never by its words.
+first, at most `LOOKUPS`, and none after `FAILED_LOOKUPS` that did not answer.
+A read that fails leaves the answer unread: nothing starts on it, and the log
+says so by comment number, never by its words.
 
     comment_access.py --thread FILE --repo OWNER/NAME
         [--unread stop|set-aside --pr N --worker-login LOGIN]
@@ -40,7 +41,9 @@ import time
 import fix_context
 import read_once
 
-LOOKUPS = 10
+LOOKUPS = 100
+#: GitHub is not answering: asking for the rest would only hold the run up.
+FAILED_LOOKUPS = 5
 _LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
@@ -73,6 +76,7 @@ def reader(repo: str, run, known: dict | None = None):
 def annotate(comments: list, read) -> list:
     """The same comments, with `ACCESS` set on each answer it looked up."""
     known: dict = {}
+    failed = 0
     for c in reversed(comments):
         c.pop(fix_context.ACCESS, None)
         if (not fix_context.is_decision_body(c.get("body"))
@@ -80,7 +84,9 @@ def annotate(comments: list, read) -> list:
             continue
         login = c["user"].get("login")
         if login not in known:
-            known[login] = read(login) if len(known) < LOOKUPS else None
+            asking = len(known) < LOOKUPS and failed < FAILED_LOOKUPS
+            known[login] = read(login) if asking else None
+            failed += known[login] is None
         if known[login] is None:
             print(f"comment access: comment {c.get('id')} reads as an answer, but its "
                   "writer's access to the project could not be read. Nothing starts on it.")
@@ -112,14 +118,17 @@ def _gh(*args) -> str:
     return data.decode() if code == 0 else ""
 
 
-def _say_unread(answer: dict, repo: str, pr: str) -> None:
+def _post(repo: str, pr: str, body: str) -> bool:
+    """One note on the pull request, as the worker."""
     env = {**os.environ, "GH_TOKEN": os.environ.get("WRITER_TOKEN") or
            os.environ.get("GH_TOKEN", "")}
-    said = _tries(lambda: subprocess.run(  # nosec B603 B607
-        ["gh", "pr", "comment", pr, "--repo", repo, "--body",
-         fix_context.unread_notice(answer)],
+    return _tries(lambda: subprocess.run(  # nosec B603 B607
+        ["gh", "pr", "comment", pr, "--repo", repo, "--body", body],
         env=env, stdout=subprocess.DEVNULL, check=False).returncode == 0)
-    if not said:
+
+
+def _say_unread(answer: dict, repo: str, pr: str) -> None:
+    if not _post(repo, pr, fix_context.unread_notice(answer)):
         print(f"comment access: comment {answer.get('id')} was not read, and the note "
               "that says so could not be posted. Re-run this job to read it again.")
 
@@ -165,6 +174,13 @@ def main(argv=None) -> int:
         print("comment access: an answer is waiting and could not be read, so this "
               "run stops before any work. The answer still stands.")
         code, answer = 3, None
+    elif args.unread == "stop":
+        # An earlier run noted this answer as unread and this one has read it.
+        # With no sweep's receipt behind it, the sweep would start one more.
+        comments = fix_context.flatten_pages(payload)
+        read = fix_context.operator_decision(comments, args.worker_login)
+        if read and fix_context.noted_and_not_restarted(comments, read, args.worker_login):
+            _post(args.repo, args.pr, fix_context.picked_up_notice(read))
     while answer:
         say(answer)
         payload, answer = _without(payload, answer), None

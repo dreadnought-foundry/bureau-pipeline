@@ -166,8 +166,8 @@ owns those. Two no-ops inside one spacing window produce ONE waiting re-arm —
 the plan looks for an in-flight run already armed for the minute (by the
 minute in its wait job's name) before it dispatches, and the wait job's
 concurrency group is keyed on the minute as the backstop. A stub that cannot
-be dispatched that way (no `not_before` input, or `actions: read`) is a
-`re-arm skipped: …` clause on the line, never a failed run.
+be dispatched that way (no `not_before` input) is a `re-arm skipped: …` clause
+on the line, never a failed run.
 
 A RE-ARMED RUN WALKS FROM THE HEAD IT WAKES TO (DRE-3791). A dispatched
 run's `GITHUB_SHA` is fixed when it is dispatched, and actions/checkout with
@@ -3415,8 +3415,8 @@ def render_markdown() -> str:
         "never retries, so a refused one is a `decision not recorded: …` "
         "clause and the run is as green as it was. The caller's stub grants "
         "`deployments: write` for it (`standards/release-train.md`); a stub "
-        "that has not been updated gets `decision not recorded: caller stub "
-        "lacks deployments: write` on every run, and the tag stays the only "
+        "that doesn't has no train at all, because the plan job asks for it "
+        "and GitHub refuses the whole run at startup. The tag stays the only "
         "record a release or its recovery depends on."
     )
     w("")
@@ -3597,8 +3597,23 @@ def render_markdown() -> str:
     w('        default: ""')
     w("")
     w("permissions:")
+    w("  id-token: write")
+    w("  contents: write")
+    w("  checks: read")
     w("  actions: write")
+    w("  deployments: write")
+    w("  pull-requests: read")
     w("```")
+    w("")
+    w(
+        "The waiting and planning jobs ask for `contents: read`, `checks: "
+        "read`, `actions: write` and `deployments: write`, and a stub that "
+        "grants less than those four starts no run. The release job declares "
+        "no rights of its own, so it holds everything the stub grants, and it "
+        "uses the rest: `contents: write` pushes the tag, for one. The jobs "
+        "and secrets that complete the stub are in "
+        "`standards/release-train.md`."
+    )
     w("")
     w(
         "`workflows: [\"CI\"]` is the `name:` of the caller's CI workflow, "
@@ -3672,7 +3687,9 @@ def render_markdown() -> str:
         "already armed for that minute, `— not re-armed: …` past the bound, "
         f"or `— re-arm skipped: {LACKS_NOT_BEFORE}` / `— re-arm skipped: "
         f"{LACKS_ACTIONS_WRITE}` for a stub that cannot be dispatched that "
-        "way. None of them fails the run. A hold, the brake, `auto: false`, "
+        "way. None of them fails the run. A stub that grants less than "
+        "`actions: write` has no train at all, so the last clause is left for "
+        "a dispatch that GitHub refuses anyway. A hold, the brake, `auto: false`, "
         "`current`, `ci-pending`, a refusal and a release re-arm nothing: a "
         "person, or the next CI completion, owns those."
     )

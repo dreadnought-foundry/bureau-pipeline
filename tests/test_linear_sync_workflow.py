@@ -80,12 +80,15 @@ MARKER_CLOSE = "# <<< DRE-3042 conflict sweep"
 CONFLICTED_PR = 244
 OPEN_PRS = [
     {"number": 240, "headRefName": "agent/DRE-3016-planner-score",
+     "isCrossRepository": False,
      "mergeStateStatus": "CLEAN"},
     {"number": CONFLICTED_PR, "headRefName": "agent/DRE-3029-oneoff-classifier",
+     "isCrossRepository": False,
      "mergeStateStatus": "DIRTY"},
     # A DIRTY branch no card owns: the fix loop does not act on it and neither
     # does the notice — `unstick_conflicts` asks `card_branch` first.
     {"number": 245, "headRefName": "dependabot/pip/urllib3-2.5.0",
+     "isCrossRepository": False,
      "mergeStateStatus": "DIRTY"},
 ]
 

@@ -152,13 +152,11 @@
 #      token-caused events, which is exactly what keeps the train from
 #      triggering itself or any `on: deployment` workflow in a caller.
 #   Q2 WHICH PERMISSION, AND WHOSE. `deployments: write` must come from the
-#      CALLER's stub: this workflow declares no job-level `permissions:` (see
-#      the note above — a called job asking for more than its caller granted
-#      fails the WHOLE run at startup), so an un-updated stub is a
-#      `decision not recorded: caller stub lacks deployments: write` clause on
-#      every run and never a failure. agent-bureau's stub and the scaffold
-#      template have granted it since DRE-3519; `standards/release-train.md`
-#      publishes it.
+#      CALLER's stub: `plan` asks for it, and a called job asking for more
+#      than its caller granted fails the WHOLE run at startup, so an un-updated
+#      stub has no train until it grants it. agent-bureau's stub and the
+#      scaffold template have granted it since DRE-3519;
+#      `standards/release-train.md` publishes it.
 #   Q3 RETRY / RE-RUN. A re-run writes a FRESH deployment carrying its own
 #      `run_attempt`; nothing is updated in place. `auto_inactive: false` plus
 #      the separate `release-train` environment mean no real stage deployment
@@ -202,11 +200,15 @@
 # and it need not pass `not_before` to this workflow: a called workflow's
 # `github` context is the caller's, so `github.event.inputs.not_before` is
 # read here directly — the same way `github.event.workflow_run.head_sha` is.
-# A stub without either is a `re-arm skipped: …` clause on the no-op's line,
-# never a failed run. NOTE for the caller's permissions: this workflow never
-# declares a job-level `permissions:` block, because a called job asking for
-# more than its caller granted fails the WHOLE run at startup — an old stub
-# with `actions: read` would lose its train, not just its re-arm.
+# A stub without the input is a `re-arm skipped: …` clause on the no-op's line,
+# never a failed run. NOTE for the caller's permissions: `wait` and `plan` ask
+# only for the rights they use, in a `permissions:` block of their own, and
+# `release` declares none, so it holds what the stub grants. A called job asking
+# for more than its caller granted fails the WHOLE run at startup, so the stub
+# must grant at least `contents: read`, `checks: read`, `actions: write` and
+# `deployments: write`, whether or not a run re-arms.
+# `tests/test_release_train_job_rights.py` compares a saved copy of the callers'
+# stubs with it.
 name: Release Train (reusable)
 
 on:
@@ -316,6 +318,9 @@ jobs:
     # Above release_train.WAIT_CEILING_MINUTES (60) plus the slack and the two
     # checkouts; tests/test_release_train_re_arm.py holds it there.
     timeout-minutes: 70
+    # Two checkouts and a sleep.
+    permissions:
+      contents: read
     concurrency:
       group: release-re-arm:${{ github.repository }}:${{ github.event.inputs.not_before || github.run_id }}
       cancel-in-progress: false
@@ -361,8 +366,14 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       head: ${{ steps.plan.outputs.head }}
-    # No job-level `permissions:` here either (the header says why). This
-    # mirror is the `release` job's: the secrets context is not readable in a
+    # The rights this job uses, and no others (the header says what that asks of
+    # the caller's stub).
+    permissions:
+      contents: read      # the checkout, its tags, and the branch and compare reads
+      checks: read        # whether a commit is green
+      actions: write      # the workflow-run reads, and starting the later run
+      deployments: write  # the decision, recorded as a deployment and its status
+    # This mirror is the `release` job's: the secrets context is not readable in a
     # step-level `if:`, so the sandbox mint checks the App id's PRESENCE
     # through it — the id only, NEVER the key (DRE-9832).
     env:
@@ -726,6 +737,10 @@ jobs:
           # environment to the surface script, which owns the Expo calls.
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID }}
+          # Releases install their packages fresh (DRE-13610). Here and not on
+          # the job, whose own `env:` does not know `runner.temp`.
+          PIP_CACHE_DIR: ${{ runner.temp }}/release-cache/pip
+          npm_config_cache: ${{ runner.temp }}/release-cache/npm
           # Through env, never interpolated into the shell line (tests.yml).
           SURFACE: ${{ matrix.surface }}
           PLAN_SHA: ${{ matrix.sha }}
@@ -765,8 +780,7 @@ jobs:
       #
       # The file holds partner domains, so nothing here prints it; the
       # artifact is private to the caller's repository. Uploading needs no
-      # token permission, so no `permissions:` block (the header says why a
-      # called job must not ask for one).
+      # token permission.
       - name: Keep the surface's run log
         if: always()
         continue-on-error: true

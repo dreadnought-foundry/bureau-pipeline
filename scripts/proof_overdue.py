@@ -518,7 +518,7 @@ PROOFS_QUERY = """query($label: String!, $after: String) { issues(first: 100, af
 #: What a saved card keeps of its record pull request.
 PR_KEPT = ("number", "state", "createdAt", "headRefName", "headRefOid", "files")
 #: The fields of the record branch's pull requests, closed ones too.
-BRANCH_PR_FIELDS = "number,state,createdAt,headRefName,headRefOid,files"
+BRANCH_PR_FIELDS = "number,state,createdAt,headRefName,headRefOid,files,isCrossRepository"
 #: The record pull request's fields: what the record and the clock are read
 #: off — `proof_dispatch.RECORD_FIELDS` without the comments and checks only
 #: a re-run reads.
@@ -1005,7 +1005,7 @@ def _record(identifier: str, full: str, description: str, gh) -> dict:
         head = ((ref or {}).get("object") or {}).get("sha")
         listed = json.loads(gh(["pr", "list", "--repo", full, "--head", branch, "--state", "all",
                                 "--json", BRANCH_PR_FIELDS]) or "[]")
-        newest = card_pr.newest([p for p in listed if isinstance(p, dict)])
+        newest = card_pr.newest(card_pr.our_own([p for p in listed if isinstance(p, dict)]))
         pr = pr or newest
         path = record_path((newest or {}).get("files"))
         if path is None and head:

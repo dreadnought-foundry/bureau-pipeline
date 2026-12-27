@@ -90,6 +90,7 @@ def _pr(
         "headRefName": branch,
         "author": {"login": author},
         "headRefOid": sha,
+        "isCrossRepository": False,
         "mergeStateStatus": merge_state,
         "comments": list(comments),
     }

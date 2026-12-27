@@ -229,6 +229,7 @@ def _pr(number=270, branch="agent/DRE-2499-hand-built", mstate="DIRTY", sha="a" 
         "number": number,
         "headRefName": branch,
         "headRefOid": sha,
+        "isCrossRepository": False,
         "mergeStateStatus": mstate,
         "isDraft": False,
     }

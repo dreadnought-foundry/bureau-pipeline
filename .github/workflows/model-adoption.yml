@@ -305,7 +305,7 @@ jobs:
         run: |
           TITLE=$(python3 scripts/model_adoption_actions.py render pr-title --decision "$RUNNER_TEMP/decision.json")
           gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 200 \
-            --json title,headRefName > "$RUNNER_TEMP/open-prs.json"
+            --json title,headRefName,isCrossRepository > "$RUNNER_TEMP/open-prs.json"
           export TITLE
           python3 <<'PY'
           import fnmatch
@@ -322,10 +322,10 @@ jobs:
           title = os.environ["TITLE"]
           with open(os.path.join(os.environ["RUNNER_TEMP"], "open-prs.json")) as fh:
               prs = json.load(fh)
-          held = [pr for pr in prs
-                  if pr.get("title") == title
-                  or any(fnmatch.fnmatchcase(pr.get("headRefName") or "", head)
-                         for head in heads)]
+          held = [pr for pr in prs if pr.get("isCrossRepository") is not True
+                  and (pr.get("title") == title
+                       or any(fnmatch.fnmatchcase(pr.get("headRefName") or "", head)
+                              for head in heads))]
           line = ("An adoption is already in flight "
                   f"(`{held[0].get('headRefName')}`) — skipped, one at a time."
                   if held else "No adoption in flight.")
@@ -751,7 +751,7 @@ jobs:
           BUREAU_MODEL_HOME_TOKEN: ${{ steps.model_home.outputs.token }}
         run: |
           gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 200 \
-            --json title,headRefName > "$RUNNER_TEMP/open-prs.json"
+            --json title,headRefName,isCrossRepository > "$RUNNER_TEMP/open-prs.json"
           python3 <<'PY'
           import json
           import os
@@ -762,7 +762,8 @@ jobs:
 
           with open(os.path.join(os.environ["RUNNER_TEMP"], "open-prs.json")) as fh:
               prs = json.load(fh)
-          held = [pr for pr in prs if (pr.get("title") or "").startswith(PR_TITLE_PREFIX)]
+          held = [pr for pr in prs if pr.get("isCrossRepository") is not True
+                  and (pr.get("title") or "").startswith(PR_TITLE_PREFIX)]
           line = (f"A pin raise is already in flight (`{held[0].get('headRefName')}`) — "
                   "the adoption follows once it merges." if held else "No pin raise in flight.")
           with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
@@ -1120,7 +1121,7 @@ jobs:
           BUREAU_MODEL_HOME_TOKEN: ${{ steps.model_home.outputs.token }}
         run: |
           EXISTING=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open \
-            --json url --jq '.[0].url // ""')
+            --json url,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].url // ""')
           if [ -n "$EXISTING" ]; then
             echo "already open as $EXISTING — not duplicating"
             exit 0

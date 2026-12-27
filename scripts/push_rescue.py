@@ -685,9 +685,11 @@ def _gh_env(token: str) -> dict:
 def _existing_pr(branch: str, repo: str, token: str, *, run, workdir: str) -> str:
     """This branch's PR url, or "". `--state all`: a PR that merged seconds
     ago is still a PR (DRE-2316)."""
+    import card_pr  # the one reading of whose a pull request is
+
     code, out, _ = run(
         ["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
-         "--json", "url", "--limit", "5"],
+         "--json", "number,url,isCrossRepository", "--limit", "30"],
         cwd=workdir, env=_gh_env(token),
     )
     if code != 0:
@@ -695,8 +697,8 @@ def _existing_pr(branch: str, repo: str, token: str, *, run, workdir: str) -> st
         # second PR for a card that already has one.
         return "unreadable"
     try:
-        rows = json.loads(out or "[]")
-    except ValueError:
+        rows = card_pr.our_own(json.loads(out or "[]"))
+    except (ValueError, card_pr.PrLookupError):
         return "unreadable"
     return (rows[0].get("url") or "") if rows else ""
 

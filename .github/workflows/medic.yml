@@ -470,6 +470,11 @@ jobs:
           fi
           echo "$OUT" >> "$GITHUB_OUTPUT"
           echo "$OUT"
+          # `diagnose` asks the same in its own `if:`, and a skipped job says
+          # nothing, so the reason is said here.
+          if [ "$HEAD_REPOSITORY" != "$GITHUB_REPOSITORY" ]; then
+            echo "The diagnosis runs only for our own runs, so it does not run for this one."
+          fi
 
       # A LIMIT DEATH IS A WAIT, NOT A DEATH (DRE-3171). On 2026-09-05 planner
       # runs, the classifier, critic reviews, DRE-3062's build and two
@@ -1031,6 +1036,7 @@ jobs:
           # way: `meaning` is a sentence and `check` is a shell command, and
           # neither belongs on a shell line.
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
           CLASS: ${{ needs.classify.outputs.class }}
           CLASSIFIED_CARD: ${{ needs.classify.outputs.card }}
           SIGNATURE: ${{ needs.classify.outputs.signature }}
@@ -1046,7 +1052,8 @@ jobs:
           # publishes nothing, and this note must still reach the card exactly
           # as it did before that card existed.
           CARD="${CLASSIFIED_CARD:-}"
-          if [ -z "$CARD" ]; then
+          # A run that is not our own names no card (`medic_retry.own_run`).
+          if [ -z "$CARD" ] && [ "$HEAD_REPOSITORY" = "$GITHUB_REPOSITORY" ]; then
             CARD=$(printf '%s' "$HEAD_BRANCH" | grep -oiE 'DRE-[0-9]+' | head -1 | tr '[:lower:]' '[:upper:]' || true)
           fi
           echo "critic infra-crash on ${RUN_URL} — backing off (no rerun, no diagnosis); class=${CLASS:-unknown} card=${CARD:-none}"
@@ -1337,9 +1344,12 @@ jobs:
   # A plan run's credential-rotation rerun (DRE-9487, `rule ==
   # credential-rotation-rerun`) is already re-running when this job would
   # start, so it is not diagnosed: a paid diagnosis would race the rerun.
+  # The diagnosis runs only for our own runs: the head repository is this one,
+  # and a run that does not say gets none.
   diagnose:
     needs: classify
     if: >
+      github.event.workflow_run.head_repository.full_name == github.repository &&
       (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out') &&
       github.event.workflow_run.run_attempt >= 2 &&
       needs.classify.outputs.infra_crash != 'true' &&
@@ -1602,6 +1612,8 @@ jobs:
           FAILED_WORKFLOW: ${{ github.event.workflow_run.name }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
           LOG="${RUNNER_TEMP:-/tmp}/medic-target-log.txt"
           gh run view "$RUN_ID" --log-failed --repo "$GITHUB_REPOSITORY" \
@@ -1609,7 +1621,8 @@ jobs:
           OUT=$(python3 .bureau-pipeline/scripts/medic_retry.py diagnosis-target \
             --branch "$HEAD_BRANCH" --workflow "$FAILED_WORKFLOW" \
             --head-sha "$HEAD_SHA" --default-branch "$DEFAULT_BRANCH" \
-            --log "$LOG" \
+            --event "$EVENT" --head-repository "$HEAD_REPOSITORY" \
+            --repository "$GITHUB_REPOSITORY" --log "$LOG" \
             --snapshot .bureau-pipeline/medic-card-snapshot.json) || OUT=""
           echo "$OUT" >> "$GITHUB_OUTPUT"
           echo "$OUT"
@@ -2071,8 +2084,8 @@ jobs:
               FLAGS+=(--has-open-pr)
             elif [ -z "$FOUND" ] && [ "$TRIGGER_EVENT" = pull_request ] && [[ "$HEAD_BRANCH" == agent/* ]]; then
               CLOSED=unread
-              if HEAD_PRS=$(gh pr list --repo "$REPO" --head "$HEAD_BRANCH" --state closed --json state); then
-                CLOSED=$(printf '%s' "$HEAD_PRS" | python3 -c 'import json, sys; print(sum(p.get("state") == "CLOSED" for p in json.load(sys.stdin)))') || CLOSED=unread
+              if HEAD_PRS=$(gh pr list --repo "$REPO" --head "$HEAD_BRANCH" --state closed --json state,isCrossRepository); then
+                CLOSED=$(printf '%s' "$HEAD_PRS" | python3 -c 'import json, sys; rows = json.load(sys.stdin); said = [p.get("isCrossRepository") for p in rows]; print(sum(p["state"] == "CLOSED" and not s for p, s in zip(rows, said)) if all(isinstance(s, bool) for s in said) else "unread")') || CLOSED=unread
               fi
               echo "gh pr list --head ${HEAD_BRANCH} --state closed counted ${CLOSED} pull request(s) closed without merging"
               if [ "$CLOSED" = 0 ]; then
@@ -2171,6 +2184,53 @@ jobs:
           printf 'detail=%s\n' "$DETAIL" >> "$GITHUB_OUTPUT"
           printf '%s Failed run: %s\n' "$DETAIL" "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
           printf '::notice::%s\n' "$DETAIL"
+
+      # A PRIVATE FIX (DRE-13620): the diagnosis names what failed and why, and
+      # every step below writes from it: on the card, in a console alert, in
+      # this run's summary and log. So the diagnosis's files are moved aside here,
+      # before the first of them, and they come back only when the answer is no.
+      # Until then, and when this step can't tell, fails or is stopped, fixed
+      # words and the run's link stand in their place. The class and the next
+      # step above stay, as they quote nothing.
+      - name: Is the failed run a private fix's?
+        id: private
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ steps.reader.outputs.token || steps.app.outputs.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          REPO: ${{ github.repository }}
+          # env, not inline (DRE-1996): the branch name is agent-influenced text.
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TRIGGER_EVENT: ${{ github.event.workflow_run.event }}
+          TARGET: ${{ steps.target.outputs.target }}
+          # env, not inline (DRE-1996): the run name is agent-influenced text.
+          FAILED_WORKFLOW: ${{ github.event.workflow_run.name }}
+          # The calling file titles a check for its pull request (DRE-13652).
+          RUN_TITLE: ${{ github.event.workflow_run.display_title }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          cd .bureau-pipeline
+          WORDS="${RUNNER_TEMP:-/tmp}/medic-words"
+          mkdir -p "$WORDS"
+          for F in medic-report.md medic-question.json medic-question-choices.json; do
+            if [ -s "$F" ]; then mv "$F" "$WORDS/"; fi
+          done
+          if [ -n "$(ls -A "$WORDS")" ]; then
+            printf '%s\n\n%s\n' "The diagnosis isn't shown here, because the pipeline couldn't tell whether it may be." \
+              "The failed run: $RUN_URL" > medic-report.md
+          fi
+          CARD=""
+          if [[ "$TARGET" =~ ^DRE-[0-9]+$ ]]; then CARD="$TARGET"; fi
+          python3 scripts/private_fix.py quiet-medic --repo "$REPO" --workflow "$FAILED_WORKFLOW" --title="$RUN_TITLE" \
+            --event "$TRIGGER_EVENT" --branch "$HEAD_BRANCH" --default-branch "$DEFAULT_BRANCH" \
+            --sha "$HEAD_SHA" --card "$CARD" --log "${RUNNER_TEMP:-/tmp}/medic-target-log.txt" \
+            --run-url "$RUN_URL" --words "$WORDS" --report medic-report.md \
+            --question medic-question.json --choices medic-question-choices.json \
+            --github-output "$GITHUB_OUTPUT"
 
       # A PLAN RUN IS RESUMED ONLY IF NOBODY ELSE HAS RE-RUN IT (DRE-9487).
       # This job can take twenty minutes before the resume fires, and in that
@@ -2921,6 +2981,7 @@ jobs:
           CLAUDE_EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           MODEL_STEP_OUTCOME: ${{ steps.claude.outcome }}
           JOB_STATUS: ${{ job.status }}
+          PRIVATE_CASE: ${{ steps.private.outputs.case }}
           CLAUDE_AUTH_MODE: ${{ vars.CLAUDE_AUTH_MODE }}
         run: |
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"

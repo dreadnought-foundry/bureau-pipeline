@@ -205,12 +205,14 @@ class NeverSucceedsTest(unittest.TestCase):
 
     def test_a_read_that_comes_back_writes_the_records_and_exits_0(self):
         clock = Clock()
-        pulls_body = json.dumps([{"head": {"ref": RECORD}, "state": "open",
-                                  "merged_at": None}])
+        pulls_body = json.dumps([{"head": {"ref": RECORD, "repo": {"full_name": REPO}},
+                                  "base": {"repo": {"full_name": REPO}},
+                                  "state": "open", "merged_at": None}])
         reader = FakeReader(
             {REFS_PATH: [(0, json.dumps([{"ref": f"refs/heads/{RECORD}"}]),
                           "")],
-             PULLS_PATH: [LIMITED, (0, pulls_body, "")]},
+             PULLS_PATH: [LIMITED, (0, pulls_body, "")],
+             PULLS_PATH + "&page=2": [(0, "[]", "")]},
             rate_limit=lambda: rate_limit_answer(NOW + 30))
         said = []
         with tempfile.TemporaryDirectory() as td:
@@ -228,6 +230,77 @@ class NeverSucceedsTest(unittest.TestCase):
         self.assertEqual(reader.reads_of(PULLS_PATH), 2)
         self.assertEqual(clock.sleeps, [40])
         self.assertFalse([s for s in said if s.startswith("::error::")])
+
+
+class EveryPageTest(unittest.TestCase):
+    """The pull requests are read to the last page, and what is kept is every
+    one on a `repair/` branch, or whose branch the record does not name."""
+
+    REFS = [(0, "[]", "")]
+
+    @staticmethod
+    def page(number):
+        return PULLS_PATH + (f"&page={number}" if number > 1 else "")
+
+    @staticmethod
+    def others(count=100):
+        return [_pr(1000 + n, f"agent/DRE-{n}-x", "") for n in range(count)]
+
+    def _run(self, *pages, rate_limit=None):
+        answers = {REFS_PATH: self.REFS}
+        for n, answer in enumerate([*pages, [(0, "[]", "")]], 1):
+            answers[self.page(n)] = (answer if isinstance(answer[0], tuple)
+                                     else [(0, json.dumps(answer), "")])
+        clock, said = Clock(), []
+        reader = FakeReader(answers, rate_limit=rate_limit or (lambda: LIMITED))
+        with tempfile.TemporaryDirectory() as td:
+            refs, pulls = os.path.join(td, "refs"), os.path.join(td, "pulls")
+            rc = red_main_repair.gather_records(
+                REPO, refs, pulls, reader=reader, sleep=clock.sleep,
+                now=clock.now, say=said.append)
+            loaded = red_main_repair._load_records(refs, pulls)
+        return rc, loaded, reader, clock, said
+
+    def test_a_record_on_the_last_page_is_kept(self):
+        rc, loaded, reader, _, _ = self._run(
+            self.others(), self.others(), [_pr(7, RECORD, "")])
+        self.assertEqual(rc, 0)
+        self.assertEqual([p["head_ref"] for p in loaded[1]], [RECORD])
+        self.assertEqual([c for c in reader.calls if "/pulls?" in c],
+                         [self.page(n) for n in (1, 2, 3, 4)])
+
+    def test_only_an_empty_page_is_the_last(self):
+        rc, loaded, *_ = self._run(self.others(99), [_pr(7, RECORD, "")])
+        self.assertEqual((rc, [p["head_ref"] for p in loaded[1]]), (0, [RECORD]))
+
+    def test_an_empty_first_page_is_all_there_is(self):
+        rc, loaded, reader, _, _ = self._run([(0, "[]", "")])
+        self.assertEqual((rc, loaded), (0, ([], [])))
+        self.assertEqual(reader.reads_of(self.page(2)), 0)
+
+    def test_a_page_that_never_comes_back_is_unreadable(self):
+        rc, loaded, _, clock, said = self._run(
+            [_pr(7, RECORD, ""), *self.others(99)], [LIMITED],
+            rate_limit=lambda: rate_limit_answer(NOW + 7200))
+        self.assertEqual((rc, loaded), (1, None))
+        self.assertLessEqual(sum(clock.sleeps), 20 * 60)
+        (line,) = [s for s in said if s.startswith("::error::")]
+        self.assertIn("pulls", line)
+
+    def test_the_waits_of_every_page_share_one_budget(self):
+        slow = [LIMITED, LIMITED, (0, json.dumps(self.others()), "")]
+        *_, clock, _ = self._run(
+            slow, slow, [LIMITED, LIMITED, (0, "[]", "")],
+            rate_limit=lambda: rate_limit_answer(NOW + 7200))
+        self.assertLessEqual(sum(clock.sleeps), 20 * 60)
+
+    def test_a_later_page_that_is_not_a_list_is_unreadable(self):
+        _, loaded, *_ = self._run(self.others(), [(0, LIMIT_BODY, "")])
+        self.assertIsNone(loaded)
+
+    def test_a_record_without_a_branch_name_is_kept_for_the_decision(self):
+        _, loaded, *_ = self._run([{**_pr(7, "x", ""), "head": None}])
+        self.assertIsNone(loaded)
 
 
 class NoZeroSecondWaitTest(unittest.TestCase):
@@ -471,9 +544,10 @@ IN_FLIGHT_BODY = (
     "Failing head commit: e46fd777ef31\n")
 
 
-def _pr(number, ref, body, state="open", sha=IN_FLIGHT_HEAD):
-    return {"number": number, "state": state, "merged_at": None,
-            "body": body, "head": {"ref": ref, "sha": sha}}
+def _pr(number, ref, body, state="open", sha=IN_FLIGHT_HEAD, repo=REPO):
+    return {"number": number, "state": state, "merged_at": None, "body": body,
+            "head": {"ref": ref, "sha": sha, "repo": repo and {"full_name": repo}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}}
 
 
 IN_FLIGHT_PULLS = [
@@ -489,9 +563,9 @@ RUN_BODY = json.dumps({"id": FAILED_RUN, "workflow_id": HARNESS,
 RUNS_BODY = json.dumps({"total_count": 3, "workflow_runs": [
     # Another workflow's run at the head, and an older Pipeline Tests run.
     {"id": PR_RUN + 7, "workflow_id": 1, "created_at": "2026-10-19T21:00:00Z"},
-    {"id": PR_RUN, "workflow_id": PIPELINE_TESTS,
+    {"id": PR_RUN, "workflow_id": PIPELINE_TESTS, "head_repository": {"full_name": REPO},
      "created_at": "2026-10-19T20:40:00Z"},
-    {"id": PR_RUN - 9, "workflow_id": PIPELINE_TESTS,
+    {"id": PR_RUN - 9, "workflow_id": PIPELINE_TESTS, "head_repository": {"full_name": REPO},
      "created_at": "2026-10-19T20:10:00Z"},
 ]})
 JOBS_BODY = json.dumps({"total_count": 3, "jobs": [
@@ -612,6 +686,71 @@ class GatherInFlightTest(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(doc, {IN_FLIGHT_REF: None})
                 self.assertEqual(reader.calls, [])
+
+    def test_another_repair_is_not_read(self):
+        for repo in ("someone/else", None):
+            with self.subTest(repo=repo):
+                rc, doc, reader, _, _ = self._run(
+                    {}, pulls=[_pr(9, IN_FLIGHT_REF, IN_FLIGHT_BODY, repo=repo)])
+                self.assertEqual((rc, doc, reader.calls), (0, {}, []))
+
+    def test_ours_wins_over_another_of_the_same_name(self):
+        ours = _pr(1184, IN_FLIGHT_REF, IN_FLIGHT_BODY)
+        other = _pr(9, IN_FLIGHT_REF, "", sha="9" * 40, repo="someone/else")
+        for pulls in ([ours, other], [other, ours]):
+            with self.subTest(first=pulls[0]["number"]):
+                _, doc, _, _, _ = self._run({
+                    RUN_PATH: [(0, RUN_BODY, "")],
+                    RUNS_AT_HEAD: [(0, RUNS_BODY, "")],
+                    JOBS_PATH: [(0, JOBS_BODY, "")]}, pulls=pulls)
+                self.assertEqual(doc[IN_FLIGHT_REF]["number"], 1184)
+
+    def test_one_that_does_not_say_keeps_the_lock(self):
+        ours = _pr(1184, IN_FLIGHT_REF, IN_FLIGHT_BODY)
+        unsaid = _pr(9, IN_FLIGHT_REF, IN_FLIGHT_BODY)
+        del unsaid["head"]["repo"]
+        for pulls in ([unsaid], [ours, unsaid], [unsaid, ours]):
+            with self.subTest(pulls=[p["number"] for p in pulls]):
+                rc, doc, reader, _, _ = self._run({}, pulls=pulls)
+                self.assertEqual((rc, doc), (0, {IN_FLIGHT_REF: None}))
+                self.assertEqual(reader.calls, [])
+
+    def _jobs_read(self, runs):
+        """What is kept of the repair when its head has `runs`, and the calls."""
+        _, doc, reader, _, _ = self._run({
+            RUN_PATH: [(0, RUN_BODY, "")],
+            RUNS_AT_HEAD: [(0, json.dumps({"workflow_runs": runs}), "")],
+            JOBS_PATH: [(0, JOBS_BODY, "")]},
+            pulls=[_pr(1184, IN_FLIGHT_REF, IN_FLIGHT_BODY)])
+        return doc[IN_FLIGHT_REF], reader
+
+    def test_the_run_read_is_the_newest_in_this_repository(self):
+        (ours,) = json.loads(RUNS_BODY)["workflow_runs"][1:2]
+        for repository in ({"full_name": "someone/else"}, None):
+            other = {**ours, "id": 1, "created_at": "2030-01-01T00:00:00Z",
+                     "head_repository": repository}
+            for runs in ([ours, other], [other, ours]):
+                with self.subTest(repository=repository, first=runs[0]["id"]):
+                    kept, reader = self._jobs_read(runs)
+                    self.assertEqual(kept["jobs"], self._jobs_read([ours])[0]["jobs"])
+                    self.assertEqual(reader.reads_of(JOBS_PATH), 1)
+            kept, reader = self._jobs_read([other])
+            self.assertEqual((kept["jobs"], reader.reads_of(JOBS_PATH)), ([], 0))
+
+    def test_a_run_that_does_not_say_whose_keeps_the_lock(self):
+        (ours,) = json.loads(RUNS_BODY)["workflow_runs"][1:2]
+        silent = {k: v for k, v in ours.items() if k != "head_repository"}
+        for unsaid in (silent, {**ours, "head_repository": {}},
+                       {**ours, "head_repository": {"full_name": ""}},
+                       {**ours, "head_repository": "o/r"}):
+            for runs in ([unsaid], [ours, unsaid], [unsaid, ours]):
+                with self.subTest(runs=runs):
+                    self.assertIsNone(self._jobs_read(runs)[0])
+
+    def test_our_run_is_ours_whatever_its_capitals(self):
+        (ours,) = json.loads(RUNS_BODY)["workflow_runs"][1:2]
+        loud = {**ours, "head_repository": {"full_name": REPO.upper()}}
+        self.assertTrue(self._jobs_read([loud])[0]["jobs"])
 
     def test_unreadable_records_make_no_call(self):
         for payload in ("FETCH-FAILED\n", json.dumps({"message": "x"}),

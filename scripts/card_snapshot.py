@@ -77,6 +77,8 @@ def _snapshot(node: dict, source: str) -> dict:
     return {
         "identifier": node.get("identifier"),
         "source": source,
+        # Read by private_fix.py alone (DRE-13620).
+        "title": node.get("title") or "",
         "description": node.get("description") or "",
         "labels": [(n or {}).get("name") or ""
                    for n in ((node.get("labels") or {}).get("nodes") or [])],
@@ -115,9 +117,10 @@ def _shadow_compare(door: bureau_read.DoorRead | None, linear_node: dict | None)
     bureau_read.report_diffs("card", diffs, 1)
 
 
-def take(identifier: str) -> dict | None:
+def take(identifier: str, absent: dict | None = None) -> dict | None:
     """The card's snapshot, or None when it could not be read (or must not be:
-    a Linear hold). Never half of one."""
+    a Linear hold). Never half of one. `absent` is the answer when Linear says
+    there is no such card, for a caller that tells the two apart (DRE-13620)."""
     mode = bureau_read.mode()
     shadow_door: bureau_read.DoorRead | None = None
     if mode in ("on", "shadow"):
@@ -139,7 +142,7 @@ def take(identifier: str) -> dict | None:
     if mode == "shadow":
         _shadow_compare(shadow_door, node)
     if not node:
-        return None
+        return absent
     return _snapshot(node, "linear")
 
 

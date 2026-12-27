@@ -153,6 +153,11 @@ def footer(sha: str, run: str = "", attempt: str = "") -> str:
     return line
 
 
+def is_footer(line: str) -> bool:
+    """Is `line` exactly a hold line, with nothing more on it?"""
+    return _FOOTER.match(line) is not None
+
+
 def _missing(body: str) -> str:
     start = body.find(_MISSING_START)
     if start == -1:

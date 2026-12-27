@@ -324,7 +324,7 @@ WANT = {
                 "labels": {"nodes": [{"name": MINE}, {"name": "agent:engineer"}]}},
     "build": {"identifier": ONE_OFF, "title": "Build the thing", "description": "the card's body",
               "lane": "Todo", "labels": [MINE, "agent:engineer"], "comments": ONE_OFF_THREAD},
-    "review": {"identifier": ONE_OFF, "description": "the card's body",
+    "review": {"identifier": ONE_OFF, "title": "Build the thing", "description": "the card's body",
                "labels": [MINE, "agent:engineer"], "comments": ONE_OFF_THREAD},
     "gate": {"title": "Build the thing", "description": "the card's body",
              "labels": [MINE, "agent:engineer"], "has_children": False},

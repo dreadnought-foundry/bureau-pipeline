@@ -65,7 +65,7 @@ def _ok(stdout: str):
 def _pr(number, branch, state="OPEN"):
     return {
         "number": number,
-        "headRefName": branch,
+        "isCrossRepository": False, "headRefName": branch,
         "state": state,
         "comments": [],
         "headRefOid": "a" * 40,

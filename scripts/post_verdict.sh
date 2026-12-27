@@ -156,6 +156,10 @@ set -e
 #                     when not measured
 #   BACKOFF_OUTCOME   the back-off sleep's outcome; `failure` means the
 #                     machine was ending new processes
+#   PRIVATE_CASE      what `private_fix.py settle` said of this pull request;
+#                     empty when it could not say; not set by a workflow from
+#                     before the rule, which posts as it always did
+#   RUN_URL           this run, named in a private fix's comment
 #   NAME_GUARD_LIVE   `true` turns the name guard on; anything else is off
 #   OWNER             the GitHub organization whose roster the guard reads;
 #                     when empty, the owner half of REPO
@@ -302,6 +306,10 @@ set -e
 #   carried a person's surname. Every composed comment now goes through the
 #   redaction seam and the name guard DRE-8166 built before it posts, under
 #   "The name guard" above; a comment the guard refuses is held.
+#
+# 2026-12-26 · DRE-13620. A private fix keeps its reason in chat, and this
+#   comment is public. So on a private fix it holds the verdict and one fixed
+#   sentence, and so it does when that can't be told.
 # Is the pipeline checkout still there? It decides branch 2 (DRE-3226).
 if [ -n "${PIPELINE_DIR:-}" ] \
    && [ -r "${PIPELINE_DIR}/scripts/check_critic_result.py" ]; then
@@ -548,6 +556,27 @@ if [ "${NAME_GUARD_LIVE:-}" = "true" ]; then
       > /tmp/qa-comment.md
   fi
 fi
+# A private fix (DRE-13620): the comment keeps its verdict and one fixed
+# sentence, and the card gets no copy. A status composed above without a
+# reviewer's words stays whole. If the script can't say, nothing the reviewer
+# wrote is posted. PRIVATE_CASE is not set by a workflow from before the rule.
+PRIVATE=no
+if [ -n "${PRIVATE_CASE+set}" ]; then
+  WHOLE=--whole
+  if [ -z "$HELD" ] && { [ "$REAL" = "true" ] || [ -n "${EVIDENCE_HOLD:-}" ]; }; then WHOLE=""; fi
+  PRIVATE=$(python3 "${PIPELINE_DIR:-.}"/scripts/private_fix.py shorten --settled "$PRIVATE_CASE" \
+    --repo "$REPO" --pr "$PR" --card "${CARD:-}" --file /tmp/qa-comment.md --run-url "${RUN_URL:-}" $WHOLE) \
+    || PRIVATE=failed
+  PRIVATE=${PRIVATE#private=}
+  if [ "$PRIVATE" = failed ] && [ -z "$WHOLE" ]; then
+    printf '%s\n\n%s\n' \
+      "🔎 QA Critic could not run (infra error) — re-review needed, this is NOT a code rejection." \
+      "The review ran, but the pipeline couldn't tell whether its findings may be shown here, so none are. Run the review again." \
+      > /tmp/qa-comment.md
+    HELD=true
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "held=true" >> "$GITHUB_OUTPUT"; fi
+  fi
+fi
 # Tried four times: the merge gate reads this comment.
 POSTED=""
 for i in 1 2 3 4; do
@@ -560,7 +589,7 @@ if [ -n "${SERIOUS:-}" ] && [ -z "$HELD" ] && [ -n "$POSTED" ] && [ -n "${GITHUB
   echo "serious=$SERIOUS" >> "$GITHUB_OUTPUT"
 fi
 # The card's copy names the model; the pull request's stays byte-identical.
-if [ -n "$CARD" ]; then
+if [ -n "$CARD" ] && [ "$PRIVATE" = no ]; then
   { cat /tmp/qa-comment.md
     printf '\n\n🧠 model: %s — %s\n' "$MODEL_ID" "$MODEL_WHY"
   } > /tmp/qa-linear.md

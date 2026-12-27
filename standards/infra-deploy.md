@@ -19,7 +19,8 @@ refused before any role is assumed.
 ## 2. The infra script's two modes
 
 `RELEASE_SHA` is in the script's environment in both, and so are
-`LINEAR_RELEASE_KEY` and the role's credentials.
+`LINEAR_RELEASE_KEY`, the role's credentials, and `PIP_CACHE_DIR` and
+`npm_config_cache` (section 6).
 
 The infra script runs on a clean checkout and installs, in each mode, the
 dependencies of every directory it synthesizes or builds; the deploy sets up
@@ -236,6 +237,9 @@ this page names.
   and `Set up the surface's node`, after the gates and before the role. A
   surface with no `node_dir`, or one that declares it null, gets no Node
   step, and a failed Node step never stops the deploy.
+- It gives pip and npm a folder of their own each, under the runner's temporary
+  folder, as the train's release job does, so the infra script sets neither
+  `PIP_CACHE_DIR` nor `npm_config_cache` itself (DRE-13610).
 - It shares the train's `release:<repo>:<surface>` concurrency lane, so a
   deploy and a release never run on one surface at once.
 - A change that deletes or replaces a resource applies nothing and asks the

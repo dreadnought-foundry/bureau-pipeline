@@ -114,9 +114,11 @@ class Recorder:
 def _stuck_answer(args):
     assert args[:2] == ["pr", "list"], args
     if args[args.index("--state") + 1] == "closed":
-        return json.dumps([{"number": 7011, "headRefName": "agent/DRE-7011-proof-record",
+        return json.dumps([{"isCrossRepository": False,
+                            "number": 7011, "headRefName": "agent/DRE-7011-proof-record",
                             "closedAt": _iso(NOW - timedelta(hours=1))}])
-    return json.dumps([{"number": 7012, "url": "https://github.com/o/r/pull/7012",
+    return json.dumps([{"isCrossRepository": False,
+                        "number": 7012, "url": "https://github.com/o/r/pull/7012",
                         "headRefName": BRANCH, "isDraft": False,
                         "createdAt": _iso(NOW - timedelta(hours=5)), "files": FILES}])
 
@@ -154,8 +156,10 @@ def test_both_stuck_listings_go_out_on_the_read_token(tokens):
 def _pr_answer(text=BLOCKED):
     def answer(args):
         if args[:2] == ["pr", "list"]:
-            return json.dumps([{"number": 12, "headRefName": BRANCH, "headRefOid": HEAD},
-                               {"number": 14, "headRefName": "agent/DRE-7014-feature",
+            return json.dumps([{"isCrossRepository": False,
+                                "number": 12, "headRefName": BRANCH, "headRefOid": HEAD},
+                               {"isCrossRepository": False,
+                                "number": 14, "headRefName": "agent/DRE-7014-feature",
                                 "headRefOid": "d" * 40}])
         if args[:2] == ["pr", "view"]:
             return json.dumps({"files": FILES})
@@ -311,7 +315,8 @@ if not os.environ.get("GH_READ_TOKEN") or os.environ.get("GH_TOKEN") != os.envir
     sys.stderr.write("HTTP 401: Bad credentials\\n")
     sys.exit(1)
 if args[:2] == ["pr", "list"]:
-    print(json.dumps([{{"number": 12, "headRefName": {branch!r}, "headRefOid": {head!r}}}]))
+    print(json.dumps([{{"isCrossRepository": False,
+                       "number": 12, "headRefName": {branch!r}, "headRefOid": {head!r}}}]))
 elif args[:2] == ["pr", "view"]:
     print(json.dumps({{"files": {files!r}}}))
 elif args[:1] == ["api"] and "/contents/" in args[1]:
