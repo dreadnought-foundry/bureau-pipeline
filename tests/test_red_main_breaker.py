@@ -229,6 +229,36 @@ class OneMergeTest(unittest.TestCase):
         self.assertNotIn("\n", red_main_repair.broke_main_line(result))
 
 
+class ASetOnAProtectedMainTest(unittest.TestCase):
+    """One merge of the set's own on `main`, and its members below it (DRE-13521)."""
+
+    def _named(self, recorded_at):
+        """`recorded_at`: the commit GitHub gives for each member's merge."""
+        top, one, two = "e1" * 20, "e2" * 20, "e3" * 20
+        merge = _commit(top, A, two)
+        merge["commit"] = {"message": "Merge pull request #230 from o/bot/merge-set\n\nx"}
+        compare = {"status": "ahead", "total_commits": 3, "commits": [
+            _commit(one, A, "f1" * 20), _commit(two, one, "f2" * 20), merge]}
+        first = _pull(224, "Parse the ledger", "2026-12-14T17:30:00Z", "a",
+                      "agent/DRE-1-x", recorded_at or one)
+        second = _pull(226, "Show it", "2026-12-14T17:30:01Z", "b",
+                       "agent/DRE-2-x", recorded_at or two)
+        itself = _pull(230, "Merge set: #224, #226", "2026-12-14T17:30:02Z", "qa",
+                       "bot/merge-set", top)
+        github = FakeGitHub(compare=compare, pulls={
+            top: [itself, *([first, second] if recorded_at else [])],
+            one: [first, itself], two: [second, itself]})
+        result, said = name(github, head=top)
+        self.assertEqual("", result["unnamed"], said)
+        return [pr["number"] for pr in result["named"]]
+
+    def test_its_members_are_named_and_not_the_set(self):
+        self.assertEqual([224, 226], self._named(None))
+
+    def test_and_when_github_records_them_at_the_sets_own_merge(self):
+        self.assertEqual([224, 226], self._named("e1" * 20))
+
+
 class NamesNoOneTest(unittest.TestCase):
     """An unreadable record names no one, and says which read failed."""
 
