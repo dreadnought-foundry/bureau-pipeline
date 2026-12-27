@@ -79,6 +79,7 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import card_pr  # noqa: E402
 import merge_gate  # noqa: E402
 import red_main_repair  # noqa: E402
 import release_train  # noqa: E402
@@ -153,14 +154,16 @@ def first_failing_check(checks) -> str:
 
 
 def repair_pull(pulls, sha: str) -> Optional[int]:
-    """The number of the open pull request that is Red-Main Repair's attempt
-    at `sha` itself, or None."""
+    """The number of our own open pull request that is Red-Main Repair's
+    attempt at `sha` itself, or None. Raises `card_pr.PrLookupError` when one
+    on such a branch does not say whether it is ours."""
     record = red_main_repair._sha_record_re(sha)
     for p in pulls or []:
         if not isinstance(p, dict) or p.get("state", "open") != "open":
             continue
         ref = (p.get("head") or {}).get("ref")
-        if isinstance(ref, str) and record.match(ref) and p.get("number") is not None:
+        if (isinstance(ref, str) and record.match(ref) and p.get("number") is not None
+                and card_pr.ours_rest(p)):
             return p["number"]
     return None
 
@@ -231,7 +234,10 @@ def read(repo: str, default_branch: str, actions_token=None) -> MainState:
         return _unknown(sha, "the open pull requests are not a list")
     if not all(isinstance(r, dict) for r in runs):
         return _unknown(sha, f"the workflow runs at {sha[:12]} are not a record")
-    number = repair_pull(pulls, sha)
+    try:
+        number = repair_pull(pulls, sha)
+    except card_pr.PrLookupError as e:
+        return _unknown(sha, str(e))
     run_id = None if number is not None else repair_run(runs, sha)
     if number is not None:
         repair = f"#{number}"
