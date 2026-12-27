@@ -570,6 +570,25 @@
         "medic",
         "limit-recovery"
       ]
+    },
+    {
+      "file": "scripts/review_follow_up.py",
+      "scope": "<module>",
+      "anchor": "The card a person reads",
+      "note": "PERSON_LABELS: the card that asks a person to read a private fix's review after it merged, or to fix it while it is open, is created already held, with no stamp (DRE-13620).",
+      "reasons": [
+        {
+          "reason": "manual",
+          "lifts": "manual",
+          "tried_first": "none — a person, or a writer creating a card already held, chose it"
+        }
+      ],
+      "readers": [
+        "sweep",
+        "fix-dispatch",
+        "medic",
+        "limit-recovery"
+      ]
     }
   ]
 }

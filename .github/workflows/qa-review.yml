@@ -876,6 +876,33 @@ jobs:
           python3 "$PIPELINE_DIR"/scripts/card_snapshot.py take "$CARD" "$SNAP" \
             || echo "no snapshot of $CARD — the steps that read it degrade as on an unreadable card"
 
+      # A PRIVATE FIX (DRE-13620): settled once, before any step that could
+      # show what the reviewer found, and asked again just before the comment is
+      # posted. It tries each read over about two minutes. A step that fails
+      # leaves the answer empty, which every reader takes as "can't tell" and
+      # never as an ordinary pull request. scripts/private_fix.py holds the rule.
+      - name: Is this a private fix?
+        id: private
+        if: steps.decide.outputs.review == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ steps.reader.outputs.token }}
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+          BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
+          BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+          BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+          BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.number }}
+          CARD: ${{ steps.pr.outputs.card }}
+        run: |
+          python3 "$PIPELINE_DIR"/scripts/private_fix.py settle \
+            --repo "$REPO" --pr "$PR" --card "$CARD" \
+            --snapshot "${RUNNER_TEMP:-/tmp}/card-snapshot.json" \
+            --github-output "$GITHUB_OUTPUT"
+
       # ── Review-strategy stage (DRE-2466) ──────────────────────────────────
       # A pull request four times larger than anything the critic has ever
       # reviewed used to get the same review a two-file change gets: one
@@ -2029,6 +2056,8 @@ jobs:
         continue-on-error: true
         env:
           ATTEMPT_STARTED: ${{ steps.a1_start.outputs.at }}
+          # Keeps the review's own words out of this log on a private fix (DRE-13620).
+          PRIVATE_CASE: ${{ steps.private.outputs.case }}
         run: |
           EXEC_FILE="${{ steps.critic.outputs.execution_file }}"
           [ -n "$EXEC_FILE" ] || EXEC_FILE="${RUNNER_TEMP:-/tmp}/claude-execution-output.json"
@@ -2434,6 +2463,8 @@ jobs:
         continue-on-error: true
         env:
           ATTEMPT_STARTED: ${{ steps.a2_start.outputs.at }}
+          # Keeps the review's own words out of this log on a private fix (DRE-13620).
+          PRIVATE_CASE: ${{ steps.private.outputs.case }}
         run: |
           EXEC_FILE="${{ steps.critic_retry.outputs.execution_file }}"
           [ -n "$EXEC_FILE" ] || EXEC_FILE="${RUNNER_TEMP:-/tmp}/claude-execution-output.json"
@@ -2469,7 +2500,8 @@ jobs:
       #   .json     role, repo, pr (integer), sha, model, verdict
       #             ("APPROVE" | "REQUEST_CHANGES" | null), real (the gates'
       #             own `real`), run_url — all eight, always
-      #   .md       /tmp/qa-verdict.md verbatim, empty when there is none
+      #   .md       /tmp/qa-verdict.md verbatim, empty when there is none and
+      #             unless the pull request is an ordinary one (DRE-13620)
       #   log       ONE line: shadow-verdict: role=critic pr=<n> sha=<40hex>
       #             model=<id> verdict=<APPROVE|REQUEST_CHANGES|none>
       #
@@ -2487,6 +2519,7 @@ jobs:
           MODEL: ${{ inputs.model }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           VERDICT_FILE: /tmp/qa-verdict.md
+          PRIVATE_CASE: ${{ steps.private.outputs.case }}
         run: |
           OUT_DIR="${RUNNER_TEMP:-/tmp}/shadow-verdict"
           rm -rf "$OUT_DIR"
@@ -2517,7 +2550,7 @@ jobs:
               "run_url": env["RUN_URL"],
           }
           (out / "shadow-verdict.json").write_text(json.dumps(record, indent=2) + "\n")
-          (out / "shadow-verdict.md").write_text(body)
+          (out / "shadow-verdict.md").write_text(body if env.get("PRIVATE_CASE") == "no" else "")
           print(f"shadow-verdict: role=critic pr={record['pr']} sha={record['sha']} "
                 f"model={record['model']} verdict={verdict or 'none'}")
           PY
@@ -2614,6 +2647,8 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           CARD: ${{ steps.pr.outputs.card }}
           CLAUDE_AUTH_MODE: ${{ vars.CLAUDE_AUTH_MODE }}
+          # Keeps the run's last words out of the receipt on a private fix (DRE-13620).
+          PRIVATE_CASE: ${{ steps.private.outputs.case }}
         run: |
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
           python3 "$PIPELINE_DIR"/scripts/death_receipt.py emit \
@@ -2746,6 +2781,10 @@ jobs:
           # construction rather than by sitting a few hundred characters under
           # a number. Keep it that way: add env vars here, never `${{ }}` below.
           REPO: ${{ github.repository }}
+          # A private fix's comment says the verdict and one fixed sentence
+          # (DRE-13620). Empty when the settling step failed: "can't tell".
+          PRIVATE_CASE: ${{ steps.private.outputs.case }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           # DRE-1990: the commit this review actually looked at, captured at
           # review start by the Resolve PR step.
           REVIEWED_SHA: ${{ steps.pr.outputs.sha }}

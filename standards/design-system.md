@@ -267,7 +267,8 @@ That line is the one record of a critic's approval. The gate, the weekly sweep
 and the repo's own record (`LOCK.json`, or Portico's `atoms.approved.test.ts`)
 read it, the way the merge gate reads `🔎 proof-row-accepted:`
 (`standards/card-quality.md`). `parts_review.provisional_records(text)` returns
-`(name, path, reasoning)` for every such line. The record is readable from
+`(name, path, reasoning)` for every such line. On a private fix the line keeps
+its name and path, and its reasoning reads "not shown here" (`docs/private-fixes.md`). The record is readable from
 files and comments, never from a person's memory.
 
 ### The one question (rule 4(c))

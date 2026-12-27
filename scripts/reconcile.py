@@ -262,6 +262,7 @@ import planner_allowance  # noqa: E402
 # DRE-5152: the repo that starts waiting epics, named once there; its two
 # phases read the epic line and the count of epics in motion through it.
 import epic_cap  # noqa: E402
+import private_fix  # noqa: E402 — DRE-13620: a private fix gets no fixer
 # DRE-9951: the automatic epic start in shadow — the decision, the admission
 # count, an epic's initiative and its mandate, each read and printed, never acted on.
 import admission  # noqa: E402
@@ -6325,6 +6326,26 @@ def fix_dispatch_blocked(pr: dict, *, red_checks=()) -> bool:
             f"{', '.join(red_checks)} — the fix agent has it, for the check only "
             "(DRE-6571)"
         )
+    # DRE-13620, read off the critic's newest comment, for no request. A private
+    # fix is a person's to fix, and so is a red test or a conflict on it. A review
+    # that couldn't read the card or the pull request holds no findings, but a red
+    # test after its approval and a conflict need none. So for those two it is
+    # asked now, one read, whether an agent may start.
+    # agent-fix asks `private_fix` itself, so a listing without comments is safe.
+    newest = (critic_comment_bodies(pr) or [""])[-1]
+    case = private_fix.mark_of(newest) or private_fix.ORDINARY
+    if private_fix.unread(newest) and (
+            pr.get("mergeStateStatus") == "DIRTY" or merge_gate.verdict_token(
+                merge_gate.first_line(newest), merge_gate.CRITIC_MARKER) == "APPROVE"):
+        case = private_fix.case_of(REPO, str(pr["number"]))
+    if case in (private_fix.PRIVATE, private_fix.CARD_MISSING):
+        _ask_a_person(pr)
+        print(f"park-gate: PR #{pr['number']} is a person's to fix — not dispatching agent-fix")
+        return True
+    if case != private_fix.ORDINARY:
+        print(f"park-gate: PR #{pr['number']} waits until its card and its pull request can be "
+              "read — not dispatching agent-fix")
+        return True
     if _answer_never_read(pr):
         print(
             f"park-gate: PR #{pr['number']} has an answer no fix run could read, "
@@ -13236,7 +13257,8 @@ def _dispatch_conflict_fix(pr: dict, lane: FixLane) -> None:
             "so not dispatching (DRE-10791)"
         )
         return
-    if fix_dispatch_blocked(pr):
+    # This round is always about a conflict, one the drawing reader named included.
+    if fix_dispatch_blocked({**pr, "mergeStateStatus": "DIRTY"}):
         return  # human-parked card (DRE-2024) — the loop is over
     reason = lane.defer_reason(pr["number"])
     if reason:
@@ -19782,6 +19804,68 @@ def _review_resend_decision(pr: dict, verdict: tuple | None,
     )
 
 
+def _review_to_read_again(pr: dict) -> bool:
+    """Is the newest review a red one without findings, because the card or the
+    pull request couldn't be read (DRE-13620)? Its verdict binds the head, so
+    nothing else starts that review again. Once per head, by the note's count."""
+    newest = (critic_comment_bodies(pr) or [""])[-1]
+    return (private_fix.unread(newest)
+            and merge_gate.verdict_token(merge_gate.first_line(newest), merge_gate.CRITIC_MARKER)
+            == "REQUEST_CHANGES"
+            and _worker_receipt_count(pr, private_fix.REREAD_TAG, by=is_worker_pool_comment)
+            < private_fix.REREADS)
+
+
+#: What this sweep has asked a person about: two of its passes may meet one pull
+#: request, and the second one's listing is older than the first one's note.
+_asked_a_person: set = set()
+
+
+def _ask_a_person(pr: dict) -> None:
+    """One card for a person about an open pull request no agent works on
+    (DRE-13620), once per version, by the note's count. A card that can't be
+    filed is recorded, and the next sweep tries again."""
+    sha = pr.get("headRefOid") or ""
+    if not sha or (pr["number"], sha) in _asked_a_person or _worker_receipt_count(
+            pr, private_fix.PERSON_TAG, by=is_worker_pool_comment):
+        return
+    import review_follow_up  # noqa: PLC0415 — only this path files a card
+
+    try:
+        card = review_follow_up.card_for_an_open_one(REPO, pr, REPO_SLUG, sha)
+    except Exception as e:  # noqa: BLE001 — one card must not cost the sweep the rest
+        _write_failures.append(f"the card for a person about PR #{pr['number']}: {e}")
+        print(f"ERROR: the card for a person about PR #{pr['number']}: {e}", file=sys.stderr)
+        return
+    _asked_a_person.add((pr["number"], sha))
+    print(f"{private_fix.PERSON_TAG}: PR #{pr['number']} head {sha[:8]} — {card} asks a person")
+    _post_pr_note(pr["number"], private_fix.person_note(sha, card))
+
+
+def _hand_to_a_person(pr: dict) -> None:
+    """Ask a person when an open pull request's red verdict is one no agent can
+    work from. A critic's verdict that couldn't be read waits for its second try,
+    and for `REREAD_HOURS` at most. A red test or a conflict is
+    `fix_dispatch_blocked`'s to hand over."""
+    sha = pr.get("headRefOid") or ""
+    critic, tester = ((found or [{}])[-1] for found in (critic_comments(pr), verifier_comments(pr)))
+    for said, marker, red in ((critic, merge_gate.CRITIC_MARKER, "REQUEST_CHANGES"),
+                              (tester, merge_gate.VERIFIER_MARKER, "FAIL")):
+        body = said.get("body") or ""
+        line = merge_gate.first_line(body)
+        if not private_fix.is_short(body) or merge_gate.verdict_token(line, marker) != red \
+                or not sha or merge_gate.verdict_sha(line) != sha:
+            continue
+        if said is critic and private_fix.unread(body):
+            asked = _newest_worker_receipt_at(pr, private_fix.REREAD_TAG, by=is_worker_pool_comment)
+            overdue = asked and _review_resend_now() - datetime.fromisoformat(
+                asked.replace("Z", "+00:00")) > timedelta(hours=private_fix.REREAD_HOURS)
+            if not asked or ((said.get("createdAt") or "") <= asked and not overdue):
+                continue
+        _ask_a_person(pr)
+        return
+
+
 def recover_crashed_reviews() -> None:
     """DRE-2282 backstop: un-park agent PRs whose critic CRASHED, bounded.
 
@@ -19839,6 +19923,12 @@ def recover_crashed_reviews() -> None:
         spend the crash budget. A second hold on the same head moves the card
         to Triage with one line naming the pull request, both runs and the
         held finding, and nothing more is dispatched.
+      * a red verdict at the head that shows no findings, because the card or
+        the pull request couldn't be read (DRE-13620) → the review is asked
+        for ONCE more per head, under its own note. The crash budget is not
+        spent by it.
+      * a red verdict at the head that no agent can work from, a private fix's
+        above all → one card for a person per head (`_hand_to_a_person`).
       * a failed check that is the critic's SIZE REFUSAL (DRE-9328) — the
         head-bound check says the head was too large to review, and the
         critic's newest comment says so too (`review_too_large`) → not a
@@ -19887,6 +19977,7 @@ def recover_crashed_reviews() -> None:
     standing = any(h.held_at and not h.release for h in holds.values())
     released = []  # held heads whose signal arrived — they join `eligible`
     reasks = {}  # PR number -> the evidence hold its re-ask answers (DRE-9230)
+    rereads = set()  # PRs whose red review couldn't read the card (DRE-13620)
     capped = []  # heads that reached `_report_reviewer_down` (DRE-8690)
     unread = set()  # PRs this pass holds only part of — their alert stays open
     refused = set()  # PRs whose head the critic refused for size (DRE-9328)
@@ -19910,6 +20001,7 @@ def recover_crashed_reviews() -> None:
                     "thread could not be read; nothing dispatched, nothing posted"
                 )
                 continue
+            _hand_to_a_person(pr)
             if pr.get("mergeStateStatus") == "DIRTY":
                 continue  # unstick_conflicts owns conflicted PRs; the fix re-arms
             sha = pr.get("headRefOid") or ""
@@ -19922,7 +20014,7 @@ def recover_crashed_reviews() -> None:
                 _write_failures.append(f"stale-verdict lift on PR #{pr.get('number')}: {e}")
                 print(f"ERROR: stale-verdict lift on PR #{pr.get('number')}: {e}",
                       file=sys.stderr)
-            if bound:
+            if bound and not _review_to_read_again(pr):
                 continue  # a verdict still binding this head settles the PR
             checks = _review_checks_at_head(sha)
             if checks is None:
@@ -19942,6 +20034,13 @@ def recover_crashed_reviews() -> None:
                     "review still running — leaving alone (dispatching would "
                     "cancel it)"
                 )
+                continue
+            if bound:  # DRE-13620: `_review_to_read_again` said yes
+                if in_flight is None:
+                    in_flight = _review_dispatch_in_flight()
+                if not in_flight:
+                    rereads.add(pr["number"])
+                    eligible.append(pr)
                 continue
             if any(c in _REVIEW_CRASH_CONCLUSIONS for _, c, *_rest in checks):
                 if in_flight is None:
@@ -20050,6 +20149,12 @@ def recover_crashed_reviews() -> None:
     from_a_hold = {pr["number"] for pr, _ in released}
     eligible.sort(key=lambda p: p["number"])  # oldest first — drain in arrival order
     for pr in eligible[:CRASHED_REVIEW_SWEEP_CAP]:
+        if pr["number"] in rereads:
+            print(f"{private_fix.REREAD_TAG}: PR #{pr['number']} head {pr['headRefOid'][:8]} — "
+                  "the review couldn't read the card or the pull request; asking for it once more")
+            if _nudge(review_workflow(), pr["number"]):
+                _post_pr_note(pr["number"], private_fix.reread_note(pr["headRefOid"]))
+            continue
         hold = reasks.get(pr["number"])
         if hold is not None:
             # DRE-9230: worded as a hold, never as a crash.
