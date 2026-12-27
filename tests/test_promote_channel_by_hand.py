@@ -470,8 +470,14 @@ class WorkflowWiringTest(unittest.TestCase):
     def test_one_mover_at_a_time_covers_the_dispatch_too(self):
         """The concurrency group is declared at WORKFLOW level, so a by-hand
         promote and the automatic mover queue rather than race for the ref."""
-        self.assertEqual(self.wf["concurrency"]["group"], "promote-channel")
-        self.assertIs(self.wf["concurrency"]["cancel-in-progress"], False)
+        # A go-back check moves nothing, so it waits for nobody. A go-back
+        # stops the promotion that is running; every other run still queues.
+        self.assertEqual(
+            self.wf["concurrency"]["group"],
+            "${{ inputs.go_back == 'check' && format('promote-channel-check-{0}',"
+            " github.run_id) || 'promote-channel' }}")
+        self.assertEqual(self.wf["concurrency"]["cancel-in-progress"],
+                         "${{ inputs.go_back == 'yes' }}")
         self.assertNotIn("concurrency", self.wf["jobs"]["promote"])
 
     def test_the_app_token_still_pushes_a_by_hand_promote(self):
