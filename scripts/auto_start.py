@@ -26,7 +26,8 @@ are asked in this order, and the first that fails decides:
      `ceo`); then the initiative has a slot (`epic_cap.room_for`, fails →
      `queue`).
   4. `no-kept-act` — neither the epic nor a counted child names a kept act the
-     mandate's `kept_acts` does not list. Fails → `ceo`.
+     mandate's `kept_acts` does not list, and the plan declares no step for
+     the owner. Fails → `ceo`.
   5. `admission-room` — `admission.room` has room. Fails → `queue`.
 
 All five hold → `start`, condition `0`, name `all-five`. The counted children
@@ -42,6 +43,18 @@ so no mandate can list it and it always fails. A `studio` outcome, or none,
 names no act. Then the card's `**Kept act:**` line
 (`plan_ceo_steps.declared`, key `plan_ceo_steps.KEPT_ACT`) names the first
 word of its text, and an id outside `KEPT_ACTS` fails as well.
+
+## The owner's steps condition 4 reads
+
+The same cards are read for a step the plan declares for the owner, the way
+the plan check reads one (`owner_step`). No mandate lists one away. It is any
+of: a `**CEO sign-in:**` or `**Acts on production:**` line, or a
+`**Kept act:**` line `kept_act` did not clear; a `Step that needs the CEO:`
+paragraph, on a card or in the epic's thread; a child that is an operator card
+or carries a person's row (`plan_ceo_steps.steps`); a `machine-steps` block on
+a child, whose rows run by themselves after the merge. The lines are matched
+more loosely than the plan check matches them, inside fenced code too, and a
+child with no text is asked about: in doubt, the plan stays with the CEO.
 
 ## The comment records condition 1 reads
 
@@ -93,6 +106,7 @@ test handing back the act it found beside that sentence.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -107,6 +121,7 @@ import mandate  # noqa: E402
 import operator_rules  # noqa: E402
 import plan_ceo_steps  # noqa: E402
 import plan_critic  # noqa: E402
+import plan_machine_steps  # noqa: E402
 
 #: Opens every line `shadow_line` prints. `config/proof-reach.json` declares
 #: the tag against this constant (DRE-9951).
@@ -321,6 +336,75 @@ def kept_act_named(identifier: str, title: str, description: str, allowed=(),
     return kept_act(identifier, title, description, allowed, rules)[1]
 
 
+#: What may stand before a declared line or a paragraph's opener: list marks,
+#: quote marks, a checkbox, a heading, a number, emphasis.
+_LEAD = r"^[\s>*+\-#_`\[\]xX.)\d]*"
+
+#: A declared line, looser than `plan_ceo_steps.declared`: whatever its case,
+#: its emphasis, or what follows the colon.
+_DECLARED = re.compile(
+    _LEAD + r"(kept act|ceo sign-in|acts on production)[\s*_`]*:[\s*_`]*(.*)$", re.I)
+
+#: The opener of a paragraph naming a step, looser than `plan_held_repo`'s.
+_PARAGRAPH = re.compile(_LEAD + r"steps? that needs? the ceo\b", re.I)
+
+_CUT = 70
+
+
+def _quote(text: str) -> str:
+    flat = " ".join(str(text).split())
+    return flat if len(flat) <= _CUT else flat[:_CUT - 1] + "…"
+
+
+def _declared_step(text: str, allowed=()) -> str | None:
+    """The first line of `text` declaring a step for the owner, or None. A
+    kept act the mandate lists is none."""
+    for line in str(text or "").splitlines():
+        found = _DECLARED.match(line)
+        if found:
+            if found.group(1).lower() == "kept act":
+                act = plan_ceo_steps._act_id(found.group(2))
+                if act in operator_rules.KEPT_ACTS and act in allowed:
+                    continue
+            return _quote(line)
+        if _PARAGRAPH.match(line):
+            return _quote(line)
+    return None
+
+
+def owner_step(child: Child, allowed=()) -> str | None:
+    """Why this child holds a step for the owner, or None — see the module
+    docstring."""
+    ident, text = child.identifier, child.description or ""
+    if not text.strip():
+        return f"{ident} has no text to read"
+    line = _declared_step(text, allowed)
+    if line:
+        return f"{ident} declares a step for the CEO (“{line}”)"
+    needs = plan_ceo_steps.steps({
+        "identifier": ident, "title": child.title or "", "body": text,
+        "labels": list(child.labels or ()), "state": child.state})
+    if needs:
+        return f"{ident} needs a person — {_quote(needs[0])}"
+    if plan_machine_steps.blocks(text) or plan_machine_steps.swallowed(text):
+        return f"{ident} carries steps that run after its merge"
+    return None
+
+
+def _no_owner_step(inputs: Inputs, counted: list[Child]) -> str | None:
+    """Why the plan stays with the CEO, or None. The epic's own text and its
+    thread are read for declared lines and paragraphs, and every counted
+    child by `owner_step`."""
+    allowed = tuple(inputs.mandate.kept_acts)
+    for where, text in ((inputs.identifier, inputs.description),
+                        *((f"{inputs.identifier}'s thread", c.get("body"))
+                          for c in inputs.comments or ())):
+        line = _declared_step(text, allowed)
+        if line:
+            return f"{where} names a step for the CEO (“{line}”)"
+    return next(filter(None, (owner_step(c, allowed) for c in counted)), None)
+
+
 def _no_kept_act(inputs: Inputs, counted: list[Child]) -> Decision | None:
     allowed = tuple(inputs.mandate.kept_acts)
     rules = operator_rules.load_rules()
@@ -331,7 +415,8 @@ def _no_kept_act(inputs: Inputs, counted: list[Child]) -> Decision | None:
         if why:
             listed = ", ".join(allowed) or "none"
             return _decided(CEO, 4, f"{why}; the mandate's kept_acts lists {listed}")
-    return None
+    why = _no_owner_step(inputs, counted)
+    return _decided(CEO, 4, why) if why else None
 
 
 def _admission(inputs: Inputs) -> Decision | None:
