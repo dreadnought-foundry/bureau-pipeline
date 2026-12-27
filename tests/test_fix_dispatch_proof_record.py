@@ -498,7 +498,8 @@ class WhatStaysTheProofRunsTest(unittest.TestCase):
                 continue
             for node in ast.walk(fn):
                 if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                        and node.func.id == "fix_dispatch_blocked" and node.keywords):
+                        and node.func.id == "fix_dispatch_blocked"
+                        and any(k.arg == "red_checks" for k in node.keywords)):
                     passing.add(fn.name)
         self.assertEqual(passing, {"fix_approved_but_red"})
 
