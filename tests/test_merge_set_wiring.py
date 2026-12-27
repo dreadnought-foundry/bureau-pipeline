@@ -113,6 +113,22 @@ class TheHolderIsBehindTest(unittest.TestCase):
                 self.assertEqual(len(ev.updates), 1, ev.explain())
                 self.assertTrue(ev.cm_lines[0].startswith("current-main: refreshed PR #246"))
 
+    def test_the_next_one_is_sent_to_the_gate_once_the_slot_is_free(self):
+        w = SetWorld(self)
+        w.behind()
+        ev = w.run(246, "set=none\nreason=#246 conflicts\nnudge=250\n", update_branch_error="422")
+        self.assertFalse(w.slot()["held"], ev.explain())
+        [sent] = [c for c in ev.calls if c[:2] == ["workflow", "run"]]
+        self.assertEqual(sent[2], "merge-gate.yml")
+        self.assertIn("pr_number=250", sent)
+
+    def test_the_next_one_waits_while_this_one_keeps_the_slot(self):
+        w = SetWorld(self)
+        w.behind()
+        ev = w.run(246, "set=none\nreason=#246 conflicts\nnudge=250\n")
+        self.assertEqual(len(ev.updates), 1, ev.explain())
+        self.assertFalse([c for c in ev.calls if c[:2] == ["workflow", "run"]], ev.explain())
+
     def test_without_the_setting_it_is_never_asked(self):
         w = SetWorld(self, declaration=ON)
         w.behind()

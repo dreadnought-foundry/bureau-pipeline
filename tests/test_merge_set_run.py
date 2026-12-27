@@ -331,6 +331,45 @@ def test_a_conflict_leaves_that_one_out(hub, gate):
     assert "#3" not in hub.pulls[answer["pull"]]["body"]
 
 
+def test_the_one_left_out_is_told_once_at_that_commit(hub, gate):
+    hub.pull(9)
+    head = hub.pull(3)
+    hub.conflicts.add(head)
+    hub.pull(7)
+    first = form(hub, gate)
+    [note] = hub.said(3, run.LEFT_OUT)
+    assert note.startswith(f"{run.LEFT_OUT}{head}\n") and "#9" in note
+    assert not hub.said(9, run.LEFT_OUT) and not hub.said(7, run.LEFT_OUT)
+    hub.send("PATCH", f"pulls/{first['pull']}", {"state": "closed"})
+    del hub.refs["bot/merge-set"]
+    assert form(hub, gate)["members"] == [9, 7]
+    assert len(hub.said(3, run.LEFT_OUT)) == 1
+
+
+def test_a_first_one_that_conflicts_hands_the_lead_to_the_next(hub, gate):
+    """The next one makes the set itself, once it holds the slot."""
+    head = hub.pull(9)
+    hub.conflicts.add(head)
+    hub.pull(3)
+    hub.pull(7)
+    answer = form(hub, gate)
+    assert answer["set"] == "none" and "#9" in answer["reason"]
+    assert answer["nudge"] == 3, "the one that has waited longest"
+    assert "bot/merge-set" not in hub.refs and not hub.wrote("POST", "pulls")
+    [note] = hub.said(9, run.LEFT_OUT)
+    assert "`main`" in note
+    assert not hub.said(3, run.LEFT_OUT) and not hub.said(7, run.LEFT_OUT)
+    assert form(hub, gate, leader=3)["members"] == [3, 7]
+
+
+def test_a_note_that_does_not_post_stops_no_set(hub, gate):
+    hub.pull(9)
+    hub.conflicts.add(hub.pull(3))
+    hub.pull(7)
+    hub.broken.add("POST issues/3/comments")
+    assert form(hub, gate)["members"] == [9, 7]
+
+
 def test_when_only_the_leader_merges_the_branch_goes(hub, gate):
     hub.pull(9)
     hub.conflicts.add(hub.pull(3))
