@@ -150,6 +150,14 @@ def test_wait_merges_nothing_and_says_nothing(seed):
     assert len(gate.comments) == len(seed), gate.explain()
 
 
+@pytest.mark.parametrize("answer", ["clear", "wait", "hold"])
+def test_the_log_shows_only_the_decision_acted_on(answer):
+    """Never `decision=merge` before the owner's answer is in."""
+    gate = step(f"answer={answer}", "reason=x", seed=(APPROVE_HEAD,))
+    said = [ln for ln in gate.proc.stdout.splitlines() if ln.startswith(("decision=", "owner_answer="))]
+    assert said == ["decision=" + ("merge" if answer == "clear" else answer)], gate.explain()
+
+
 def test_hold_leaves_one_note_and_starts_no_fix_run():
     gate = step("answer=hold", "reason=more was built than the approved picture shows")
     assert gate.decision() == "hold", gate.explain()
