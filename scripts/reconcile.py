@@ -14640,9 +14640,10 @@ def resync_desynced_heads() -> None:
     """
     try:
         prs = json.loads(_gh_as_reader(
-            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
+            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "100",
             "--json", "number,headRefName,headRefOid,comments,isCrossRepository",
         ) or "[]")
+        prs = _newest_own(prs, "head-desync")
     except ValueError as e:
         _read_failures.append(f"head-desync: PR listing unreadable: {e}")
         print(f"ERROR: head-desync: PR listing UNKNOWN — {e}", file=sys.stderr)
@@ -14991,10 +14992,11 @@ def flag_no_checks_prs() -> None:
     """
     try:
         prs = json.loads(_gh_as_reader(
-            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
+            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "100",
             "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft,"
                       "isCrossRepository",
         ) or "[]")
+        prs = _newest_own(prs, "no-checks watchdog")
     except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
         _write_failures.append(f"no-checks watchdog: PR listing failed: {e}")
         print(f"ERROR: no-checks watchdog: PR listing failed: {e}", file=sys.stderr)
@@ -18999,6 +19001,19 @@ def _every_open_pr(step: str, *, whole_threads: bool = True) -> list[dict] | Non
     return prs
 
 
+def _newest_own(prs: list[dict], step: str) -> list[dict]:
+    """Our own newest thirty of a listing that asked for 100, in its order.
+
+    One that does not say whose it is stays in, so that the step reading it
+    says so for that one and goes on. A full listing with fewer than thirty of
+    ours is a warning: older ones may be past its end."""
+    kept = [pr for pr in prs if card_pr.whose(pr) != card_pr.OTHER][:30]
+    if card_pr.full(prs, 100) and len(kept) < 30:
+        print(f"WARNING: {step}: the newest 100 open pull requests are not all "
+              f"our own, so only {len(kept)} were read and older ones of ours were not")
+    return kept
+
+
 def _open_pr_listing() -> list[dict] | None:
     """Our own newest thirty open pull requests, read ONCE per sweep.
 
@@ -19044,15 +19059,13 @@ def _open_pr_listing() -> list[dict] | None:
             "--json", "number,headRefName,headRefOid,baseRefName,"
             "mergeStateStatus,isDraft,comments,isCrossRepository",
         ) or "[]")
-        crowded = card_pr.full(prs, 100)
-        prs = [pr for pr in prs if card_pr.ours(pr)][:30]
+        for pr in prs:
+            card_pr.ours(pr)  # one that does not say leaves this listing unread
+        prs = _newest_own(prs, "open pull requests")
     except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
         _write_failures.append(f"crashed-review recovery: PR listing failed: {e}")
         print(f"ERROR: crashed-review recovery: PR listing failed: {e}", file=sys.stderr)
         return None
-    if crowded and len(prs) < 30:
-        print("WARNING: the newest 100 open pull requests are not all our own, "
-              f"so only {len(prs)} were read and older ones of ours were not")
     _read_whole_threads(prs)
     _pr_listing = prs
     return prs
