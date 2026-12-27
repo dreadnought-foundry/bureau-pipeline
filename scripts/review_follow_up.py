@@ -157,6 +157,7 @@ import linear_ops  # noqa: E402 — the create seam and the open-card lookup
 import merge_gate  # noqa: E402 — the verdict rules, imported and never copied
 import verdict_evidence  # noqa: E402 — the findings section, read as the gate reads it
 import pipeline_act  # noqa: E402 — the one receipt writer
+import private_fix  # noqa: E402 — a private fix gets no follow-up card (DRE-13620)
 import polish_list  # noqa: E402 — the polish list's label, never retyped
 import release_stage  # noqa: E402 — the repo's effective stage
 import upload_agent_log  # noqa: E402 — owner/name → repo-map slug
@@ -169,6 +170,8 @@ DEFAULT_QA_LOGIN = "agent-bureau-qa-bot[bot]"
 
 LANE = "Intake"
 ROLE_LABEL = "agent:engineer"
+#: The card a person reads, because a private fix shows no findings (DRE-13620).
+PERSON_LABELS = ("agent:ops", "needs-human", "no-code")
 REQUEST_CHANGES = "REQUEST_CHANGES"
 APPROVE = "APPROVE"
 NONE = "follow-up: none — "
@@ -176,6 +179,7 @@ NONE = "follow-up: none — "
 FINDINGS_TITLE = "{slug}: review findings on #{pr} after it merged — {card}"
 UNREVIEWED_TITLE = "{slug}: review never finished on #{pr} after it merged — {card}"
 POLISH_TITLE = "{slug}: polish findings on #{pr} — {card}"
+PRIVATE_TITLE = "{slug}: a person reads the review of #{pr} after it merged — {card}"
 NO_CARD = "no card"
 #: The polish card's first line, which the epic's proof (DRE-10843) reads.
 POLISH_FIRST = "Polish list: findings on #{pr} the critic sorted under Polish."
@@ -213,7 +217,7 @@ SAID = {
 #: `emits.anchor` pins this line, and `_declared_act` finds that act by it.
 POLISH_LINE = "{mark} {tag}: {card} — the critic sorted its findings on #{pr} under Polish"
 
-PR_FIELDS = "number,url,state,mergedAt,mergeCommit,headRefName,headRefOid,baseRefName"
+PR_FIELDS = "number,url,state,mergedAt,mergeCommit,headRefName,headRefOid,baseRefName,title,body"
 _CARD_RE = re.compile(r"DRE-[0-9]+", re.IGNORECASE)
 
 
@@ -268,6 +272,57 @@ def read_comments(repo: str, pr: str) -> list:
     except ValueError as e:
         raise ReadError(f"the comment thread is not JSON ({e})") from e
     return [c for c in merge_gate.flatten_pages(pages) if isinstance(c, dict)]
+
+
+def kept_back(record: dict, verdict_body: str | None) -> str | None:
+    """None to go on and file the findings. Else why they stay out of a card
+    (DRE-13620), in the words the card for a person opens with. The review's own
+    comment answers first, because it was shortened if the reviewer couldn't
+    tell. So a read that fails here goes on: there is nothing in a full comment
+    that isn't shown already."""
+    pr = record.get("number")
+    if private_fix.findings_withheld(verdict_body):
+        return f"The review of #{pr} asked for changes, and its findings aren't shown."
+    if private_fix.is_short(verdict_body) or private_fix.case_of_record(record) == private_fix.PRIVATE:
+        return f"Private fix #{pr} has a red verdict."
+    return None
+
+
+def file_for_a_person(repo: str, pr: str, record: dict, comments: list, slug: str, why: str,
+                      *, red: bool) -> int:
+    """One card with fixed words after a red review of a merged pull request.
+    Nothing else would show that it is red, and no agent can fix it from here."""
+    if not red:
+        print(f"{NONE}the findings of #{pr} aren't shown, and no red review waits on it")
+        return 0
+    named = PRIVATE_TITLE.format(slug=slug, pr=record.get("number"), card=card_of(record) or NO_CARD)
+    if filed_already(comments, unreviewed=False):
+        print(f"{NONE}#{pr} already carries this act's comment naming its {named!r} card")
+        return 0
+    try:
+        found = linear_ops.find_open(named)
+    except Exception as e:  # noqa: BLE001 — any Linear or transport failure
+        print(f"{NONE}the lookup for an open {named!r} failed, so nothing was filed ({e})")
+        return 1
+    if found:
+        card = {"identifier": found, "url": None}
+    else:
+        card = linear_ops.create_card(named, "\n".join([
+            f"{why} A person reads the run's private log.", "", *_facts(record, repo), "",
+            "## Acceptance criteria", "",
+            "- [ ] A person has read the review in the run's private log, and what it asked "
+            "for is fixed or answered in chat.", ""]),
+            repo_slug=slug, labels=list(PERSON_LABELS), lane=LANE)
+    print(f"follow-up: {card['identifier']} asks a person to read the review of #{pr}")
+    opener = OPENER.format(mark=MARK, tag=pipeline_act.tag(ACT), card=card["identifier"],
+                           pr=record.get("number"))
+    try:
+        post(repo, pr, f"{opener}{SAID[False]}, and {card['identifier']} in {LANE} asks a "
+                       "person to read it.")
+    except ReadError as e:
+        print(f"follow-up: {card['identifier']} is filed and the comment on #{pr} failed ({e})")
+        return 1
+    return 0
 
 
 # --------------------------------------------------------------------------- #
@@ -600,6 +655,8 @@ def file_split(repo: str, pr: str, record: dict, comments: list, verdict: dict,
               "nothing was filed")
         return 1
 
+    if (why := kept_back(record, verdict.get("body"))) is not None:
+        return file_for_a_person(repo, pr, record, comments, slug, why, red=want_findings)
     named = title(record, slug, unreviewed=False)
     polish_named = polish_title(record, slug)
     try:
@@ -711,6 +768,8 @@ def file(repo: str, pr: str, *, qa_login: str, unreviewed: bool) -> int:
               "nothing was filed")
         return 1
 
+    if (why := kept_back(record, None if unreviewed else verdict.get("body"))) is not None:
+        return file_for_a_person(repo, pr, record, comments, slug, why, red=not unreviewed)
     named = title(record, slug, unreviewed=unreviewed)
     if filed_already(comments, unreviewed=unreviewed):
         print(f"{NONE}#{pr} already carries this act's comment naming its {named!r} card")

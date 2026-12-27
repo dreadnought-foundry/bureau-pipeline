@@ -79,6 +79,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check_agent_result  # noqa: E402 — the death classes and agent_started
 import credential_rotation  # noqa: E402 — a token our own renewal revoked (DRE-5856)
 import death_cause  # noqa: E402 — which wall, its reset, its quote
+import private_fix  # noqa: E402 — what a public file may quote (DRE-13620)
 import execution_result  # noqa: E402 — the loader and the spend whitelist
 import usage_reading  # noqa: E402 — the run identity its sibling already writes
 
@@ -300,7 +301,8 @@ def receipt(
         },
         # The provider's own error body, capped at execution_result._VALUE_CAP
         # and reachable only through the audited whitelist.
-        "quote": death_cause.quote(execution),
+        # On a private fix this stays empty (DRE-13620).
+        "quote": death_cause.quote(execution) if private_fix.last_words_may_stand(execution) else "",
         # What the run actually spent. Empty on a setup death, because a run
         # that took no turn spent nothing — that emptiness is the property.
         "spend": execution_result.spend_scalars(execution),

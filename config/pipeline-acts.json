@@ -2140,6 +2140,13 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "private_fix.reread_note(pr[\"headRefOid\"])",
+      "kind": "undeclared-act",
+      "means": "The last review of this head asked for changes, but the card or the pull request couldn't be read, so its findings weren't shown, and the sweep started the review once more (DRE-13620).",
+      "why": "Act-shaped — it is a recovery — and the registry has no row for it, for the reason `held-verdict-reask` above has none: a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md). Its body is written by scripts/private_fix.py, and the `review-asked-again-unread @<head sha>` marker it opens with is the per-head count the next sweep reads back before it would ask again, so a trailer is a change to that key; the card that declares the act owns both."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "linear_ops.cmd_comment(card, held_verdict.triage_line(number, sha, holds))",
       "kind": "undeclared-act",
       "means": "The evidence gate held the critic's verdict twice on the same head, so the sweep moved the card to Triage with one line naming the pull request, both runs and the held finding, and dispatched nothing more (DRE-9230).",

@@ -262,6 +262,7 @@ import planner_allowance  # noqa: E402
 # DRE-5152: the repo that starts waiting epics, named once there; its two
 # phases read the epic line and the count of epics in motion through it.
 import epic_cap  # noqa: E402
+import private_fix  # noqa: E402 — DRE-13620: a private fix gets no fixer
 # DRE-9951: the automatic epic start in shadow — the decision, the admission
 # count, an epic's initiative and its mandate, each read and printed, never acted on.
 import admission  # noqa: E402
@@ -6310,6 +6311,21 @@ def fix_dispatch_blocked(pr: dict, *, red_checks=()) -> bool:
             f"{', '.join(red_checks)} — the fix agent has it, for the check only "
             "(DRE-6571)"
         )
+    # DRE-13620, read off the critic's newest comment, for no request. A private
+    # fix is a person's to fix, conflicts included. A comment without findings
+    # because something couldn't be read leaves only a conflict to work from.
+    # agent-fix asks `private_fix` itself, so a listing without comments is safe.
+    newest = (critic_comment_bodies(pr) or [""])[-1]
+    withheld = private_fix.findings_withheld(newest)
+    conflict = pr.get("mergeStateStatus") == "DIRTY"
+    if private_fix.is_short(newest) and not (withheld and conflict):
+        print(
+            f"park-gate: PR #{pr['number']} "
+            + ("has a review whose findings aren't shown, and it has to run again"
+               if withheld else "is a private fix, and a person fixes it")
+            + " — not dispatching agent-fix"
+        )
+        return True
     # The listing shows the note, and only the thread shows who answered since.
     if fix_context.last_unread_note(
             (is_worker_bot_comment(c), c.get("body")) for c in pr.get("comments") or []
@@ -13219,7 +13235,8 @@ def _dispatch_conflict_fix(pr: dict, lane: FixLane) -> None:
             "so not dispatching (DRE-10791)"
         )
         return
-    if fix_dispatch_blocked(pr):
+    # This round is always about a conflict, one the drawing reader named included.
+    if fix_dispatch_blocked({**pr, "mergeStateStatus": "DIRTY"}):
         return  # human-parked card (DRE-2024) — the loop is over
     reason = lane.defer_reason(pr["number"])
     if reason:
@@ -19762,6 +19779,18 @@ def _review_resend_decision(pr: dict, verdict: tuple | None,
     )
 
 
+def _review_to_read_again(pr: dict) -> bool:
+    """Is the newest review a red one without findings, because the card or the
+    pull request couldn't be read (DRE-13620)? Its verdict binds the head, so
+    nothing else starts that review again. Once per head, by the note's count."""
+    newest = (critic_comment_bodies(pr) or [""])[-1]
+    return (private_fix.unread(newest)
+            and merge_gate.verdict_token(merge_gate.first_line(newest), merge_gate.CRITIC_MARKER)
+            == "REQUEST_CHANGES"
+            and _worker_receipt_count(pr, private_fix.REREAD_TAG, by=is_worker_pool_comment)
+            < private_fix.REREADS)
+
+
 def recover_crashed_reviews() -> None:
     """DRE-2282 backstop: un-park agent PRs whose critic CRASHED, bounded.
 
@@ -19819,6 +19848,10 @@ def recover_crashed_reviews() -> None:
         spend the crash budget. A second hold on the same head moves the card
         to Triage with one line naming the pull request, both runs and the
         held finding, and nothing more is dispatched.
+      * a red verdict at the head that shows no findings, because the card or
+        the pull request couldn't be read (DRE-13620) → the review is asked
+        for ONCE more per head, under its own note. The crash budget is not
+        spent by it.
       * a failed check that is the critic's SIZE REFUSAL (DRE-9328) — the
         head-bound check says the head was too large to review, and the
         critic's newest comment says so too (`review_too_large`) → not a
@@ -19867,6 +19900,7 @@ def recover_crashed_reviews() -> None:
     standing = any(h.held_at and not h.release for h in holds.values())
     released = []  # held heads whose signal arrived — they join `eligible`
     reasks = {}  # PR number -> the evidence hold its re-ask answers (DRE-9230)
+    rereads = set()  # PRs whose red review couldn't read the card (DRE-13620)
     capped = []  # heads that reached `_report_reviewer_down` (DRE-8690)
     unread = set()  # PRs this pass holds only part of — their alert stays open
     refused = set()  # PRs whose head the critic refused for size (DRE-9328)
@@ -19902,7 +19936,7 @@ def recover_crashed_reviews() -> None:
                 _write_failures.append(f"stale-verdict lift on PR #{pr.get('number')}: {e}")
                 print(f"ERROR: stale-verdict lift on PR #{pr.get('number')}: {e}",
                       file=sys.stderr)
-            if bound:
+            if bound and not _review_to_read_again(pr):
                 continue  # a verdict still binding this head settles the PR
             checks = _review_checks_at_head(sha)
             if checks is None:
@@ -19922,6 +19956,13 @@ def recover_crashed_reviews() -> None:
                     "review still running — leaving alone (dispatching would "
                     "cancel it)"
                 )
+                continue
+            if bound:  # DRE-13620: `_review_to_read_again` said yes
+                if in_flight is None:
+                    in_flight = _review_dispatch_in_flight()
+                if not in_flight:
+                    rereads.add(pr["number"])
+                    eligible.append(pr)
                 continue
             if any(c in _REVIEW_CRASH_CONCLUSIONS for _, c, *_rest in checks):
                 if in_flight is None:
@@ -20030,6 +20071,12 @@ def recover_crashed_reviews() -> None:
     from_a_hold = {pr["number"] for pr, _ in released}
     eligible.sort(key=lambda p: p["number"])  # oldest first — drain in arrival order
     for pr in eligible[:CRASHED_REVIEW_SWEEP_CAP]:
+        if pr["number"] in rereads:
+            print(f"{private_fix.REREAD_TAG}: PR #{pr['number']} head {pr['headRefOid'][:8]} — "
+                  "the review couldn't read the card or the pull request; asking for it once more")
+            if _nudge(review_workflow(), pr["number"]):
+                _post_pr_note(pr["number"], private_fix.reread_note(pr["headRefOid"]))
+            continue
         hold = reasks.get(pr["number"])
         if hold is not None:
             # DRE-9230: worded as a hold, never as a crash.

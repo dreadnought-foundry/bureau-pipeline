@@ -635,6 +635,33 @@ jobs:
         run: |
           echo "Card ${{ steps.pr.outputs.card }} is single-system with no UI signal (no **Design:** line, no UI role label on a frontend diff) — Verifier does not run. No verdict posted; merge is not gated on a Verifier PASS for this PR."
 
+      # A PRIVATE FIX (DRE-13620): settled once, before any step that could
+      # show what the tester found, and asked again just before the comment is
+      # posted. It tries each read over about two minutes. A step that fails
+      # leaves the answer empty, which every reader takes as "can't tell" and
+      # never as an ordinary pull request. scripts/private_fix.py holds the rule.
+      - name: Is this a private fix?
+        id: private
+        if: steps.scope.outputs.in_scope == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
+          LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
+          BUREAU_READ: ${{ vars.BUREAU_READ || 'off' }}
+          BUREAU_READ_URL: ${{ vars.BUREAU_READ_URL }}
+          BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
+          BUREAU_PIPELINE_REF: ${{ inputs.pipeline_ref }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.pr.outputs.number }}
+          CARD: ${{ steps.pr.outputs.card }}
+        run: |
+          python3 .bureau-pipeline/scripts/private_fix.py settle \
+            --repo "$REPO" --pr "$PR" --card "$CARD" \
+            --snapshot "${RUNNER_TEMP:-/tmp}/card-snapshot.json" \
+            --github-output "$GITHUB_OUTPUT"
+
       # ---- Dispatch-pool worker selection (DRE-2013, wired here by DRE-2429) ----
       # The worker's pick, from the probe tokens minted before the scope
       # decision (above). Gated on that decision: an out-of-scope verify
@@ -1120,6 +1147,9 @@ jobs:
         id: gate1
         if: always() && !cancelled() && steps.scope.outputs.in_scope == 'true'
         continue-on-error: true
+        env:
+          # Keeps the review's own words out of this log on a private fix (DRE-13620).
+          PRIVATE_CASE: ${{ steps.private.outputs.case }}
         run: |
           EXEC_FILE="${{ steps.verifier.outputs.execution_file }}"
           [ -n "$EXEC_FILE" ] || EXEC_FILE="${RUNNER_TEMP:-/tmp}/claude-execution-output.json"
@@ -1264,6 +1294,9 @@ jobs:
         id: gate2
         if: always() && !cancelled() && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true'
         continue-on-error: true
+        env:
+          # Keeps the review's own words out of this log on a private fix (DRE-13620).
+          PRIVATE_CASE: ${{ steps.private.outputs.case }}
         run: |
           EXEC_FILE="${{ steps.verifier_retry.outputs.execution_file }}"
           [ -n "$EXEC_FILE" ] || EXEC_FILE="${RUNNER_TEMP:-/tmp}/claude-execution-output.json"
@@ -1302,6 +1335,11 @@ jobs:
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
           PR: ${{ steps.pr.outputs.number }}
           CARD: ${{ steps.pr.outputs.card }}
+          REPO: ${{ github.repository }}
+          # A private fix's comment says the verdict and one fixed sentence
+          # (DRE-13620). Empty when the settling step failed: "can't tell".
+          PRIVATE_CASE: ${{ steps.private.outputs.case }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           # DRE-1990: the commit this verify actually ran, captured at run
           # start by the Resolve PR step.
           REVIEWED_SHA: ${{ steps.pr.outputs.sha }}
@@ -1347,11 +1385,30 @@ jobs:
               "The behavioral verifier crashed twice (startup/auth failure, or could not bring up the app). No behavior was exercised. Merge is held until a verifier actually runs this PR; this is not a request for changes." \
               > /tmp/verify-comment.md
           fi
+          # A private fix (DRE-13620): the comment keeps its verdict and one
+          # fixed sentence, and the card gets no copy. "Could not run" holds
+          # nothing the verifier wrote and stays whole. If the script can't
+          # say, nothing the verifier wrote is posted.
+          PRIVATE=no
+          if [ -n "${PRIVATE_CASE+set}" ]; then
+            WHOLE=--whole
+            if [ "$REAL" = "true" ]; then WHOLE=""; fi
+            PRIVATE=$(python3 .bureau-pipeline/scripts/private_fix.py shorten --settled "$PRIVATE_CASE" \
+              --repo "$REPO" --pr "$PR" --card "${CARD:-}" --file /tmp/verify-comment.md --run-url "${RUN_URL:-}" $WHOLE) \
+              || PRIVATE=failed
+            PRIVATE=${PRIVATE#private=}
+            if [ "$PRIVATE" = failed ] && [ -z "$WHOLE" ]; then
+              printf '%s\n\n%s\n' \
+                "🧪 QA Verifier could not run (infra error) — re-verify needed, this is NOT a feature rejection." \
+                "The verifier ran, but the pipeline couldn't tell whether its findings may be shown here, so none are. Run the check again." \
+                > /tmp/verify-comment.md
+            fi
+          fi
           for i in 1 2 3 4; do
             gh pr comment "$PR" --body-file /tmp/verify-comment.md && break
             echo "comment attempt $i failed; retrying in $((i*10))s"; sleep $((i*10))
           done
-          [ -n "$CARD" ] && python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" --body-file=/tmp/verify-comment.md || true
+          [ -n "$CARD" ] && [ "$PRIVATE" = no ] && python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" --body-file=/tmp/verify-comment.md || true
 
       # Fail the job loudly AFTER the neutral comment is posted, so the infra
       # failure is visibly red and the medic picks it up. A genuine verdict
@@ -1372,7 +1429,9 @@ jobs:
       #                        gates' own `real`), run_url, and a reason
       #                        where there is one;
       #   shadow-verdict.md    the verifier's /tmp/verify-verdict.md
-      #                        verbatim, empty when there is none;
+      #                        verbatim, empty when there is none and
+      #                        unless the pull request is an ordinary one
+      #                        (DRE-13620);
       #
       # uploaded as `shadow-verdict-verifier-<replay_pr>`, and then ONE log
       # line, `shadow-verdict: role=verifier pr=<n> sha=<40hex> model=<id>
@@ -1390,6 +1449,7 @@ jobs:
           MODEL: ${{ inputs.model }}
           IN_SCOPE: ${{ steps.scope.outputs.in_scope }}
           REAL: ${{ (steps.gate1.outputs.real == 'true' || steps.gate2.outputs.real == 'true') && 'true' || 'false' }}
+          PRIVATE_CASE: ${{ steps.private.outputs.case }}
         run: |
           DIR="${RUNNER_TEMP:-/tmp}/shadow-verdict"
           rm -rf "$DIR"
@@ -1429,7 +1489,7 @@ jobs:
           if reason:
               doc["reason"] = reason
           (out / "shadow-verdict.json").write_text(json.dumps(doc, indent=2) + "\n")
-          (out / "shadow-verdict.md").write_text(text)
+          (out / "shadow-verdict.md").write_text(text if env.get("PRIVATE_CASE") == "no" else "")
           line = (f"shadow-verdict: role=verifier pr={doc['pr']} sha={doc['sha']} "
                   f"model={doc['model']} verdict={verdict or 'none'}")
           with open(env["GITHUB_OUTPUT"], "a") as fh:
@@ -1533,6 +1593,8 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           CARD: ${{ steps.pr.outputs.card }}
           CLAUDE_AUTH_MODE: ${{ vars.CLAUDE_AUTH_MODE }}
+          # Keeps the run's last words out of the receipt on a private fix (DRE-13620).
+          PRIVATE_CASE: ${{ steps.private.outputs.case }}
         run: |
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
           python3 .bureau-pipeline/scripts/death_receipt.py emit \

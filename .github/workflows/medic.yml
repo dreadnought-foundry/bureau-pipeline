@@ -2172,6 +2172,51 @@ jobs:
           printf '%s Failed run: %s\n' "$DETAIL" "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
           printf '::notice::%s\n' "$DETAIL"
 
+      # A PRIVATE FIX (DRE-13620): the diagnosis names what failed and why, and
+      # every step below writes from it: on the card, in a console alert, in
+      # this run's summary and log. So the diagnosis's files are moved aside here,
+      # before the first of them, and they come back only when the answer is no.
+      # Until then, and when this step can't tell, fails or is stopped, fixed
+      # words and the run's link stand in their place. The class and the next
+      # step above stay, as they quote nothing.
+      - name: Is the failed run a private fix's?
+        id: private
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ steps.reader.outputs.token || steps.app.outputs.token }}
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          REPO: ${{ github.repository }}
+          # env, not inline (DRE-1996): the branch name is agent-influenced text.
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TRIGGER_EVENT: ${{ github.event.workflow_run.event }}
+          TARGET: ${{ steps.target.outputs.target }}
+          # env, not inline (DRE-1996): the run name is agent-influenced text.
+          FAILED_WORKFLOW: ${{ github.event.workflow_run.name }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          cd .bureau-pipeline
+          WORDS="${RUNNER_TEMP:-/tmp}/medic-words"
+          mkdir -p "$WORDS"
+          for F in medic-report.md medic-question.json medic-question-choices.json; do
+            if [ -s "$F" ]; then mv "$F" "$WORDS/"; fi
+          done
+          if [ -n "$(ls -A "$WORDS")" ]; then
+            printf '%s\n\n%s\n' "The diagnosis isn't shown here, because the pipeline couldn't tell whether it may be." \
+              "The failed run: $RUN_URL" > medic-report.md
+          fi
+          CARD=""
+          if [[ "$TARGET" =~ ^DRE-[0-9]+$ ]]; then CARD="$TARGET"; fi
+          python3 scripts/private_fix.py quiet-medic --repo "$REPO" --workflow "$FAILED_WORKFLOW" \
+            --event "$TRIGGER_EVENT" --branch "$HEAD_BRANCH" --default-branch "$DEFAULT_BRANCH" \
+            --sha "$HEAD_SHA" --card "$CARD" --log "${RUNNER_TEMP:-/tmp}/medic-target-log.txt" \
+            --run-url "$RUN_URL" --words "$WORDS" --report medic-report.md \
+            --question medic-question.json --choices medic-question-choices.json \
+            --github-output "$GITHUB_OUTPUT"
+
       # A PLAN RUN IS RESUMED ONLY IF NOBODY ELSE HAS RE-RUN IT (DRE-9487).
       # This job can take twenty minutes before the resume fires, and in that
       # time a person — or the sweep, once DRE-9492 builds its restart, which
@@ -2921,6 +2966,7 @@ jobs:
           CLAUDE_EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
           MODEL_STEP_OUTCOME: ${{ steps.claude.outcome }}
           JOB_STATUS: ${{ job.status }}
+          PRIVATE_CASE: ${{ steps.private.outputs.case }}
           CLAUDE_AUTH_MODE: ${{ vars.CLAUDE_AUTH_MODE }}
         run: |
           EXEC_FILE="${CLAUDE_EXECUTION_FILE:-${RUNNER_TEMP:-/tmp}/claude-execution-output.json}"
