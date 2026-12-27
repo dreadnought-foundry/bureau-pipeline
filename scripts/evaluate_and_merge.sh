@@ -832,6 +832,25 @@ if [ "$CURRENT_MAIN" = on ] && [ "$MERGE_SET_MODE" != check ]; then
     --review-workflows "$REVIEW_WORKFLOWS" > /tmp/slot-clash.txt 2>/dev/null \
     || echo 'clash=no' > /tmp/slot-clash.txt
   sed 's/^/merge slot: /' /tmp/slot-clash.txt
+  # Its tests were canceled and none failed, so nothing clashed (DRE-13521). It gives the
+  # slot up as well, and the run that tests it again brings it back here.
+  if grep -qx 'clash=canceled' /tmp/slot-clash.txt; then
+    CLASH_CHECKS=$(grep -m1 '^checks=' /tmp/slot-clash.txt | cut -d= -f2- || true)
+    CLASH_CHECKS=${CLASH_CHECKS//,/, }
+    CLASH_TIP=
+    if gh api "repos/$REPO_FULL/compare/$BASE...$SHA" > /tmp/clash-compare.json 2>/dev/null; then
+      CLASH_TIP=$(tip_of /tmp/clash-compare.json)
+    fi
+    HELD_MARK="Merge gate: held — tests canceled against main at ${CLASH_TIP:-a tip that could not be read} @$SHA"
+    printf '⏸️ %s — %s canceled, none failed\n\n%s\n' "$HELD_MARK" "$CLASH_CHECKS" \
+      "Not merged. This pull request held the merge slot, and its checks were canceled before they finished, so nothing says it is wrong. It gives the slot up and the next pull request goes on. When its checks run again and pass, the merge gate looks at it again." \
+      > /tmp/current-main-note.md
+    current_main_note "$HELD_MARK"
+    echo "merge slot: release after canceled tests — slot=$(slot_release)"
+    sweep_wake
+    CM_LINE="held PR #$PR — $CLASH_CHECKS canceled, none failed"
+    exit 0
+  fi
   if grep -qx 'clash=yes' /tmp/slot-clash.txt; then
     CLASH_CHECKS=$(grep -m1 '^checks=' /tmp/slot-clash.txt | cut -d= -f2- | sed 's/,/, /g' || true)
     CLASH_CHECKS=${CLASH_CHECKS:-a required check}
@@ -1573,7 +1592,11 @@ if [ "$REFRESH" = "refresh" ]; then
   # refreshes it alone below, as in a repo without sets.
   SET_NEXT=""
   if [ "$REFRESH_RULE" = current-main ] && grep -q '"merge_sets"' .github/bureau/merge-recheck.json; then
+    # It runs this script again, up to the decision, for one that has not asked for its
+    # turn (DRE-13521). That writes /tmp files this run has read; none is read below, where
+    # this branch ends.
     python3 .bureau-pipeline/scripts/merge_set_run.py form \
+      --script "$0" --scratch /tmp/ \
       --repo "$REPO_FULL" --pr "$PR" --head "$SHA" --base "$BASE" --qa-login "$QA_LOGIN" \
       --declaration-file .github/bureau/merge-recheck.json > /tmp/merge-set.txt || : > /tmp/merge-set.txt
     sed 's/^/merge set: /' /tmp/merge-set.txt

@@ -551,7 +551,12 @@ def cmd_clash(repo: str, pr: int, head: str, check_runs_file: str,
                if (r.get("conclusion") or "") not in merge_gate.GREEN_CONCLUSIONS]
     if not failing:
         return _emit(("clash", "no"), ("reason", "checks-green"))
-    return _emit(("clash", "yes"), ("checks", ",".join(failing)))
+    # A canceled check is unknown, not red (canceled_check.py): on its own it is no clash.
+    red = [r.get("name") or "?" for r in counted if (r.get("conclusion") or "")
+           not in {*merge_gate.GREEN_CONCLUSIONS, "cancelled"}]
+    if not red:
+        return _emit(("clash", "canceled"), ("checks", ",".join(failing)))
+    return _emit(("clash", "yes"), ("checks", ",".join(red)))
 
 
 def _one_line(e) -> str:

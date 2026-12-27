@@ -67,6 +67,9 @@ ALONE = "🧪 Merge gate: testing alone @"
 DROPPED, MOST_DROPS = "🧪 Merge gate: its set was dropped @", 3
 #: The first line of the note on one GitHub could not merge into a set, once at a commit.
 LEFT_OUT = "🧪 Merge gate: left out of a set @"
+#: How many that have not asked for their turn the gate is run for, to fill one set. Each is
+#: a whole run of the gate's own script.
+MOST_ASKED = 6
 #: The set's own record, on its own pull request: the commit the gate made, then that it
 #: is landing, then each member finished, then that nothing is left.
 MADE = "🧪 Merge gate: made this set @"
@@ -444,23 +447,54 @@ class Sets:
             return {"set": "none",
                     "reason": merge_set.alone_because(lead, self._folders())}
 
-        line = []
+        line, unasked = [], []
         for pull in pulls:
             number, at = pull["number"], pull["head"]["sha"]
             if number == leader or pull.get("draft") is not False or self._ours(pull):
                 continue
             notes[number] = self._notes(number)
+            if self._goes_alone(notes[number], at):
+                continue
             since = self._waiting_since(notes[number], at)
-            if since and not self._goes_alone(notes[number], at):
+            if since:
                 line.append((since, number, pull))
+            else:
+                unasked.append((not self._approver(notes[number], at), number, pull))
         line.sort(key=lambda one: one[:2])
-        chosen = self._choose(lead, [self._candidate(p) for _, _, p in line])
+        unasked.sort(key=lambda one: one[:2])
+        waiting = [self._candidate(p) for _, _, p in line]
+        chosen = self._choose(lead, waiting)
+        if len(chosen) < self.size:
+            ready = self._ready(chosen, [p for _, _, p in unasked])
+            if ready:
+                chosen = self._choose(lead, waiting + ready)
         by_number = {p["number"]: p for p in pulls}
         return self._make(leader, [(by_number[c.number], c.paths) for c in chosen], notes)
 
     def _folders(self) -> tuple:
         named = self.declaration.get("order_sensitive_paths") or []
         return tuple(f for f in named if isinstance(f, str) and f)
+
+    def _ready(self, chosen: list[Candidate], unasked: list[dict]) -> list[Candidate]:
+        """Those that fill the set and have not asked for their turn yet (DRE-13521), the
+        approved first. The gate's own script decides on each, as it does at the landing, so
+        one it holds never joins and costs the others their run."""
+        found: list[Candidate] = []
+        asked = 0
+        for pull in unasked:
+            if len(chosen) + len(found) >= self.size or asked >= MOST_ASKED:
+                break
+            if not pull["head"]["ref"].startswith(merge_set.CARD_PREFIX):
+                continue
+            one = self._candidate(pull)
+            together = [*chosen, *found]
+            fits = merge_set.choose(together[0], [*together[1:], one], self.size, self._folders())
+            if one.number in fits.left or self._checks(one.head)[0] != "green":
+                continue
+            asked += 1
+            if self.gate.check(one.number) == "merge":
+                found.append(one)
+        return found
 
     def _choose(self, lead: Candidate, waiting: list[Candidate]) -> list[Candidate]:
         """The members GitHub may merge. One it may not is left out and the next asked."""
@@ -919,7 +953,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--base", required=True)
     parser.add_argument("--qa-login", required=True)
     parser.add_argument("--declaration-file", required=True)
-    parser.add_argument("--script", default="", help="the gate's own script, for `land`")
+    parser.add_argument("--script", default="", help="the gate's own script")
     parser.add_argument("--scratch", default="", help="a folder for what that script says")
     args = parser.parse_args(argv)
     try:

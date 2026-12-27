@@ -100,7 +100,8 @@ A pull request whose own checks are not green is not invited. One the gate would
 with its set, or gives no answer on, goes alone at that commit. One GitHub can't merge
 because of a conflict is left out, and a note on it says so, once at each commit. When that
 one is the holder, it gives the slot back, and the next in line is sent to the gate at once
-to lead a set of the rest (DRE-13521). Every other member hears
+to lead a set of the rest (DRE-13521). A set counts those that wait for their turn first,
+then those the gate would merge but that haven't asked yet. Every other member hears
 that its set was dropped, and three dropped sets at one commit send a pull request alone.
 
 ### A landing that stops partway is finished
