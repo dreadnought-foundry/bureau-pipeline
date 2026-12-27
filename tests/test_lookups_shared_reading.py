@@ -192,10 +192,11 @@ def test_the_open_heads_are_unread_on_an_unclear_listing(monkeypatch, said):
 
 @pytest.fixture
 def sweep(monkeypatch):
-    seen = SimpleNamespace(rows=[], done=[], reads=[], writes=[])
+    seen = SimpleNamespace(rows=[], done=[], reads=[], writes=[], asked=[])
 
     def read(*args, **_):
         assert asks(list(args))
+        seen.asked.append(args)
         return json.dumps(seen.rows)
     monkeypatch.setattr(reconcile, "_gh_as_reader", read)
     monkeypatch.setattr(reconcile, "_read_failures", seen.reads)
@@ -220,6 +221,25 @@ def test_the_sweep_skips_an_unclear_one_says_so_and_goes_on(sweep, step, said):
     assert sweep.done == [7]
     [line] = sweep.reads + sweep.writes
     assert "#9" in line
+
+
+@pytest.mark.parametrize("step", ["resync_desynced_heads", "flag_no_checks_prs"])
+def test_the_sweep_looks_at_the_newest_thirty_of_ours(sweep, step, capsys):
+    others = [row(500 + n, OTHER) for n in range(60)]
+    sweep.rows = [*others, *[row(n, OURS) for n in range(40, 0, -1)]]
+    getattr(reconcile, step)()
+    assert sweep.done == list(range(40, 10, -1)) and not sweep.reads + sweep.writes
+    [asked] = sweep.asked
+    assert asked[asked.index("--limit") + 1] == "100"
+    assert "WARNING" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("step", ["resync_desynced_heads", "flag_no_checks_prs"])
+def test_the_sweep_says_when_ours_may_be_past_the_end(sweep, step, capsys):
+    sweep.rows = [row(7, OURS), *[row(500 + n, OTHER) for n in range(99)]]
+    getattr(reconcile, step)()
+    assert sweep.done == [7]
+    assert "WARNING" in capsys.readouterr().out
 
 
 def test_the_branches_with_a_pull_request_are_those_that_count(sweep):
