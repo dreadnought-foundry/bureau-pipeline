@@ -360,6 +360,11 @@ if [ "$REAL" = "true" ]; then
   # Branch 3, a real verdict, bound to its head (the verdict line).
   SERIOUS=$(python3 "$PIPELINE_DIR"/scripts/serious_word.py settle \
     --repo "$REPO" --pr "$PR" --verdict-file /tmp/qa-verdict.md | awk -F= '/^serious=/ { print $2 }') || SERIOUS=""
+  # No word confirmed, the script not starting included: none is posted.
+  if [ -z "$SERIOUS" ] && grep -qE '^[[:blank:]]*VERDICT:.*serious:' /tmp/qa-verdict.md; then
+    sed -E '/^[[:blank:]]*VERDICT:/s/[[:blank:]]*serious:[^[:space:]]*//g' /tmp/qa-verdict.md > /tmp/qa-verdict.bare \
+      && cat /tmp/qa-verdict.bare > /tmp/qa-verdict.md
+  fi
   { echo "🔎 QA Critic — $(head -1 /tmp/qa-verdict.md) @${REVIEWED_SHA}${CONTENT_ID:+ content:$CONTENT_ID}"; echo; tail -n +2 /tmp/qa-verdict.md; } > /tmp/qa-comment.md
   # The description footer, below the body, never on the parsed line.
   BODY_EDITED=$(gh api graphql -f query='query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){lastEditedAt}}}' \

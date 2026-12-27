@@ -6809,13 +6809,21 @@ def newest_critic_verdict_approves(pr: dict) -> bool:
     return bool(verdicts) and "VERDICT: APPROVE" in verdicts[-1]
 
 
+def _nothing_serious(line: str) -> bool:
+    """Does this verdict line say `serious:no`, in a repo that is prelaunch
+    now (DRE-13702)? The stage is read only when the word is there, and read
+    again each time: once a project is live its gate waits for that verdict,
+    so the fix run it never got is due."""
+    return (verdict_serious(line) == "no"
+            and release_stage.read_repo(REPO).stage == release_stage.PRELAUNCH)
+
+
 def newest_critic_verdict_not_serious(pr: dict) -> bool:
     """Is the critic's newest word a request for changes that says
-    `serious:no` (DRE-13702)? Posted in a prelaunch repo only, where the merge
-    does not wait for it and no fix run starts for it."""
+    `serious:no`, in a repo that is prelaunch now (DRE-13702)?"""
     verdicts = critic_comments(pr)
-    return bool(verdicts) and verdict_serious(
-        merge_gate.first_line(verdicts[-1].get("body") or "")) == "no"
+    return bool(verdicts) and _nothing_serious(
+        merge_gate.first_line(verdicts[-1].get("body") or ""))
 
 
 def has_verdict(
@@ -16621,7 +16629,7 @@ def redispatch_standing_verdicts() -> None:
             line = merge_gate.first_line(newest.get("body") or "")
             if merge_gate.verdict_token(line, marker) != token:
                 continue
-            if verdict_serious(line) == "no":
+            if _nothing_serious(line):
                 continue  # no fix run is due: its findings become a card (DRE-13702)
             # The CURRENT head only — no content carry. A verdict that binds
             # an older commit was written about code this PR no longer
