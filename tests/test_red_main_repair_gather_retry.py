@@ -205,8 +205,9 @@ class NeverSucceedsTest(unittest.TestCase):
 
     def test_a_read_that_comes_back_writes_the_records_and_exits_0(self):
         clock = Clock()
-        pulls_body = json.dumps([{"head": {"ref": RECORD}, "state": "open",
-                                  "merged_at": None}])
+        pulls_body = json.dumps([{"head": {"ref": RECORD, "repo": {"full_name": REPO}},
+                                  "base": {"repo": {"full_name": REPO}},
+                                  "state": "open", "merged_at": None}])
         reader = FakeReader(
             {REFS_PATH: [(0, json.dumps([{"ref": f"refs/heads/{RECORD}"}]),
                           "")],
@@ -471,9 +472,10 @@ IN_FLIGHT_BODY = (
     "Failing head commit: e46fd777ef31\n")
 
 
-def _pr(number, ref, body, state="open", sha=IN_FLIGHT_HEAD):
-    return {"number": number, "state": state, "merged_at": None,
-            "body": body, "head": {"ref": ref, "sha": sha}}
+def _pr(number, ref, body, state="open", sha=IN_FLIGHT_HEAD, repo=REPO):
+    return {"number": number, "state": state, "merged_at": None, "body": body,
+            "head": {"ref": ref, "sha": sha, "repo": repo and {"full_name": repo}},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}}
 
 
 IN_FLIGHT_PULLS = [
@@ -611,6 +613,34 @@ class GatherInFlightTest(unittest.TestCase):
                 rc, doc, reader, _, _ = self._run({}, pulls=pulls)
                 self.assertEqual(rc, 0)
                 self.assertEqual(doc, {IN_FLIGHT_REF: None})
+                self.assertEqual(reader.calls, [])
+
+    def test_another_repair_is_not_read(self):
+        for repo in ("someone/else", None):
+            with self.subTest(repo=repo):
+                rc, doc, reader, _, _ = self._run(
+                    {}, pulls=[_pr(9, IN_FLIGHT_REF, IN_FLIGHT_BODY, repo=repo)])
+                self.assertEqual((rc, doc, reader.calls), (0, {}, []))
+
+    def test_ours_wins_over_another_of_the_same_name(self):
+        ours = _pr(1184, IN_FLIGHT_REF, IN_FLIGHT_BODY)
+        other = _pr(9, IN_FLIGHT_REF, "", sha="9" * 40, repo="someone/else")
+        for pulls in ([ours, other], [other, ours]):
+            with self.subTest(first=pulls[0]["number"]):
+                _, doc, _, _, _ = self._run({
+                    RUN_PATH: [(0, RUN_BODY, "")],
+                    RUNS_AT_HEAD: [(0, RUNS_BODY, "")],
+                    JOBS_PATH: [(0, JOBS_BODY, "")]}, pulls=pulls)
+                self.assertEqual(doc[IN_FLIGHT_REF]["number"], 1184)
+
+    def test_one_that_does_not_say_keeps_the_lock(self):
+        ours = _pr(1184, IN_FLIGHT_REF, IN_FLIGHT_BODY)
+        unsaid = _pr(9, IN_FLIGHT_REF, IN_FLIGHT_BODY)
+        del unsaid["head"]["repo"]
+        for pulls in ([unsaid], [ours, unsaid], [unsaid, ours]):
+            with self.subTest(pulls=[p["number"] for p in pulls]):
+                rc, doc, reader, _, _ = self._run({}, pulls=pulls)
+                self.assertEqual((rc, doc), (0, {IN_FLIGHT_REF: None}))
                 self.assertEqual(reader.calls, [])
 
     def test_unreadable_records_make_no_call(self):

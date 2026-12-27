@@ -978,6 +978,14 @@ class BesideInFlightTest(unittest.TestCase):
                 self.assertIn(fact, text)
 
 
+def rest_pull(ref, state, number=1, head="o/r", merged_at=None):
+    """A pull request as GitHub's REST listing gives it. `head` is the
+    repository its branch is in; ours is `o/r`."""
+    return {"number": number, "state": state, "merged_at": merged_at,
+            "head": {"ref": ref, "repo": head and {"full_name": head}},
+            "base": {"ref": "main", "repo": {"full_name": "o/r"}}}
+
+
 class BesideInFlightCliTest(unittest.TestCase):
     """`--workflow-id` and `--in-flight-file`, through the CLI."""
 
@@ -989,8 +997,7 @@ class BesideInFlightCliTest(unittest.TestCase):
             open(paths["refs"], "w").write(json.dumps(
                 [{"ref": f"refs/heads/{IN_FLIGHT_REF}"}]))
             open(paths["pulls"], "w").write(json.dumps(
-                [{"number": 1184, "head": {"ref": IN_FLIGHT_REF},
-                  "state": "open", "merged_at": None}]))
+                [rest_pull(IN_FLIGHT_REF, "open", number=1184)]))
             argv = [sys.executable, os.path.join(SCRIPTS, "red_main_repair.py"),
                     "decide", "--conclusion", "failure",
                     "--head-branch", "main", "--default-branch", "main",
@@ -1082,15 +1089,70 @@ class CliTest(unittest.TestCase):
 
     def test_cli_normalizes_raw_rest_payloads(self):
         refs = json.dumps([{"ref": f"refs/heads/repair/{SHA}"}])
-        pulls = json.dumps([
-            {"head": {"ref": f"repair/{SHA}"}, "state": "closed",
-             "merged_at": None}
-        ])
+        pulls = json.dumps([rest_pull(f"repair/{SHA}", "closed")])
         res = self._run(refs, pulls)
         out = self._outputs(res.stdout)
         self.assertEqual(out["go"], "true")
         self.assertEqual(out["attempt"], "2")
         self.assertEqual(out["branch"], f"repair/{SHA}-2")
+
+    def _decided(self, *pulls, refs=()):
+        res = self._run(json.dumps([{"ref": f"refs/heads/{r}"} for r in refs]),
+                        json.dumps(list(pulls)))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = self._outputs(res.stdout)
+        return out["go"], out["reason"], out["attempt"], out["escalate"]
+
+    def test_another_open_repair_does_not_hold_the_repair(self):
+        for head in ("x/r", None):
+            for ref in (f"repair/{SHA}", "repair/DRE-1-abc", "repair/x"):
+                with self.subTest(head=head, ref=ref):
+                    self.assertEqual(
+                        self._decided(rest_pull(ref, "open", head=head)),
+                        ("true", "dispatch", "1", "false"))
+
+    def test_two_others_closed_do_not_spend_the_budget(self):
+        self.assertEqual(
+            self._decided(rest_pull(f"repair/{SHA}", "closed", head="x/r"),
+                          rest_pull(f"repair/{SHA}-2", "closed", head="x/r")),
+            ("true", "dispatch", "1", "false"))
+
+    def test_two_of_ours_closed_still_spend_it(self):
+        self.assertEqual(
+            self._decided(rest_pull(f"repair/{SHA}", "closed"),
+                          rest_pull(f"repair/{SHA}-2", "closed"))[1:],
+            ("budget-exhausted", "0", "true"))
+
+    def test_another_merged_repair_is_not_the_fix(self):
+        merged = "2026-10-01T00:00:00Z"
+        self.assertEqual(
+            self._decided(rest_pull(f"repair/{SHA}", "closed", head="x/r",
+                                    merged_at=merged))[1], "dispatch")
+        self.assertEqual(
+            self._decided(rest_pull(f"repair/{SHA}", "closed",
+                                    merged_at=merged))[1], "already-repaired")
+
+    def test_our_open_repair_still_holds_it(self):
+        ours = rest_pull("repair/x", "open")
+        other = rest_pull("repair/x", "open", number=2, head="x/r")
+        for pulls in ([ours], [ours, other], [other, ours]):
+            with self.subTest(pulls=len(pulls)):
+                self.assertEqual(self._decided(*pulls)[:2],
+                                 ("false", "repair-in-flight"))
+
+    def test_a_repair_that_does_not_say_whose_is_unreadable(self):
+        unsaid = rest_pull("repair/x", "open")
+        del unsaid["head"]["repo"]
+        for pulls in ([unsaid], [rest_pull("agent/DRE-1-x", "open"), unsaid]):
+            with self.subTest(pulls=len(pulls)):
+                self.assertEqual(self._decided(*pulls)[:2],
+                                 ("false", "records-unreadable"))
+
+    def test_another_branch_that_does_not_say_changes_nothing(self):
+        unsaid = rest_pull("agent/DRE-1-x", "open")
+        del unsaid["head"]["repo"], unsaid["base"]["repo"]
+        self.assertEqual(self._decided(unsaid),
+                         ("true", "dispatch", "1", "false"))
 
     def test_unreadable_records_fail_closed(self):
         # A records-API blip must NOT dispatch blind (it could double-run a
