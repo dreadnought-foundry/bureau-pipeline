@@ -87,7 +87,7 @@ counted as answered either. At most
 ## The log lines
 
     self-answer: <shadow|live> — <n> questions read, <a> would answer|answered, <c> left for the CEO
-    self-answer: DRE-N would answer|answered — "<label>"; check agreed: <why>
+    self-answer: DRE-N would answer|answered — the check agreed
     self-answer: DRE-N left for the CEO — condition <k> <name>: <reason>
 
 None opens `shadow-run:`, the prefix DRE-9720's arm counts.
@@ -316,10 +316,10 @@ def _failed(k: int, inputs: Inputs, esc) -> str | None:
     if k == 6:
         if inputs.verdict is None:
             return NO_CHECK
-        state, why = inputs.verdict
+        state = inputs.verdict[0]
         if state == console_escalation.REVERSIBLE_AGREED:
             return None
-        return f"the check {state} — {why}"
+        return f"the check {state}"  # its reason is on the card, not in a public log
     raise ValueError(f"no condition {k}")
 
 
@@ -361,9 +361,10 @@ def left_line(identifier: str, decision: Decision) -> str:
             f"{decision.name}: {decision.reason}")
 
 
-def answer_line(identifier: str, label: str, why: str, *, live: bool) -> str:
-    verb = "answered" if live else "would answer"
-    return f'{TAG} {identifier} {verb} — "{label}"; check agreed: {why}'
+def answer_line(identifier: str, *, live: bool) -> str:
+    """The card and the outcome. The log is public: the answer taken and the
+    check's reason are on the card, in the receipt."""
+    return f"{TAG} {identifier} {'answered' if live else 'would answer'} — the check agreed"
 
 
 # --------------------------------------------------------------------------- #
@@ -567,7 +568,7 @@ def sweep(*, now: datetime | None = None) -> int:
         tried += 1
         if not live:
             taken += 1
-            lines.append(answer_line(ident, label, decision.reason, live=False))
+            lines.append(answer_line(ident, live=False))
             continue
         try:
             why_not = still_open(ident, question, me) or answer(
@@ -580,7 +581,7 @@ def sweep(*, now: datetime | None = None) -> int:
             lines.append(f"{TAG} {ident} not answered — {why_not}")
             continue
         taken += 1
-        lines.append(answer_line(ident, label, decision.reason, live=True))
+        lines.append(answer_line(ident, live=True))
 
     verb = "answered" if live else "would answer"
     _say(f"{mode} — {len(asked)} questions read, {taken} {verb}, {left} left for the CEO")
