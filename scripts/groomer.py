@@ -3464,7 +3464,9 @@ def render_proposal(proposal: dict) -> str:
     add(f"**To say more than yes:** `{MARK} {DECLINE_TAG}: {proposal['id']} — "
         f"<reason>` declines the batch (the reason is required); "
         f"`{MARK} {EXCLUDE_TAG}: {proposal['id']} DRE-N` keeps a card on "
-        f"either list in Intake and out of every later proposal (don't do); "
+        f"either list in Intake and out of every later proposal (don't do), "
+        f"and a typed one ending `— {groom_memory.CANCEL_TAIL}` only keeps the "
+        f"card out; "
         f"`{MARK} {HOLD_TAG}: {proposal['id']} DRE-N` keeps it in Intake and "
         f"ranks it last next time (hold). One comment each, and the newest "
         f"one about a card wins. Pulling a card in after the batch "
@@ -4545,7 +4547,8 @@ def _ignored(tag: str, why: str, identifier: str | None = None) -> dict:
 
 
 _BY_THE_PIPELINE = ("written by the pipeline's own Linear identity — the "
-                    "proposer decides nothing about its own proposal")
+                    "proposer decides nothing about its own proposal; make "
+                    "the decision in the console")
 
 
 _NO_RECEIPT = ("counts only with the console's receipt, and this comment "
@@ -4952,7 +4955,8 @@ def _approval_refusal(record: dict) -> str:
     if record.get("authored_by_pipeline"):
         return ("the only approval on this card was written by the "
                 "pipeline's own Linear identity — the proposer cannot "
-                f"approve its own proposal{refused}")
+                "approve its own proposal; make the decision in the "
+                f"console{refused}")
     return f"the approval on this card {_NO_RECEIPT}{refused}"
 
 

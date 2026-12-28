@@ -180,9 +180,9 @@ def drained_rows(body: str | None) -> dict | None:
 
 def read_thread(records: list[dict], standing_card: str) -> dict:
     """The standing card's vouched thread, read once: `proposals` (each a
-    parsed proposal with its `posted_at`, first comment per id), `drained`
-    (`{pid: {card: outcome}}`, first record per id), `declined` and
-    `approved` (the ids a decider's marker names), `markers`
+    parsed proposal the pipeline posted, with its `posted_at`, first comment
+    per id), `drained` (`{pid: {card: outcome}}`, first record per id),
+    `declined` and `approved` (the ids a decider's marker names), `markers`
     (`groomer.per_card_markers`) and `scorecards` (each comment's first line
     that opens with this module's marker)."""
     proposals: dict[str, dict] = {}
@@ -192,6 +192,8 @@ def read_thread(records: list[dict], standing_card: str) -> dict:
         body = record.get("body") or ""
         parsed = groomer.parse_proposal_comment(body)
         if parsed:
+            if not record.get("authored_by_pipeline"):
+                continue
             proposals.setdefault(parsed["id"], {
                 **parsed, "posted_at": record.get("created_at")})
             continue
