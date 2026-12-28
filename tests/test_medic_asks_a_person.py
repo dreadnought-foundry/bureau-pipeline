@@ -383,7 +383,7 @@ class TheAskStepTest(unittest.TestCase):
     def test_the_housekeeping_lane_is_read_never_written(self):
         # DRE-8592: the operator's lane is `planning_escalation.HOUSEKEEPING_LANE`,
         # read through the one seam a step shell reads a constant by.
-        self.assertIn("HOUSEKEEPING_LANE=$(python3 -c 'import sys; sys.path.insert(0, "
+        self.assertIn("HOUSEKEEPING_LANE=$(python3 -I -c 'import sys; sys.path.insert(0, "
                       '".bureau-pipeline/scripts"); import planning_escalation; '
                       "print(planning_escalation.HOUSEKEEPING_LANE)')", self.run_)
         self.assertIn('linear_ops.py advance "$TARGET" "$HOUSEKEEPING_LANE" "$FROM_LANES"',

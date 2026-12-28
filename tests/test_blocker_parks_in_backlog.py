@@ -31,7 +31,7 @@ SCRIPTS = os.path.join(os.path.dirname(__file__), "..", "scripts")
 
 #: The seam: `lane_contract.QUEUE_LANE`, printed by the pipeline's own module.
 QUEUE_SEAM = (
-    "QUEUE_LANE=$(python3 -c 'import sys; sys.path.insert(0, \".bureau-pipeline/scripts\"); "
+    "QUEUE_LANE=$(python3 -I -c 'import sys; sys.path.insert(0, \".bureau-pipeline/scripts\"); "
     "import lane_contract; print(lane_contract.QUEUE_LANE)')"
 )
 
