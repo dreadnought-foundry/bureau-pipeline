@@ -132,10 +132,10 @@ def test_the_first_line_stays_and_one_sentence_follows(marker, word, content):
     assert REASON not in short
     if word in ("APPROVE", "PASS", "SKIP"):  # nothing failed
         assert lines[2] == "<!-- private-fix-comment: private -->"
-        assert lines[4] == "Private fix. Details are in chat."
+        assert lines[4] == "Private fix. What the check found is on the card."
     else:
         assert lines[4].startswith("Private fix.")
-        assert RUN in lines[4] and "on your own Mac" in lines[4]
+        assert RUN in lines[4] and "The reason is on the card." in lines[4]
 
 
 def test_a_known_cause_stays_on_the_first_line():
@@ -312,7 +312,7 @@ def test_each_case_says_honestly_what_it_is(word):
 
 @pytest.mark.parametrize("case", pf.CASES[1:])
 def test_only_the_pipeline_puts_a_mark_in_its_place(tmp_path, monkeypatch, case):
-    monkeypatch.setattr(pf, "case_of", lambda *a: pf.ORDINARY)
+    monkeypatch.setattr(pf, "case_of", lambda *a, **k: pf.ORDINARY)
     path = tmp_path / "c.md"
     path.write_text(pf.shorten(f"🔎 QA Critic — VERDICT: APPROVE @{SHA}\n", case, RUN) + REASON, encoding="utf-8")
     was = path.read_text(encoding="utf-8")
@@ -429,13 +429,30 @@ def test_the_runs_own_snapshot_of_the_card_holds_its_title():
 
 @pytest.mark.parametrize("settled, now, want", [
     ("no", "no", "no"), ("no", "private", "private"),
-    ("no", "card-unread", "no"), ("no", "pull-unread", "no"),
+    ("no", "card-unread", "card-unread"), ("no", "pull-unread", "pull-unread"),
     ("card-unread", "no", "no"), ("card-unread", "card-unread", "card-unread"),
     ("pull-unread", "private", "private"), ("private", "no", "private"),
 ])
 def test_it_asks_once_more_before_it_posts(monkeypatch, settled, now, want):
     monkeypatch.setattr(pf, "case_of", lambda *a, **k: now)
     assert pf.once_more(settled, "o/r", "1", "DRE-1") == want
+
+
+def test_an_outage_of_a_minute_costs_an_ordinary_review_nothing(monkeypatch):
+    """Each read is tried for about two minutes before the answer is "can't tell"."""
+    waited, answers = [], iter([None, None, None, {"title": "a card", "description": ""}])
+    patiently = pf.read_patiently
+    monkeypatch.setattr(pf, "read_patiently", lambda read: patiently(read, wait=waited.append))
+    monkeypatch.setattr(pf, "read_pull", lambda *_: dict(PULL))
+    monkeypatch.setattr(pf, "read_card", lambda _card: next(answers))
+    assert pf.once_more(pf.ORDINARY, "o/r", "1", "DRE-1") == pf.ORDINARY
+    assert waited == [10, 20, 30]
+
+
+def test_a_status_the_pipeline_wrote_itself_waits_for_nothing(monkeypatch):
+    monkeypatch.setattr(pf, "read_patiently", lambda _read: pytest.fail("it waited"))
+    monkeypatch.setattr(pf, "read_pull", lambda *_: None)
+    assert pf.once_more(pf.ORDINARY, "o/r", "1", "DRE-1", patient=False) == pf.PULL_UNREAD
 
 
 @pytest.mark.parametrize("env, want", [
@@ -497,6 +514,16 @@ def test_the_medics_fixed_words_say_which_it_was(tmp_path, case, says):
     pf.quiet_medic(case, RUN, report=report, question=question, choices=tmp_path / "none.json")
     for text in (report.read_text(), json.loads(question.read_text())["finding"]):
         assert says in text and "Private fix" not in text
+
+
+def test_a_check_that_waits_for_linear_says_so_and_is_no_verdict():
+    import merge_gate
+
+    for case in (pf.CARD_UNREAD, pf.CARD_UNWRITTEN):
+        said = pf.unwritten("critic", RUN, case)
+        assert "\n\nWaiting for Linear, " in said
+        assert merge_gate.verdict_token(merge_gate.first_line(said), merge_gate.CRITIC_MARKER) is None
+    assert "Linear" not in pf.unwritten("critic", RUN, pf.PULL_UNREAD)
 
 
 # --- a card that doesn't exist ---------------------------------------------------------

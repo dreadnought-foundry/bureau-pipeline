@@ -22,6 +22,7 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 sys.path.insert(0, str(ROOT / "scripts"))
 os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")  # reconcile reads it on import
 
+import private_finding  # noqa: E402
 import private_fix as pf  # noqa: E402
 
 SHA = "a" * 40
@@ -50,7 +51,12 @@ if __name__ != "__main__":  # the real one's constants, and none of its calls
     globals().update({k: v for k, v in vars(linear_real).items() if k.isupper()})
 elif sys.argv[1] == "comment":
     body = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--body-file="))
-    shutil.copy(body, os.path.join(os.environ["SAID"], "card.md"))
+    if os.environ.get("CARD_REFUSES"):  # as loud as a refusal can be
+        print(open(body).read(), file=sys.stderr)
+        sys.exit(int(os.environ["CARD_REFUSES"]))  # 0 is a card that takes no more comments
+    with open(os.path.join(os.environ["SAID"], "card.md"), "a") as said:
+        said.write(open(body).read())
+    print(f"commented on {sys.argv[2]}")
 """
 TAKE = """
 
@@ -71,6 +77,10 @@ def pipeline(tmp_path_factory):
     (made / "config").symlink_to(ROOT / "config")
     (made / "scripts" / "linear_ops.py").rename(made / "scripts" / "linear_real.py")
     (made / "scripts" / "linear_ops.py").write_text(LINEAR)
+    rule = made / "scripts" / "private_fix.py"
+    waits = "WAITS = (10, 20, 30, 60)"
+    assert waits in rule.read_text()
+    rule.write_text(rule.read_text().replace(waits, "WAITS = (0, 0, 0, 0)"))
     snapshot = made / "scripts" / "card_snapshot.py"
     text = snapshot.read_text()
     snapshot.write_text(text.replace('\nif __name__ == "__main__":', TAKE + '\n\nif __name__ == "__main__":'))
@@ -155,8 +165,6 @@ def test_an_ordinary_pull_request_changes_in_nothing(world, who, word):
     assert REASON.encode() in before[0] and REASON.encode() in before[1]
     for settled in ("no", "card-unread", "pull-unread"):  # an outage that is over by now
         assert world.post(who, verdict(word), PRIVATE_CASE=settled) == before
-    world.answers(None, None)  # an outage that began after the question was settled
-    assert world.post(who, verdict(word), PRIVATE_CASE="no") == before
 
 
 @pytest.mark.parametrize("who, word", VERDICTS)
@@ -170,10 +178,79 @@ def test_a_private_fix_gets_its_verdict_and_one_sentence(world, who, word, pull,
     lines = comment.decode().splitlines()
     assert lines[0] == ordinary.decode().splitlines()[0]
     assert len(lines) == 5 and lines[4].startswith("Private fix.")
-    assert copy is None
+    assert "on the card" in lines[4]
     assert "made-up" not in comment.decode() + world.log
-    if word.split()[0] not in ("APPROVE", "PASS", "SKIP"):
-        assert RUN in lines[4] and "your own Mac" in lines[4]
+    assert copy.decode().startswith(private_finding.OPENING) and REASON in copy.decode()
+    assert "held=" not in world.output.read_text()
+
+
+@pytest.mark.parametrize("who, word", VERDICTS)
+def test_the_cards_label_counts_like_the_words(world, who, word):
+    world.answers(PULL, {**CARD, "labels": ["agent:engineer", pf.LABEL]})
+    comment, copy = world.post(who, verdict(word), PRIVATE_CASE="no")
+    assert b"Private fix." in comment and REASON.encode() not in comment
+    assert REASON.encode() in copy
+
+
+@pytest.mark.parametrize("who, word", VERDICTS)
+@pytest.mark.parametrize("env", [{"CARD_REFUSES": "1"}, {"CARD_REFUSES": "0"}, {"CARD": ""}])
+def test_a_reason_the_card_does_not_take_leaves_no_verdict(world, who, word, env):
+    """No verdict, a red check, and nothing of the reason in the comment or the log."""
+    world.answers({**PULL, "title": WORDS}, CARD)
+    comment, copy = world.post(who, verdict(word), PRIVATE_CASE="private", **env)
+    assert copy is None and b"VERDICT:" not in comment
+    assert b"couldn't be written on the card" in comment
+    assert "made-up" not in comment.decode() + world.log
+    assert pf.mark_of(comment.decode()) == pf.CARD_UNWRITTEN
+    assert "held=true" in world.output.read_text()
+
+
+def test_a_long_reason_goes_up_in_parts_that_each_say_what_they_are(world, monkeypatch):
+    sent = []
+
+    def comment(argv, **_kw):
+        sent.append(Path(argv[-1].split("=", 1)[1]).read_text(encoding="utf-8"))
+        return subprocess.CompletedProcess(argv, 0, "commented on DRE-1\n", "")
+
+    monkeypatch.setattr(pf.subprocess, "run", comment)
+    long = "".join(f"{n} {REASON}\n" for n in range(3000))
+    assert pf.tell_card("DRE-1", long)
+    assert len(sent) > 1 and all(p.startswith(private_finding.OPENING) for p in sent)
+    assert all(len(p) <= pf.CARD_PART + 400 for p in sent)
+    assert "".join(p.split("\n\n", 1)[1] for p in sent) == long
+    assert all(REASON not in private_finding.hide({"body": p})["body"] for p in sent)
+
+
+def test_the_file_for_the_card_does_not_stay_on_the_machine(monkeypatch):
+    seen = []
+
+    def comment(argv, **_kw):
+        seen.append(Path(argv[-1].split("=", 1)[1]))
+        assert seen[-1].exists()
+        return subprocess.CompletedProcess(argv, 1, "", REASON)
+
+    monkeypatch.setattr(pf.subprocess, "run", comment)
+    assert not pf.tell_card("DRE-1", REASON) and not seen[0].exists()
+
+
+def _thread(*bodies: str, login: str = "qa[bot]") -> list:
+    return [{"body": b, "user": {"login": login}} for b in bodies]
+
+
+@pytest.mark.parametrize("who, word", [("critic", "REQUEST_CHANGES"), ("tester", "FAIL")])
+def test_nothing_merges_while_the_newest_verdict_is_one_the_card_did_not_take(world, who, word):
+    world.answers({**PULL, "title": WORDS}, CARD)
+    lost = world.post(who, verdict(word), PRIVATE_CASE="private", CARD_REFUSES="1")[0].decode()
+    good = world.post(who, verdict("APPROVE" if who == "critic" else "PASS"), PRIVATE_CASE="private")[0].decode()
+    crash = f"{lost.splitlines()[0]}\n\nThe runner died.\n"
+    assert not pf.told(_thread(lost), "qa[bot]") and not pf.told([_thread(good), _thread(lost)], "qa[bot]")
+    assert not pf.told(_thread(lost, crash), "qa[bot]"), "a crash says nothing about it"
+    assert pf.told(_thread(lost, good), "qa[bot]") and pf.told([], "qa[bot]")
+    assert pf.told(_thread(lost, login="somebody"), "qa[bot]")
+    assert not pf.told([*_thread(lost), *_thread(good, login="somebody")], "qa[bot]")
+    other = "tester" if who == "critic" else "critic"
+    passed = world.post(other, verdict("PASS" if other == "tester" else "APPROVE"), PRIVATE_CASE="private")[0].decode()
+    assert not pf.told(_thread(lost, passed), "qa[bot]"), "each check answers for itself"
 
 
 @pytest.mark.parametrize("who, word", VERDICTS)
@@ -182,10 +259,46 @@ def test_what_cannot_be_read_gets_the_short_comment(world, who, word):
     comment, copy = world.post(who, verdict(word), PRIVATE_CASE="card-unread")
     assert b"The card couldn't be read" in comment and b"Private fix" not in comment
     assert REASON.encode() not in comment and copy is None
+    assert b"VERDICT:" not in comment and "held=true" in world.output.read_text()
     world.answers(None, CARD)
     comment, copy = world.post(who, verdict(word), PRIVATE_CASE="")  # the settling step failed
     assert b"The pull request couldn't be read" in comment
     assert REASON.encode() not in comment and copy is None
+    assert b"VERDICT:" not in comment and "held=true" in world.output.read_text()
+
+
+@pytest.mark.parametrize("who, word", VERDICTS)
+@pytest.mark.parametrize("pull, card, case", [
+    (PULL, None, pf.CARD_UNREAD), (None, CARD, pf.PULL_UNREAD), (None, None, pf.PULL_UNREAD)])
+def test_a_card_that_cannot_be_read_at_the_end_leaves_no_verdict(world, who, word, pull, card, case):
+    """It was ordinary when the check began. The label may have come since, so nothing the
+    check found is shown, and no verdict stands without what it rests on."""
+    world.answers(pull, card)
+    comment, copy = world.post(who, verdict(word), PRIVATE_CASE="no")
+    assert copy is None and b"VERDICT:" not in comment and b"could not run" in comment
+    assert "made-up" not in comment.decode() + world.log
+    assert pf.mark_of(comment.decode()) == case and pf.unread(comment.decode())
+    said = world.output.read_text()
+    assert "held=true" in said and ("held_by=card" in said or who == "tester")
+
+
+@pytest.mark.parametrize("who, word", VERDICTS)
+def test_a_label_that_comes_during_the_check_counts_once_the_card_can_be_read(world, who, word):
+    world.answers(PULL, None)
+    world.post(who, verdict(word), PRIVATE_CASE="no")
+    world.answers(PULL, {**CARD, "labels": [pf.LABEL]})
+    comment, copy = world.post(who, verdict(word), PRIVATE_CASE="no")
+    assert b"VERDICT:" in comment and REASON.encode() not in comment and REASON.encode() in copy
+
+
+@pytest.mark.parametrize("who, word", [("critic", "REQUEST_CHANGES"), ("tester", "FAIL")])
+def test_a_card_that_cannot_be_read_does_not_lift_the_hold(world, who, word):
+    world.answers({**PULL, "title": WORDS}, CARD)
+    lost = world.post(who, verdict(word), PRIVATE_CASE="private", CARD_REFUSES="1")[0].decode()
+    world.answers(None, None)
+    unread = world.post(who, verdict("APPROVE" if who == "critic" else "PASS"), PRIVATE_CASE="no")[0].decode()
+    assert pf.unread(unread) and not pf.told(_thread(lost, unread), "qa[bot]")
+    assert pf.told(_thread(unread), "qa[bot]"), "by itself it is no verdict, like any crash"
 
 
 @pytest.mark.parametrize("who, word", VERDICTS)
@@ -219,7 +332,7 @@ def test_a_verdict_held_by_the_evidence_gate_is_short_too(world):
     comment, copy = world.post("critic", verdict("REQUEST_CHANGES"), real=False,
                                A1_EVIDENCE="defective", PRIVATE_CASE="private",
                                GITHUB_RUN_ID="12", GITHUB_RUN_ATTEMPT="1")
-    assert REASON.encode() not in comment and copy is None
+    assert REASON.encode() not in comment and REASON.encode() in copy
     assert held_verdict.read(comment.decode()).sha == SHA
 
 
