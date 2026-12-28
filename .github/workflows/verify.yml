@@ -255,7 +255,7 @@ jobs:
               "https://raw.githubusercontent.com/dreadnought-foundry/bureau-pipeline/$PIPELINE_REF/config/$f" \
               || refuse "could not read config/$f at the pipeline ref"
           done
-          python3 - "$MODEL" "$DIR/model-prices.yaml" "$DIR/models.yaml" <<'PY' || refuse "the model is not one a shadow replay may run on"
+          python3 -I - "$MODEL" "$DIR/model-prices.yaml" "$DIR/models.yaml" <<'PY' || refuse "the model is not one a shadow replay may run on"
           import sys
           import yaml
           model, prices_file, models_file = sys.argv[1:4]
@@ -603,7 +603,7 @@ jobs:
           if [ "$SHADOW" = "true" ]; then
             # A shadow replay (DRE-7194) scopes the files of the replayed
             # head — Resolve PR's compare of it — not the branch today.
-            python3 -c 'import json, sys; [print(f["filename"]) for f in json.load(open(sys.argv[1])).get("files") or []]' \
+            python3 -I -c 'import json, sys; [print(f["filename"]) for f in json.load(open(sys.argv[1])).get("files") or []]' \
               /tmp/verify-compare.json > /tmp/verify/changed.txt 2>/dev/null || : > /tmp/verify/changed.txt
           else
             # A failed read is not an empty diff (DRE-9190): agent-bureau
@@ -1000,7 +1000,7 @@ jobs:
           BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
         run: |
           python3 .bureau-pipeline/scripts/read_token_broker.py start --state-file "$RUNNER_TEMP/read-token-broker.json"
-          python3 - "$RUNNER_TEMP/read-token-broker.json" <<'PY'
+          python3 -I - "$RUNNER_TEMP/read-token-broker.json" <<'PY'
           import json, os, sys
           state = json.load(open(sys.argv[1], encoding="utf-8"))
           print(f"::add-mask::{state['secret']}", flush=True)
@@ -1569,7 +1569,7 @@ jobs:
           DIR="${RUNNER_TEMP:-/tmp}/shadow-verdict"
           rm -rf "$DIR"
           mkdir -p "$DIR"
-          python3 - "$DIR" /tmp/verify-verdict.md <<'PY'
+          python3 -I - "$DIR" /tmp/verify-verdict.md <<'PY'
           import json
           import os
           import re

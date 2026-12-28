@@ -164,7 +164,7 @@ jobs:
         id: alerts
         if: steps.mode.outputs.dry_run == 'false'
         run: |
-          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          python3 -I - >> "$GITHUB_OUTPUT" <<'PY'
           import json
           with open("alerts.json", encoding="utf-8") as fh:
               rows = json.load(fh)
@@ -438,7 +438,7 @@ jobs:
           TRUSTED_PIPELINE: ${{ runner.temp }}/pipeline-trusted
         run: |
           python3 "$TRUSTED_PIPELINE"/scripts/read_token_broker.py start --state-file "$RUNNER_TEMP/read-token-broker.json"
-          python3 - "$RUNNER_TEMP/read-token-broker.json" <<'PY'
+          python3 -I - "$RUNNER_TEMP/read-token-broker.json" <<'PY'
           import json, os, sys
           state = json.load(open(sys.argv[1], encoding="utf-8"))
           print(f"::add-mask::{state['secret']}", flush=True)

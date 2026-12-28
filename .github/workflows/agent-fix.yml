@@ -1784,7 +1784,7 @@ jobs:
         continue-on-error: true
         run: |
           python3 .bureau-pipeline/scripts/read_token_broker.py start --state-file "$RUNNER_TEMP/read-token-broker.json"
-          python3 - "$RUNNER_TEMP/read-token-broker.json" <<'PY'
+          python3 -I - "$RUNNER_TEMP/read-token-broker.json" <<'PY'
           import json, os, sys
           state = json.load(open(sys.argv[1], encoding="utf-8"))
           print(f"::add-mask::{state['secret']}", flush=True)

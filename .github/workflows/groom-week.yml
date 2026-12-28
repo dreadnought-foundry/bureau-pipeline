@@ -109,7 +109,7 @@ jobs:
         id: count
         run: |
           set -euo pipefail
-          CASES=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["cases"]))' \
+          CASES=$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["cases"]))' \
             tests/fixtures/groom-replay-cases/cases.json)
           echo "cases=$CASES" >> "$GITHUB_OUTPUT"
           echo "started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
@@ -172,7 +172,7 @@ jobs:
         env:
           WEEK_ENDING: ${{ inputs.week_ending }}
         run: |
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import os
           import sys
 
@@ -257,7 +257,7 @@ jobs:
           TITLE_FILE="$RUNNER_TEMP/groom-week-title.txt"
           BODY_FILE="$RUNNER_TEMP/groom-week-body.md"
           # The title and the body: main's cases against this run's.
-          python3 - "$TITLE_FILE" "$BODY_FILE" <<'PY'
+          python3 -I - "$TITLE_FILE" "$BODY_FILE" <<'PY'
           import json
           import os
           import subprocess

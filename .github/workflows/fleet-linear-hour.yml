@@ -147,7 +147,7 @@ jobs:
       - name: Owners in the roster
         id: read
         run: |
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os
           with open("config/repo-map.json", encoding="utf-8") as fh:
               roster = json.load(fh)

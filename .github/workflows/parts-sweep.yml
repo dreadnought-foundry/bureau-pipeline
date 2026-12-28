@@ -414,7 +414,7 @@ jobs:
           REQUESTED: ${{ inputs.repo }}
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
         run: |
-          slugs="$(python3 -c 'import json, os; print(json.dumps([row["repo"] for row in json.loads(os.environ["ROSTER"] or "[]")]))')"
+          slugs="$(python3 -I -c 'import json, os; print(json.dumps([row["repo"] for row in json.loads(os.environ["ROSTER"] or "[]")]))')"
           args=(--in in --repos "$slugs" --card "$CARD" --qa-login "$QA_LOGIN")
           if [ "$DRY_RUN" = "true" ] || [ -n "$REQUESTED" ]; then
             args+=(--dry-run)

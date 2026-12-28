@@ -79,7 +79,7 @@ jobs:
       - name: Select every roster repo
         id: select
         run: |
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os, sys
           repo_map = json.load(open("config/repo-map.json"))
           rows = []
