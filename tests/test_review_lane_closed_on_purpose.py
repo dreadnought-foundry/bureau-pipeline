@@ -117,6 +117,8 @@ class World:
         self.pr_list_error: Exception | None = None
         #: the same, for the look for another pull request on the card alone
         self.others_error: Exception | None = None
+        #: that look's answer does not say whose pull request each one is
+        self.others_unsaid = False
         self.state = "In Review"
         self.posted: list[str] = []
         self.moves: list[tuple] = []
@@ -149,6 +151,8 @@ class World:
             fields = args[args.index("--json") + 1].split(",")
             if "comments" not in fields and self.others_error is not None:
                 raise self.others_error
+            if "comments" not in fields and self.others_unsaid:
+                fields.remove("isCrossRepository")
             return json.dumps([{k: v for k, v in pr.items() if k in fields}
                                for pr in self.prs])
         if args[:2] == ("api", "graphql"):
@@ -452,10 +456,8 @@ def test_an_unread_timeline_moves_nothing_and_ends_the_pass_red(timeline, capsys
 
 @pytest.mark.parametrize("how", ["refused", "whose-not-said"])
 def test_an_unread_look_for_another_moves_nothing_and_ends_the_pass_red(how, capsys):
-    other = _pr(number=NUMBER - 1, state="OPEN")
-    if how == "whose-not-said":
-        del other["isCrossRepository"]
-    world = World(_pr(), other)
+    world = World(_pr(), _pr(number=NUMBER - 1, state="OPEN"))
+    world.others_unsaid = how == "whose-not-said"
     if how == "refused":
         world.others_error = reconcile.ReconcileReadError("gh pr list failed rc=1: HTTP 502")
     assert world.sweep(capsys) == []
