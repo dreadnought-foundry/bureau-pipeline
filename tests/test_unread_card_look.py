@@ -6,6 +6,7 @@ import inspect
 import json
 import os
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -188,6 +189,61 @@ def test_a_look_that_fails_turns_the_sweep_red_and_the_next_one_looks_again(worl
 def test_a_mark_that_stays_on_is_a_failure(world):
     world.unmark = (1, "", "HTTP 403")
     assert "403" in look.sweep()[0]
+
+
+#: What GitHub says when its hourly limit is used up, and what it says of a right the App lacks.
+USED_UP = "gh pr list failed rc=1: gh: API rate limit exceeded for installation ID 1 (HTTP 403)"
+NO_RIGHT = "gh pr list failed rc=1: gh: Resource not accessible by integration (HTTP 403)"
+
+
+@pytest.fixture
+def ledgers(monkeypatch):
+    for name in ("_write_failures", "_degraded"):
+        monkeypatch.setattr(reconcile, name, [])
+
+
+@pytest.mark.parametrize("refused", ["listing", "unmark"])
+def test_a_used_up_limit_is_said_and_the_sweep_stays_green(world, ledgers, capsys, refused):
+    setattr(world, refused, (1, "", USED_UP))
+    STEP()
+    assert reconcile._write_failures == []
+    [said] = reconcile._degraded
+    assert "rate-limited" in said and f"DEGRADED: {said}" in capsys.readouterr().out
+    setattr(world, refused, None if refused == "listing" else (0, "", ""))
+    world.unmarked.clear()
+    STEP()
+    assert world.unmarked == [7], "the next sweep looks again"
+
+
+@pytest.mark.parametrize("refused", ["listing", "unmark"])
+def test_a_missing_right_stays_red(world, ledgers, refused):
+    setattr(world, refused, (1, "", NO_RIGHT))
+    STEP()
+    assert len(reconcile._write_failures) == 1 and reconcile._degraded == []
+
+
+def test_a_used_up_limit_is_said_by_the_sweep_that_runs(world, ledgers, monkeypatch):
+    """The sweep runs as `__main__` and the look imports a second copy of it, whose own
+    ledger nobody reads at the end."""
+    def second_copys(*_a, **_k):
+        raise AssertionError("said to the copy")
+
+    copy = types.SimpleNamespace(**{**vars(reconcile), "_degrade": second_copys})
+    monkeypatch.setattr(look, "reconcile", copy)
+    world.listing = (1, "", USED_UP)
+    STEP()
+    assert len(reconcile._degraded) == 1 and reconcile._write_failures == []
+
+
+@pytest.mark.parametrize("odd", [
+    {"headRefName": "agent/DRE-703-private-words", "body": ""},
+    {"number": 8, "headRefName": ["private-words"], "body": ""}], ids=["no-number", "branch-no-text"])
+def test_one_odd_row_cannot_end_the_sweep(world, ledgers, odd):
+    world.pulls.insert(0, odd)
+    STEP()
+    [failure] = reconcile._write_failures
+    assert failure.startswith(look.TAG) and "private-words" not in failure
+    assert world.unmarked == [7], "the row after it is still looked at"
 
 
 def test_nothing_marked_asks_nothing_more(world):
