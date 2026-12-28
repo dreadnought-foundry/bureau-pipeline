@@ -59,6 +59,7 @@ os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 os.environ.setdefault("GH_TOKEN", "x")
 
 import break_glass  # noqa: E402
+import check_before_merge  # noqa: E402
 import lane_contract  # noqa: E402
 import linear_ops  # noqa: E402
 import plan_critic  # noqa: E402
@@ -1239,16 +1240,17 @@ class TestNoLabelFlagOrLaneSkipsPlanning:
         assert "hand-built" in census
         assert len(census) > 5
 
-    def test_exactly_the_bypass_and_the_ceos_mark_are_operator_only(self):
+    def test_exactly_the_bypass_and_two_that_open_no_gate_are_a_persons_only(self):
         """`break-glass` is the one sanctioned bypass; `hand-built` is the
         CEO's own mark (his rule of 2026-10-07, DRE-6361) and bypasses
-        nothing — it takes a card away from the fleet, past no gate."""
+        nothing — it takes a card away from the fleet, past no gate.
+        `check-before-merge` (DRE-11687) is a hold: it adds a gate."""
         operator_only = [
             label for label in planning_escalation.label_census()
             if linear_ops.agent_label_refusal(label) is not None
         ]
         assert sorted(operator_only) == sorted(
-            [break_glass.MARKER, routing_verdict.HAND_BUILT_LABEL])
+            [break_glass.MARKER, routing_verdict.HAND_BUILT_LABEL, check_before_merge.LABEL])
         assert planning_escalation.bypass_problems() == []
 
     def test_a_second_operator_only_marker_is_a_problem(self):

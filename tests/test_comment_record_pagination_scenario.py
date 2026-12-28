@@ -258,6 +258,7 @@ def run_shipped_step(body=None, die_at_page: int = 0) -> ShippedStepResult:
     fixture = {
         "pr": {
             "headRefName": BRANCH,
+            "body": "What's new: none",
             "state": "OPEN",
             "mergeStateStatus": "CLEAN",
             "isDraft": False,

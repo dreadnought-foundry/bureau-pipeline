@@ -102,6 +102,20 @@ it and that refusal never fires now. Get it right and the gate is a no-op.
   owes the classification it skipped — once its work merges it returns to
   `Planning` for that review instead of going Done. Removing the marker
   afterwards changes neither the record nor the debt.
+- **`check-before-merge`** — keeps the card's pull request a draft until someone
+  has checked it (DRE-11687): tried it by hand, or, for sign-in, a database change
+  or anything about one company seeing another's data, read it from outside. Only
+  a person puts it on or takes it off, in Linear; the pipeline's label writes
+  refuse both, so no agent may, and a planner who thinks a card needs it says so in
+  the plan. An agent signed in as a person doesn't either, and it never marks such a
+  pull request ready for review. A card on another pull request's `Batch closes:` line
+  holds that one the same way. Whichever route opens the pull request, it is made a draft, and the
+  merge gate merges nothing on the card until a person marks the pull request
+  ready for review, which releases it to review and merge. A pipeline account
+  marking it ready does not count, nor does a mark from before the label was seen. Taking the label off ends the hold too.
+  While Linear can't be read, a live project merges only what a person has checked since the
+  label was seen; a prelaunch one goes on unless the
+  label was seen before or the change deletes something, and the sweep looks at the card afterward.
 
 ## Lifecycle — build by default; escalate by exception (DRE-1655)
 A card flows `Queued → In Progress → In Review → Done`, **unattended** — one

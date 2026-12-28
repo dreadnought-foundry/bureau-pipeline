@@ -38,6 +38,7 @@ SCRIPT = ROOT / "scripts" / "evaluate_and_merge.sh"
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from gate_card_labels import answers_labels  # noqa: E402
 import merge_gate  # noqa: E402
 import pipeline_act  # noqa: E402
 import stacked_prs  # noqa: E402
@@ -496,6 +497,18 @@ STUB = GH_STUB.replace(
     '            fail("gh: Not Found (HTTP 404)")\n'
     '        emit({"encoding": "base64", "content": base64.b64encode(text.encode()).decode()})\n'
     '    if "/contents/architecture/" in path and "record" in fx:\n',
+).replace(
+    # Who marked it ready (DRE-11687), as actor types, oldest first.
+    'if args[:2] == ["api", "graphql"]:\n',
+    'if args[:2] == ["api", "graphql"] and "READY_FOR_REVIEW_EVENT" in " ".join(args):\n'
+    '    marks = fx.get("ready_marks", [])\n'
+    '    if marks == "unreadable":\n'
+    '        fail("HTTP 502: Bad Gateway")\n'
+    '    emit({"data": {"repository": {"pullRequest": {\n'
+    '        "state": "OPEN", "isDraft": fx["view"]["isDraft"], "timelineItems": {"nodes": [\n'
+    '            {"createdAt": "2026-12-26T12:00:00Z", "actor": {"__typename": t, "login": "x"}}\n'
+    '            for t in marks[-1:]]}}}}})\n'
+    'if args[:2] == ["api", "graphql"]:\n',
 )
 STUB = STUB.replace(  # DRE-13702: the thread the gate judges, unreadable
     '    if "/comments" in path:\n',
@@ -519,7 +532,7 @@ if os.environ.get("FOLLOW_UP_FAILS"):
     sys.exit(1)
 print("follow-up: none — stub")
 '''
-LINEAR_STUB = r'''#!/usr/bin/env python3
+LINEAR_STUB = answers_labels(r'''#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
 body = None
@@ -528,7 +541,7 @@ for a in args:
         body = open(a.split("=", 1)[1], encoding="utf-8").read()
 with open(os.environ["LINEAR_LOG"], "a") as fh:
     fh.write(json.dumps({"args": args, "body": body}) + "\n")
-'''
+''')
 # The stage reader with its Linear half stubbed: `read` and `changes_stage`
 # are the real module's unless CHANGES_STAGE forces the answer, and
 # `verify-decision` logs and answers STAGE_DECISION, touching no network.
@@ -648,7 +661,8 @@ def run_gate(fixture, seed=(), stub_reader=False, env=None) -> Gate:
             (pipeline / "scripts" / name).write_text(text)
         (td / "fixture.json").write_text(json.dumps(fixture))
         (td / "comments.json").write_text(json.dumps([
-            {"id": i + 1, "user": {"login": QA}, "body": body} for i, body in enumerate(seed)]))
+            {"id": i + 1, "user": {"login": QA}, "body": body,
+             "created_at": "2026-12-26T11:00:00Z"} for i, body in enumerate(seed)]))
         for log in ("gh.log", "linear.log", "saw.log"):
             (td / log).write_text("")
         proc = subprocess.run(  # nosec B603 B607 — fixed argv, our own script
@@ -675,7 +689,7 @@ def fixture(release=None, files=None, **view_over):
     view_over.setdefault("headRefName", CARD_BRANCH)
     fx = {"view": view(files=files or [{"path": "scripts/a.py"}], **view_over),
           "check_runs": GREEN_CI, "workflow_runs": [CI_RUN_DONE],
-          "compare": {"status": "ahead", "files": [{"filename": "scripts/a.py"}],
+          "compare": {"status": "ahead", "files": [{"filename": "scripts/a.py", "status": "modified"}],
                       "commits": [{"sha": GATE_HEAD}],
                       "merge_base_commit": {"sha": MERGE_BASE}}}
     if release is not None:

@@ -50,6 +50,7 @@ WORKFLOW = ROOT / ".github" / "workflows" / "merge-gate.yml"
 
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from gate_card_labels import answers_labels  # noqa: E402
 import merge_gate  # noqa: E402
 import order_sensitive_refresh as osr  # noqa: E402
 import stacked_prs  # noqa: E402
@@ -390,11 +391,11 @@ sys.stderr.write("unexpected gh call: %r\n" % (args,))
 raise SystemExit(2)
 '''
 
-LINEAR_STUB = r'''#!/usr/bin/env python3
+LINEAR_STUB = answers_labels(r'''#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["LINEAR_LOG"], "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\n")
-'''
+''')
 
 # Stands in for merge_gate.py: records the argv it is RUN with, then is the
 # real module — imported or run — so nothing else about the gate changes.
@@ -513,6 +514,7 @@ def run_shipped_step(*, declared=None, workflow_runs=None, since_run=SINCE_RUN,
     fixture = {
         "pr": {
             "headRefName": BRANCH,
+            "body": "What's new: none",
             "state": "OPEN",
             "mergeStateStatus": "CLEAN",
             "isDraft": False,

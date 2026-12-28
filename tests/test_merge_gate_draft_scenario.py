@@ -37,6 +37,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "merge-gate.yml"
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from gate_card_labels import link_pipeline  # noqa: E402
 import step_shell  # noqa: E402
 
 PR = 323
@@ -86,7 +87,7 @@ if args[:2] == ["pr", "view"] and not opt("--jq"):
     # gh's own rendering of a bot (`app/<slug>`).
     login = fx.get("author", "agent-bureau-bot[bot]")
     bot = login.endswith("[bot]")
-    record = dict(fx["pr"], url="https://github.com/o/r/pull/1",
+    record = dict({"body": "What's new: none", **fx["pr"]}, url="https://github.com/o/r/pull/1",
                   author={"is_bot": bot,
                           "login": "app/" + login[:-5] if bot else login})
     emit({f: record[f] for f in opt("--json").split(",") if f in record})
@@ -201,7 +202,7 @@ class ShippedStepResult:
         return [c["body"] for c in self.comments if HUMAN_MARK in c["body"]]
 
 
-def run_shipped_step(is_draft: bool, body=None) -> ShippedStepResult:
+def run_shipped_step(is_draft: bool, body=None, labels="") -> ShippedStepResult:
     """Execute merge-gate.yml's `Evaluate and merge` body for real."""
     fixture = {
         "pr": {
@@ -232,7 +233,7 @@ def run_shipped_step(is_draft: bool, body=None) -> ShippedStepResult:
         stub = td / "bin" / "gh"
         stub.write_text(GH_STUB)
         stub.chmod(0o755)  # nosec B103 — a test stub on PATH
-        os.symlink(ROOT, td / ".bureau-pipeline")
+        link_pipeline(td)
         (td / "fixture.json").write_text(json.dumps(fixture))
         (td / "comments.json").write_text(json.dumps(seed_comments))
         (td / "gh.log").write_text("")
@@ -258,6 +259,7 @@ def run_shipped_step(is_draft: bool, body=None) -> ShippedStepResult:
                 "WORKFLOW_TOKEN": "workflow-token",
                 "QA_LOGIN": QA_LOGIN,
                 "MERGE_ERROR": DRAFT_REFUSAL,
+                "CARD_LABELS": labels,
             },
         )
         calls = [
@@ -334,6 +336,13 @@ class ReadyPrStillMergesTest(unittest.TestCase):
         )
         self.assertIn("--match-head-commit", " ".join(result.merge_attempts[0]))
         self.assertEqual(result.notes, [], "a ready PR must get no note")
+
+    def test_a_ready_pr_waits_when_its_cards_labels_cannot_be_read(self):
+        result = run_shipped_step(is_draft=False, labels="unreadable")
+        self.assertEqual(result.merge_attempts, [], result.proc.stdout)
+        self.assertEqual(result.proc.returncode, 0, result.proc.stderr)
+        self.assertIn("decision=wait", result.proc.stdout)
+        self.assertIn("labels could not be read", result.proc.stdout)
 
 
 class WithoutTheFixTheIncidentReproducesTest(unittest.TestCase):

@@ -262,6 +262,19 @@ class _NoneCarried:
         return None
 
 
+def _nothing_merged_unread(monkeypatch) -> None:
+    """The sweep asks GitHub for the pull requests that merged while a card of theirs
+    couldn't be read (DRE-11687). For the suites that run a whole `reconcile.main()`
+    and are not about it, there is none, at no request.
+    `tests/test_unread_card_look.py` puts back the real look."""
+    reconcile = sys.modules.get("reconcile")
+    if getattr(reconcile, "look_at_unread_cards", None) is not None:
+        def look_at_unread_cards() -> None:
+            """Nothing merged unread."""
+
+        monkeypatch.setattr(reconcile, "look_at_unread_cards", look_at_unread_cards)
+
+
 def _no_ambient_event(monkeypatch) -> None:
     """The read door's client refuses to ask from a `pull_request` run (the
     door refuses those tokens by design, S7) except for the three reads of the
@@ -511,6 +524,7 @@ def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files, request):
     _no_open_pr_read(monkeypatch)
     _closed_by_nobody(monkeypatch)
     _joined_by_none(monkeypatch)
+    _nothing_merged_unread(monkeypatch)
     _auto_start_switch_off(monkeypatch, tmp_path_factory)
     _the_cap_of_fifteen(monkeypatch, tmp_path_factory, request)
     _reset_sweep_board()

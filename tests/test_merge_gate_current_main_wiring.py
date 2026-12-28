@@ -46,6 +46,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "evaluate_and_merge.sh"
@@ -59,6 +60,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 os.environ.setdefault("REPO", "dreadnought-foundry/example")
 os.environ.setdefault("REPO_SLUG", "example")
 
+import check_before_merge  # noqa: E402
 import merge_slot  # noqa: E402
 import order_sensitive_refresh  # noqa: E402
 import pipeline_act  # noqa: E402
@@ -822,6 +824,26 @@ class RedMainTest(Base):
         self.assertEqual(ev.ref_writes, [], ev.explain())
         self.assertEqual(w.slot()["pr"], 300)
         self.assert_one_line(ev, "current-main: waiting — ")
+
+
+class ACheckAPersonMakesFirstTest(Base):
+    def test_a_card_that_cannot_be_read_gives_the_slot_back(self):
+        """It can take as long as Linear does, and others wait behind it (DRE-11687)."""
+        w = World(self)
+        w.open_pr(300, H, branch="agent/DRE-300-one")
+        w.comment(300, approve(H))
+        w.comment(300, check_before_merge.seen_note(True))
+        w.claim(300, H)
+        with patch.dict(os.environ, {"CARD_LABELS": "unreadable"}):
+            ev = w.evaluate(300)
+        self.assertEqual(decision(ev), "wait", ev.explain())
+        self.assert_no_merge_no_refresh(ev)
+        self.assertFalse(w.slot()["held"], ev.explain())
+        self.assertEqual(len(ev.wakes), 1, ev.explain())
+        self.assert_one_line(ev, "current-main: waiting — decided wait, and the merge slot was given back")
+
+        ev = w.evaluate(300)
+        self.assertEqual(len(ev.merges), 1, ev.explain())
 
 
 # ---------------------------------------------------------------------------

@@ -2789,6 +2789,27 @@
       "why": "Act-shaped — the sweep marked a pull request ready and started the critic by itself — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first in agent-bureau (docs/pipeline-acts.md), which this card does not own. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act, and with no `@<head> (` so review_nudges_spent never counts it as a review spend. Named here so the debt is countable rather than invisible."
     },
     {
+      "file": "scripts/check_before_merge.py",
+      "anchor": "linear_ops.cmd_comment(card, waiting_note(number, undone))",
+      "kind": "undeclared-act",
+      "means": "A card wearing `check-before-merge` has its pull request held as a draft until a person has checked it, and the card is told once per pull request under `check-before-merge-draft #<pr>`, whichever route made the draft: the build run, the rescue job, or the sweep. The comment says that marking the pull request ready for review releases it to review and merge. It is said again when a person's ready mark from before the label was seen is undone, with that reason (DRE-11687).",
+      "why": "Act-shaped — a hold, with a person as its next actor — and the registry has no row for it. Giving it a row is a REGISTRY change that would have to ship console-first in agent-bureau (docs/pipeline-acts.md), which this card does not own. Spelled `_KEY`, not `_TAG`, so pipeline_act does not read it as a declared act. Named here so the debt is countable rather than invisible."
+    },
+    {
+      "file": "scripts/unread_card_look.py",
+      "anchor": "f\"🚨 {key}— pull request #{number} merged without the check this card asks for \"",
+      "kind": "not-an-act",
+      "means": "A pull request in a prelaunch project merged while its card couldn't be read, and the card, read afterward, wears `check-before-merge`. The card says so once per pull request under `merged-unchecked #<pr>`, and asks for the check now (DRE-11687).",
+      "why": "A REPORT of a check that did not happen before the merge. The one who has to act is named by the console alert this comment stands beside, `unchecked-merge:<repo>:<pr>:<card>`; the merge was the merge gate's own and has its own line. The comment moves nothing and hands the card to no lane."
+    },
+    {
+      "file": "scripts/check_before_merge.py",
+      "anchor": "f\"🚨 {LABEL}: {why}. The merge gate is holding the pull request",
+      "kind": "not-an-act",
+      "means": "The build run or the rescue job could not read whether a card wears `check-before-merge`, or could not make its pull request a draft, and the card says which and that the merge gate is holding the pull request (DRE-11687).",
+      "why": "A REPORT of something that did not happen. The hold is the merge gate's own, posted on the pull request by its hold note, and the retry is the sweep's; this comment creates neither and hands the work to nobody new, so the three questions a trailer answers all read 'not applicable'. In a build run the same words are the red step's log."
+    },
+    {
       "file": "scripts/reconcile.py",
       "anchor": "f\"🧹 Reconcile: {CLOSED_ON_PURPOSE_KEY} #{number} — a person's GitHub \"",
       "kind": "undeclared-act",

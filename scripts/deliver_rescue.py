@@ -87,6 +87,11 @@ rewrites every sha:
 An unreadable listing is not "none": nothing is delivered and the job goes red.
 Nor is one cut at its limit — the card's pull request could be past the cut.
 
+A CARD MARKED FOR A CHECK BEFORE MERGE (DRE-11687, `check_before_merge.py`) gets
+a draft: the pull request this job opens is one, and so is one it finds or adds to
+that is ready and that no person has checked. When the card's label cannot be read
+it opens a draft and leaves an open one alone.
+
 The grammar is here and nowhere else. `parse_marker()` reads exactly what
 `announcement()` writes, so the reconcile sweep's re-check (reconcile.py's
 In-Progress-no-PR branch) reads the ARTIFACT FACT off the card rather than
@@ -116,6 +121,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import check_before_merge  # noqa: E402  — who may release a labeled card's draft
 import push_rescue  # noqa: E402  — one definition of the git credential re-point
 import secret_shapes  # noqa: E402  — one declaration of what a credential looks like
 
@@ -673,6 +679,48 @@ def _replay(patch: str, *, card: str, run_id: str, artifact: str, am: list,
     return ""
 
 
+def _must_be_draft(card: str) -> bool:
+    """Is a pull request opened for this card opened as a draft (DRE-11687)? Yes when
+    the card wears the label, and when nobody could read whether it does: the sweep
+    marks an unlabeled card's leftover draft ready, and nothing undoes a merge."""
+    try:
+        return check_before_merge.read_label(card)
+    except check_before_merge.Unreadable as exc:
+        _log(f"rescue delivery: {exc} — opening a draft")
+        return True
+
+
+def _hold_open_pull_request(card: str, number: str, branch: str, *, repo: str,
+                            token: str, run, workdir: str) -> None:
+    """A labeled card's pull request that is already open is made a draft, unless a
+    person has checked it (DRE-11687). The delivery stands whatever this answers: a
+    draft that could not be made is said on the card, where the merge gate holds the
+    pull request and the sweep tries again. A label that could not be read changes
+    nothing here, and the merge gate waits on it by itself."""
+    if not check_before_merge.own_branch(card, branch):
+        return
+    try:
+        if not check_before_merge.read_label(card):
+            return
+    except check_before_merge.Unreadable as exc:
+        _log(f"rescue delivery: {exc} — #{number} is left as it is")
+        return
+    try:
+        held = check_before_merge.hold(
+            card, repo, number,
+            lambda argv: run(argv, cwd=workdir, env=_gh_env(token)))
+    except (check_before_merge.Unreadable, check_before_merge.NotMade) as exc:
+        check_before_merge.report_failure(card, str(exc))
+        return
+    _log(f"rescue delivery: {check_before_merge.LABEL} — pull request #{number}: {held}")
+
+
+def _number_of(pr_url: str) -> str:
+    """The pull request number a GitHub url ends in, or ""."""
+    tail = (pr_url or "").rstrip("/").rsplit("/", 1)[-1]
+    return tail if tail.isdigit() else ""
+
+
 def deliver(
     card: str,
     *,
@@ -709,11 +757,15 @@ def deliver(
         _log(f"rescue delivery: {out.error}")
         return out
     if target is not None:
-        return _deliver_to_branch(
+        out = _deliver_to_branch(
             out, card, target, repo=repo, run_id=run_id, patch_dir=patch_dir,
             token=token, artifact=artifact, workdir=workdir, run=run,
             post=post,
         )
+        if out.outcome and out.outcome != OUTCOME_PR_CLOSED:
+            _hold_open_pull_request(card, out.pr_number, out.branch, repo=repo,
+                                    token=token, run=run, workdir=workdir)
+        return out
 
     out.branch = delivery_branch(card)
 
@@ -725,6 +777,9 @@ def deliver(
                      if existing == "unreadable" else "")
         _log(f"rescue delivery: {out.branch} already has a pull request "
              f"({existing}) — nothing to deliver")
+        if _number_of(out.pr_url):
+            _hold_open_pull_request(card, _number_of(out.pr_url), out.branch, repo=repo,
+                                    token=token, run=run, workdir=workdir)
         return out
 
     patch = patch_file(patch_dir)
@@ -767,10 +822,14 @@ def deliver(
     # The replay stays local until the open pull requests have been compared
     # with it: it is what their commits are compared against, by patch id.
     if open_prs:
-        return _deliver_beside_open_pull_requests(
+        out = _deliver_beside_open_pull_requests(
             out, card, open_prs, base=base, run_id=run_id, artifact=artifact,
             workdir=workdir, run=run, post=post,
         )
+        if out.outcome:
+            _hold_open_pull_request(card, out.pr_number, out.branch, repo=repo,
+                                    token=token, run=run, workdir=workdir)
+        return out
 
     code, _, err = run(["git", "-C", workdir, "push", "origin",
                         f"{out.branch}:refs/heads/{out.branch}"])
@@ -780,11 +839,13 @@ def deliver(
         return out
     out.pushed = True
 
+    draft = _must_be_draft(card)
     title = f"feat({card}): rescued delivery of run {run_id}"
     code, created, err = run(
         ["gh", "pr", "create", "--repo", repo, "--base", base,
          "--head", out.branch, "--title", title,
-         "--body", _pr_body(card, card_url, run_id=run_id, artifact=artifact)],
+         "--body", _pr_body(card, card_url, run_id=run_id, artifact=artifact)]
+        + (["--draft"] if draft else []),
         cwd=workdir, env=_gh_env(token),
     )
     if code != 0:
@@ -803,6 +864,10 @@ def deliver(
         )
     except Exception as exc:
         _log(f"rescue delivery: could not comment on {card} — {exc}")
+    if draft and _number_of(out.pr_url):
+        # The draft it already is; this tells a labeled card what it waits for.
+        _hold_open_pull_request(card, _number_of(out.pr_url), out.branch, repo=repo,
+                                token=token, run=run, workdir=workdir)
     return out
 
 

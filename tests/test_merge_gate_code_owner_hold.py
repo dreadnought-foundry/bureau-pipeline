@@ -653,7 +653,7 @@ if args[:2] == ["pr", "view"] and not opt("--jq"):
     # gh's own rendering of a bot (`app/<slug>`).
     login = fx.get("author", "agent-bureau-bot[bot]")
     bot = login.endswith("[bot]")
-    record = dict(fx["pr"], url="https://github.com/o/r/pull/1",
+    record = dict({"body": "What's new: none", **fx["pr"]}, url="https://github.com/o/r/pull/1",
                   author={"is_bot": bot,
                           "login": "app/" + login[:-5] if bot else login})
     emit({f: record[f] for f in opt("--json").split(",") if f in record})
@@ -758,9 +758,12 @@ def _log(*call):
         fh.write(json.dumps(["linear", *call]) + "\n")
 
 
-def get_issue(identifier):
+def get_issue(identifier, *, fresh=False):
+    if os.environ.get("CARD_LABELS") == "unreadable":
+        raise LinearError("HTTP 502 from Linear")
     card = _load()["cards"][identifier]
-    return {"identifier": identifier, "title": "t", "state": {"name": card["state"]}}
+    return {"identifier": identifier, "title": "t", "state": {"name": card["state"]},
+            "labels": {"nodes": []}}
 
 
 def comment_records(identifier, whole_thread=False):
@@ -853,7 +856,8 @@ class Shipped:
 
 def run_shipped(*, reviews=(), rules=None, codeowners=CODEOWNERS, stub=STUB_WITH_REVIEW,
                 card_state="In Review", card_comments=(), merge_error="",
-                state_dir=None, check_runs=None, rules_unreadable=False) -> Shipped:
+                state_dir=None, check_runs=None, rules_unreadable=False,
+                labels="") -> Shipped:
     """Execute merge-gate.yml's `Evaluate and merge` body for real. Pass the
     same `state_dir` twice to run a second wake over the first one's
     comments and card."""
@@ -905,6 +909,7 @@ def run_shipped(*, reviews=(), rules=None, codeowners=CODEOWNERS, stub=STUB_WITH
                 "PR": str(PR), "GH_TOKEN": "qa-token", "REPO_FULL": REPO,
                 "WORKFLOW_TOKEN": "workflow-token", "QA_LOGIN": QA,
                 "LINEAR_API_KEY": "fake", "LINEAR_FAKE": str(td / "linear.json"),
+                "CARD_LABELS": labels,
                 "FIXTURE": str(td / "fixture.json"),
                 "COMMENTS": str(td / "comments.json"), "GH_LOG": str(td / "gh.log"),
             })
@@ -1023,6 +1028,13 @@ class TheReviewLandsTest(unittest.TestCase):
         self.assertEqual(run.moves, [])
         self.assertEqual(run.linear["cards"][CARD]["state"], "Green Light")
         self.assertEqual(len(run.merges), 1, run.out)
+
+    def test_a_reviewed_pull_request_waits_when_its_cards_labels_cannot_be_read(self):
+        run = run_shipped(reviews=[review(OWNER, "APPROVED")], labels="unreadable")
+        self.assertEqual(run.proc.returncode, 0, run.out)
+        self.assertEqual(run.merges, [], run.out)
+        self.assertIn("decision=wait", run.proc.stdout)
+        self.assertIn("labels could not be read", run.proc.stdout)
 
     def test_a_marker_someone_else_wrote_is_not_the_gates(self):
         forged = coh.card_comment(PR, "Waiting on a review.")

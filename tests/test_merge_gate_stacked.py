@@ -50,6 +50,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/agent-bureau")
 os.environ.setdefault("REPO_SLUG", "agent-bureau")
 os.environ.setdefault("GH_TOKEN", "x")
 
+from gate_card_labels import link_pipeline  # noqa: E402
 import merge_gate  # noqa: E402
 import reconcile  # noqa: E402
 import stacked_prs  # noqa: E402
@@ -586,7 +587,7 @@ if args[:2] == ["pr", "view"] and not opt("--jq"):
     # gh's own rendering of a bot (`app/<slug>`).
     login = fx.get("author", "agent-bureau-bot[bot]")
     bot = login.endswith("[bot]")
-    record = dict(fx["pr"], url="https://github.com/o/r/pull/1",
+    record = dict({"body": "What's new: none", **fx["pr"]}, url="https://github.com/o/r/pull/1",
                   author={"is_bot": bot,
                           "login": "app/" + login[:-5] if bot else login})
     emit({f: record[f] for f in opt("--json").split(",") if f in record})
@@ -657,7 +658,7 @@ raise SystemExit(2)
 '''
 
 
-def run_shipped_step(threads) -> tuple:
+def run_shipped_step(threads, labels="") -> tuple:
     fixture = {
         "pr": {"headRefName": "agent/DRE-4070-capacity-ipad", "state": "OPEN",
                "mergeStateStatus": "CLEAN", "isDraft": False,
@@ -675,7 +676,7 @@ def run_shipped_step(threads) -> tuple:
         stub = td / "bin" / "gh"
         stub.write_text(GH_STUB)
         stub.chmod(0o755)  # nosec B103 — a test stub on PATH
-        os.symlink(ROOT, td / ".bureau-pipeline")
+        link_pipeline(td)
         (td / "fixture.json").write_text(json.dumps(fixture))
         (td / "threads.json").write_text(json.dumps(
             {str(n): rows for n, rows in threads.items()}))
@@ -688,6 +689,7 @@ def run_shipped_step(threads) -> tuple:
             "FIXTURE": str(td / "fixture.json"),
             "THREADS": str(td / "threads.json"),
             "GH_LOG": str(td / "gh.log"),
+            "CARD_LABELS": labels,
         }
         proc = subprocess.run(  # nosec B603 B607 — fixed argv, our own body
             ["bash", "-e", "-c", body], cwd=td, capture_output=True,
@@ -749,6 +751,17 @@ class TheShippedStepMergesAnApprovedStackTest(unittest.TestCase):
         self.assertEqual(len([c for c in calls if c[:2] == ["pr", "merge"]]),
                          1, proc.stdout)
         self.assertEqual(len(threads["2585"]), 1)
+
+    def test_it_waits_when_the_cards_labels_cannot_be_read(self):
+        proc, calls, _ = run_shipped_step({
+            2582: [approved(HEAD_2582)],
+            2583: [approved(HEAD_2583)],
+            2585: [approved(HEAD_2585)],
+        }, labels="unreadable")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual([c for c in calls if c[:2] == ["pr", "merge"]], [], proc.stdout)
+        self.assertIn("decision=wait", proc.stdout)
+        self.assertIn("labels could not be read", proc.stdout)
 
 
 
