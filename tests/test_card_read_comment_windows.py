@@ -101,6 +101,7 @@ NOT_THESE = {
     (None, "groom_lookups.cards"),
     (None, "board.cards"),
     ("groomer.py", "cards"),
+    ("unread_card_look.py", "cards"),  # the cards a pull request names
 }
 
 #: Module settings a window may name: `(receiver or None, name prefix)`.

@@ -48,6 +48,7 @@ SCRIPT = ROOT / "scripts" / "evaluate_and_merge.sh"
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+from gate_card_labels import answers_labels  # noqa: E402
 import merge_gate  # noqa: E402
 from test_check_runs_read_is_whole import pages, runs_143  # noqa: E402
 
@@ -167,7 +168,8 @@ if args[0] == "api":
               "url": "https://github.com/" + os.environ["REPO_FULL"]})
     if method == "POST":
         rows = comments()
-        body = json.loads(sys.stdin.read())["body"]
+        body = opt("-f")  # as a field (DRE-11687), or the JSON a note is sent as
+        body = body[5:] if body else json.loads(sys.stdin.read())["body"]
         row = {"id": 900 + len(rows), "user": {"login": os.environ["QA_LOGIN"]},
                "body": body}
         rows.append(row)
@@ -280,11 +282,11 @@ class Run:
 
 # A stand-in for linear_ops.py that logs every card write and touches no
 # network, for the runs whose branch names a card (DRE-6195).
-LINEAR_STUB = r'''#!/usr/bin/env python3
+LINEAR_STUB = answers_labels(r'''#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["LINEAR_LOG"], "a") as fh:
     fh.write(json.dumps(sys.argv[1:]) + "\n")
-'''
+''')
 
 
 def _shadow_pipeline(td: Path) -> None:
@@ -859,7 +861,7 @@ class AProofRecordIsReadOnceAtTheHeadTest(unittest.TestCase):
     def proof_run(self, record: str) -> Run:
         fx = green_fixture(headRefName=PROOF_BRANCH, files=RECORD_FILES)
         fx["record"] = record
-        return run_gate(fx)
+        return run_gate(fx, linear_stub=True)
 
     def test_a_record_with_a_row_not_observed_is_held_not_merged(self):
         run = self.proof_run(NOT_OBSERVED)

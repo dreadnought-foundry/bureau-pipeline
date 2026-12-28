@@ -57,7 +57,7 @@ DEMO = "agent-bureau-demo"
 #: cost, and none of them reads the board before GitHub answers them.
 GITHUB_BACKSTOPS = (
     "unstick_conflicts", "refresh_stale_merge_refs", "retrigger_dead_heads",
-    "flag_no_checks_prs", "flag_unowned_prs", "name_unmovable_proof_records",
+    "flag_no_checks_prs", "flag_unowned_prs", "name_unmovable_proof_records", "look_at_unread_cards",
     "flag_unlanded_work",
     "flag_stranded_fixes", "report_dead_fix_runs", "fix_approved_but_red",
     "retry_dead_fix_runs",
