@@ -159,8 +159,9 @@ GitHub's scheduler and not this workflow.
 ## 3. The decision
 
 Every decision was made in the console and posted to DRE-4541 with a signed
-console receipt. The user id `[id]` is the
-CEO's console login. Signatures are trimmed here; the full text is on the card.
+console receipt. The `user=` id in every receipt below is the CEO's console
+login, shown here as `[id]`. Signatures are trimmed here; the full text is on
+the card.
 
 **The approval**, comment `99997f50-4d98-4d07-bcf8-ee5a0e5ae0c4`, 08:38:34 PT:
 
@@ -197,7 +198,7 @@ Decided in the console by Sid Conklin (tenant owner) at 2026-09-26 07:40 PT.
 ```
 
 **Each exclusion was followed, 1 to 5 seconds later, by a move to Backlog.**
-Each moved card carries `Moved to Backlog by Sid Conklin ([id]-…) via the
+Each moved card carries `Moved to Backlog by Sid Conklin ([id]) via the
 console`. That is the console's "Don't do this card" button. `drop()` in
 agent-bureau's `console/web/src/components/oneriver/GroomProposalRow.tsx`
 (DRE-3757) posts the exclusion first, then moves the card to Backlog. The

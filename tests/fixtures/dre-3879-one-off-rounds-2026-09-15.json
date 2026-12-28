@@ -1,7 +1,8 @@
 {
   "card": "DRE-3879",
   "read": "2026-09-15 20:45 PT, `linear_ops.py dump-comments DRE-3879 --with-authors`",
-  "what_this_is": "The thread DRE-4058 was written off: five one-off critic rounds, five different findings, two signed CEO answers between them, and the card back in Planning after each one. A faithful SUBSET — every round marker and every CEO answer verbatim, plus the round-1 escalation note, the round-5 critic note and the operator's revision comment. The three critic notes of rounds 2-4 are left out; nothing reads a note as a round (`_sole_record`), which the round-5 note here is what proves.",
+  "what_this_is": "The thread DRE-4058 was written off: five one-off critic rounds, five different findings, two signed CEO answers between them, and the card back in Planning after each one. A faithful SUBSET — every round marker and the words of every CEO answer verbatim, plus the round-1 escalation note, the round-5 critic note and the operator's revision comment. The three critic notes of rounds 2-4 are left out; nothing reads a note as a round (`_sole_record`), which the round-5 note here is what proves.",
+  "redacted": "The CEO's console login reads `[id]`, and the `sha256=` and `sig=` of the two console-answer trailers are trimmed, so neither trailer parses or verifies as quoted here. The full signed comments are on DRE-3879.",
   "authorship": "`authored_by_pipeline` is what the fleet key sees: the fleet user `Agent-Bureau` wrote every pipeline comment, and the operator's own tools wrote as `bureau-tools` — false, exactly as `comment_records` computes it inside a workflow.",
   "comments": [
     {
@@ -30,7 +31,7 @@
       "created_at": "2026-09-14T14:45:05.651Z"
     },
     {
-      "body": "Answer from Sid Conklin (signed in to the console), 2026-09-14 08:14 PT:\n\nOpen a PR; no exception to branch protection. Fix both split-ledger.yml and model-drift.yml this way, one PR per job updated in place. Don't change any branch protection setting.\n\n🔏 console-answer: v1 card=DRE-3879 sha256=b2d3e4260fdda84ab5e289911c3d0b1f3756c78ab2c3a6bb4f72dc93b5f7fc82 user=[id] at=2026-09-14T15:14:58Z kid=7d1f6e507b7bc4ad sig=AlN8XQ4nvOHiG3QKkC0eY4sEfPd26UdE6vzyRXaFL0LTTh_faf1AYlv1up7c7UHDjZKId1pSUseueWMjvPIVDQ",
+      "body": "Answer from Sid Conklin (signed in to the console), 2026-09-14 08:14 PT:\n\nOpen a PR; no exception to branch protection. Fix both split-ledger.yml and model-drift.yml this way, one PR per job updated in place. Don't change any branch protection setting.\n\n🔏 console-answer: v1 card=DRE-3879 sha256=b2d3e426… user=[id] at=2026-09-14T15:14:58Z kid=7d1f6e507b7bc4ad sig=AlN8XQ4n…",
       "authored_by_pipeline": true,
       "created_at": "2026-09-14T15:14:59.518Z"
     },
@@ -45,7 +46,7 @@
       "created_at": "2026-09-14T15:19:01.714Z"
     },
     {
-      "body": "Answer from Sid Conklin (signed in to the console), 2026-09-15 13:12 PT:\n\nYes. Add exactly two literal branches to the merge gate's trusted list: bot/split-ledger and bot/model-drift, trusted the same way bot/standards-sync is. No wildcard; no other branch gains merge rights. CI and the critic still run on these PRs, and a red check or REQUEST_CHANGES still blocks the merge.\n\n🔏 console-answer: v1 card=DRE-3879 sha256=1ba25c06dae84f23b75a5f3387df9099b43c8c6d0726892663f20d89f6f7525f user=[id] at=2026-09-15T20:12:59Z kid=7d1f6e507b7bc4ad sig=oyu6upyotkLZsZ_bBJEamMHMKi_n6-3giXmTSCwcu2wJ3JKvNumsSkuW1vgsc_bovjHv0Qeryelma3oFqNQdCw",
+      "body": "Answer from Sid Conklin (signed in to the console), 2026-09-15 13:12 PT:\n\nYes. Add exactly two literal branches to the merge gate's trusted list: bot/split-ledger and bot/model-drift, trusted the same way bot/standards-sync is. No wildcard; no other branch gains merge rights. CI and the critic still run on these PRs, and a red check or REQUEST_CHANGES still blocks the merge.\n\n🔏 console-answer: v1 card=DRE-3879 sha256=1ba25c06… user=[id] at=2026-09-15T20:12:59Z kid=7d1f6e507b7bc4ad sig=oyu6upyo…",
       "authored_by_pipeline": true,
       "created_at": "2026-09-15T20:13:00.086Z"
     },

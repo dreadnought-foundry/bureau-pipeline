@@ -43,7 +43,7 @@ and every agent write as ONE fleet user, `Agent-Bureau`, on the fleet's own key
 — no longer as the operator's own Linear user, which is how it read when this
 module was written and was verified live on DRE-2737, where the card-validation
 gate's own
-`agent:engineer` write reads `actor: the operator, botActor: None`. The
+`agent:engineer` write reads `actor: Frederick Conklin, botActor: None`. The
 operator's scripts and assistant sessions write as a second non-human user,
 `bureau-tools`. Both are declared in `config/linear-identities.json`.
 
