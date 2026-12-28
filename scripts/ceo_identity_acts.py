@@ -34,7 +34,7 @@ mean writing it here.
 * `console-groom` — a comment whose console decision receipt verifies against
   the batch its marker names, read the drain's way (`groomer.decision_match`,
   `groomer.repo_switch_match`) but never through `groomer.vouch`, which prints
-  the console user of every receipt it honors.
+  a line for every receipt it reads.
 * `console-press` — a comment by the pipeline's own Linear user, carrying no
   receipt, whose first non-blank line matches `CONSOLE_PRESS_LINE`: the
   console's Green Light Approve (`Approved by … via the console`).
