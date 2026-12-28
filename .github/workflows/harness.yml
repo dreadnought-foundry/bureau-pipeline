@@ -324,7 +324,7 @@ jobs:
           # together by tests/test_harness_driver_contract.py.
           REQUIRED_CONTRACT: "1"
         run: |
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import ast
           import os
           import pathlib

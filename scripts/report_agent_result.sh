@@ -296,10 +296,10 @@ set -e
 # AGENT_NOTES_DIR moves them, and only a test sets it (DRE-6961).
 NOTES_DIR="${AGENT_NOTES_DIR:-/tmp}"
 # The queue lane a blocker parks in and the escalation offers (DRE-6745).
-QUEUE_LANE=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import lane_contract; print(lane_contract.QUEUE_LANE)')
+QUEUE_LANE=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import lane_contract; print(lane_contract.QUEUE_LANE)')
 # The start lanes a building card leaves from, and the lane the CEO proceeds in (DRE-7111).
-START_LANES=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import lane_contract; print(",".join(lane_contract.START_LANES))')
-DISPATCH_LANE=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import lane_contract; print(lane_contract.DISPATCH_LANE)')
+START_LANES=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import lane_contract; print(",".join(lane_contract.START_LANES))')
+DISPATCH_LANE=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import lane_contract; print(lane_contract.DISPATCH_LANE)')
 RUN_URL="$BUREAU_SERVER_URL/$BUREAU_REPOSITORY/actions/runs/$BUREAU_RUN_ID"
 # The card's own branch first, so the PR lookup reads no other card's (DRE-1343).
 BRANCH=$(git branch -r | grep -o "agent/${CARD}-[^ ]*" | head -1 | sed 's|origin/||' || true)

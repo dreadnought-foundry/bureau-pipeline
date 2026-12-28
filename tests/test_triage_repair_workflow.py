@@ -669,7 +669,10 @@ class TestTheTrustedCopy:
             (work / ".bureau-pipeline").mkdir(parents=True)
             result, _, argvs = _bash(step["run"], self._env(step, temp), work)
             assert result.returncode == 0, (step["name"], result.stderr)
-            scripts = [argv[0] for argv in argvs if argv and argv[0] != "-c"]
+            # What stands after `-I` is what runs. Only an inline line started with it is no script.
+            started = [argv[1:] if argv[:1] == ["-I"] else argv
+                       for argv in argvs if argv[:2] != ["-I", "-c"]]
+            scripts = [argv[0] if argv else "" for argv in started]
             assert scripts, step["name"]
             for script in scripts:
                 assert script.startswith(f"{trusted}/scripts/"), (step["name"], script)

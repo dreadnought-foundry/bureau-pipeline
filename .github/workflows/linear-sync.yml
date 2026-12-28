@@ -653,7 +653,7 @@ jobs:
               --json number,headRefName,mergeStateStatus > "$OPEN_PRS"
             # The same two questions `unstick_conflicts` asks of each PR, asked
             # here because the helper that asks them is what just failed.
-            python3 -c 'import json,sys; print("\n".join(str(p["number"]) for p in json.load(open(sys.argv[1])) if p.get("mergeStateStatus") == "DIRTY" and (p.get("headRefName") or "").lower().startswith("agent/")))' "$OPEN_PRS" > "$CONFLICTED"
+            python3 -I -c 'import json,sys; print("\n".join(str(p["number"]) for p in json.load(open(sys.argv[1])) if p.get("mergeStateStatus") == "DIRTY" and (p.get("headRefName") or "").lower().startswith("agent/")))' "$OPEN_PRS" > "$CONFLICTED"
             while read -r PR; do
               [ -n "$PR" ] || continue
               # The tag is the idempotency key, as it is for every other receipt

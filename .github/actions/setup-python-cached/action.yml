@@ -217,7 +217,7 @@ runs:
         # image carrying 3.12.11 has an interpreter that is not there. Wheels
         # are per-version too. Reading the RESOLVED value is why this step
         # runs after setup-python rather than before it.
-        python_id="$(python3 -c 'import sys; print(sys.implementation.name, sys.version.split()[0])')"
+        python_id="$(python3 -I -c 'import sys; print(sys.implementation.name, sys.version.split()[0])')"
 
         # THE CACHE-BREAK RULE, in one place for the whole fleet: the key is
         # every manifest's content plus the interpreter identity. Change
@@ -300,11 +300,11 @@ runs:
         # `python -m venv` reuse it and quietly install into an environment
         # built against another interpreter.
         rm -rf "$VENV_PATH"
-        python3 -m venv "$VENV_PATH"
+        python3 -I -m venv "$VENV_PATH"
 
         # --disable-pip-version-check: pip's "a new release is available"
         # notice costs a network round trip and says nothing about this job.
-        "$VENV_PATH/bin/python" -m pip install \
+        "$VENV_PATH/bin/python" -I -m pip install \
           --quiet --disable-pip-version-check "${args[@]}"
 
     - name: Save the virtualenv

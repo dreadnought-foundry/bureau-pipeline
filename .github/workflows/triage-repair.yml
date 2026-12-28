@@ -197,7 +197,7 @@ jobs:
         id: cards
         if: steps.mode.outputs.dry_run == 'false'
         run: |
-          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          python3 -I - >> "$GITHUB_OUTPUT" <<'PY'
           import json
           with open("cards.json", encoding="utf-8") as fh:
               rows = json.load(fh)
@@ -363,10 +363,10 @@ jobs:
           DECISIONS: ${{ toJSON(matrix.decisions) }}
         run: |
           RAW_DESCRIPTION="$(python3 "$TRUSTED_PIPELINE"/scripts/linear_ops.py description "$CARD")"
-          RAW_FINDINGS="$(python3 -c 'import json, os
+          RAW_FINDINGS="$(python3 -I -c 'import json, os
           found = json.loads(os.environ["FINDINGS"] or "[]") or []
           print("\n".join(f"{n}. {f}" for n, f in enumerate(found, 1)))')"
-          RAW_DECISIONS="$(python3 -c 'import json, os
+          RAW_DECISIONS="$(python3 -I -c 'import json, os
           found = json.loads(os.environ["FINDINGS"] or "[]") or []
           picked = json.loads(os.environ["DECISIONS"] or "[]") or []
           print("\n".join(f"{found.index(d) + 1}. {d}" for d in picked if d in found))')"
@@ -475,7 +475,7 @@ jobs:
           TRUSTED_PIPELINE: ${{ runner.temp }}/pipeline-trusted
         run: |
           python3 "$TRUSTED_PIPELINE"/scripts/read_token_broker.py start --state-file "$RUNNER_TEMP/read-token-broker.json"
-          python3 - "$RUNNER_TEMP/read-token-broker.json" <<'PY'
+          python3 -I - "$RUNNER_TEMP/read-token-broker.json" <<'PY'
           import json, os, sys
           state = json.load(open(sys.argv[1], encoding="utf-8"))
           print(f"::add-mask::{state['secret']}", flush=True)

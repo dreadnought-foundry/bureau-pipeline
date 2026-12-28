@@ -490,7 +490,7 @@ jobs:
         env:
           MODEL: ${{ inputs.model }}
         run: |
-          python3 - "$PIPELINE_DIR" "$MODEL" <<'PY'
+          python3 -I - "$PIPELINE_DIR" "$MODEL" <<'PY'
           import sys
           from pathlib import Path
 
@@ -1138,7 +1138,7 @@ jobs:
           SCREEN_MAP=$(layout screen_map)
           RENDERS_DIR=$(layout renders_dir)
           if [ -n "$LAYOUT_SKIP" ]; then
-            LAYOUT_SKIP="$LAYOUT_SKIP" python3 -c "import json,os;print(json.dumps({'run': False, 'reason': os.environ['LAYOUT_SKIP'], 'screens': [], 'designs': []}))" > /tmp/vqa/plan.json
+            LAYOUT_SKIP="$LAYOUT_SKIP" python3 -I -c "import json,os;print(json.dumps({'run': False, 'reason': os.environ['LAYOUT_SKIP'], 'screens': [], 'designs': []}))" > /tmp/vqa/plan.json
           elif [ -z "$WEB_DIR" ] || [ -z "$UI_PREFIX" ] || [ -z "$SCREENS_DIR" ] || [ -z "$SCREEN_MAP" ] || [ -z "$RENDERS_DIR" ]; then
             echo '{"run": false, "reason": "visual-QA layout unavailable — stage skipped (degrade, no block)", "screens": [], "designs": []}' > /tmp/vqa/plan.json
           else
@@ -1155,10 +1155,10 @@ jobs:
               --screens-dir "$SCREENS_DIR" > /tmp/vqa/plan.json 2>/dev/null
           fi
           # Any failure above → emit a safe skip plan so the gate degrades, never blocks.
-          if [ ! -s /tmp/vqa/plan.json ] || ! python3 -c "import json;json.load(open('/tmp/vqa/plan.json'))" 2>/dev/null; then
+          if [ ! -s /tmp/vqa/plan.json ] || ! python3 -I -c "import json;json.load(open('/tmp/vqa/plan.json'))" 2>/dev/null; then
             echo '{"run": false, "reason": "visual-QA planner unavailable — stage skipped (degrade, no block)"}' > /tmp/vqa/plan.json
           fi
-          RUN=$(python3 -c "import json;print(json.load(open('/tmp/vqa/plan.json')).get('run') is True)")
+          RUN=$(python3 -I -c "import json;print(json.load(open('/tmp/vqa/plan.json')).get('run') is True)")
           echo "run=$RUN" >> "$GITHUB_OUTPUT"
           echo "plan: $(cat /tmp/vqa/plan.json)"
 
@@ -1254,7 +1254,7 @@ jobs:
           RENDERS_DIR: ${{ steps.vqplan.outputs.renders_dir }}
         run: |
           set +e
-          SCREENS=$(python3 -c "import json;print(','.join(json.load(open('/tmp/vqa/plan.json')).get('screens',[])))")
+          SCREENS=$(python3 -I -c "import json;print(','.join(json.load(open('/tmp/vqa/plan.json')).get('screens',[])))")
           echo "rendering screens: $SCREENS"
           # The node this actually renders on, next to the version the
           # consumer asked for. A silent mismatch here is the whole defect.
@@ -1529,7 +1529,7 @@ jobs:
           # that cannot be filtered is emptied, which reads as an unknown
           # round — never as the unfiltered thread.
           if [ "$SHADOW" = "true" ]; then
-            python3 - /tmp/cardctx-comments.json <<'PY' || : > /tmp/cardctx-comments.json
+            python3 -I - /tmp/cardctx-comments.json <<'PY' || : > /tmp/cardctx-comments.json
           import json, os, sys
           sys.path.insert(0, os.path.join(os.environ["PIPELINE_DIR"], "scripts"))
           import merge_gate
@@ -2574,7 +2574,7 @@ jobs:
           OUT_DIR="${RUNNER_TEMP:-/tmp}/shadow-verdict"
           rm -rf "$OUT_DIR"
           mkdir -p "$OUT_DIR"
-          python3 - "$OUT_DIR" <<'PY'
+          python3 -I - "$OUT_DIR" <<'PY'
           import json, os, re, sys
           from pathlib import Path
 

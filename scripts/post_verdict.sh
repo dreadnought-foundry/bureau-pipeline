@@ -429,7 +429,7 @@ elif [ -n "$A1_STOPPED$A2_STOPPED" ]; then
     TOOK="$TOOK; the retry's running time was not recorded"
   fi
   RUNNER_SHOWN=$(printf '%s' "${RUNNER_NAME:-}" | tr -d '\000-\037`')
-  RUNNER_CLASS=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import out_of_memory; print(out_of_memory.runner_class(sys.argv[2]))' \
+  RUNNER_CLASS=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import out_of_memory; print(out_of_memory.runner_class(sys.argv[2]))' \
     "$PIPELINE_DIR/scripts" "$RUNNER_SHOWN" 2>/dev/null || true)
   WHERE="runner \`${RUNNER_SHOWN:-unnamed}\` (class \`${RUNNER_CLASS:-unknown}\`)"
   if [ "${BACKOFF_OUTCOME:-}" = "failure" ]; then

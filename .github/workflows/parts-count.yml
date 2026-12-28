@@ -84,7 +84,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REQUESTED: ${{ inputs.repo }}
         run: |
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os, sys
           entries = json.load(open("config/parts-count.json"))["repos"]
           repo_map = json.load(open("config/repo-map.json"))
