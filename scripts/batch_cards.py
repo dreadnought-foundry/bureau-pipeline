@@ -168,6 +168,12 @@ def parse(text: str | None) -> BatchLine:
     return BatchLine(ids, None)
 
 
+def named(text: str | None) -> tuple:
+    """Every card on the body's `Batch closes:` lines, the lines `parse` refuses
+    included. For asking whether a card may merge, never for closing one."""
+    return tuple(dict.fromkeys(i.upper() for line in _lines(text or "") for i in _ID.findall(line)))
+
+
 # --------------------------------------------------------------------------- #
 # close                                                                        #
 # --------------------------------------------------------------------------- #

@@ -178,6 +178,7 @@ from datetime import UTC, datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import break_glass  # noqa: E402
+import check_before_merge  # noqa: E402
 import console_escalation  # noqa: E402 — the three lines a park opens with (DRE-3909)
 import lane_contract  # noqa: E402
 import plan_critic  # noqa: E402 — the attempt boundary is its record (DRE-4223)
@@ -360,8 +361,10 @@ _LABEL_SUFFIXES = ("LABEL", "LABELS", "MARKER")
 #: The labels the census may find operator-only, and nothing else. The one
 #: sanctioned bypass, and the CEO's own mark (DRE-6361): his rule of 2026-10-07
 #: is that `hand-built` comes from him and nobody else, and it bypasses
-#: nothing — it takes a card away from the fleet rather than past a gate.
-OPERATOR_ONLY = (break_glass.MARKER, routing_verdict.HAND_BUILT_LABEL)
+#: nothing — it takes a card away from the fleet rather than past a gate. And the
+#: hold on a card's pull request (DRE-11687), which adds a gate and opens none.
+OPERATOR_ONLY = (break_glass.MARKER, routing_verdict.HAND_BUILT_LABEL,
+                 check_before_merge.LABEL)
 
 
 class EscalationError(RuntimeError):
@@ -1993,7 +1996,8 @@ def bypass_problems(
 
     # The label half: exactly one label may be operator-only BECAUSE it is a
     # bypass, and it is the one sanctioned bypass. The CEO's own mark is the
-    # only other (DRE-6361): it takes a card away from the fleet, past no gate.
+    # another (DRE-6361): it takes a card away from the fleet, past no gate. The
+    # hold on a card's pull request is the last (DRE-11687): it adds a gate.
     try:
         import linear_ops
 
@@ -2011,7 +2015,8 @@ def bypass_problems(
         problems.append(
             "exactly one label may be operator-only as a bypass — the one "
             f"sanctioned bypass, {break_glass.MARKER!r} — beside the CEO's own "
-            f"mark, {routing_verdict.HAND_BUILT_LABEL!r}. These are: "
+            f"mark, {routing_verdict.HAND_BUILT_LABEL!r}, and the hold on a card's "
+            f"pull request, {check_before_merge.LABEL!r}. These are: "
             f"{', '.join(operator_only) or 'none'}. A second label no agent may "
             "apply is a second way past the front door, with nobody accountable "
             "for it"

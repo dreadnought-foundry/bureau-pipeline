@@ -85,6 +85,12 @@ set -e
 #     and merge_gate.py runs again with it, so it asks the Verifier's own
 #     scope rule at this head. No other wake reads the card, and a failed read
 #     writes no file, which holds and never fails the step.
+#     A `merge` on a card's own agent/* branch is asked about once more, by
+#     `check_before_merge.py gate`: where the card wears that module's label
+#     and no person has marked the pull request ready, the decision becomes a
+#     hold, and where who marked it cannot be read, a wait. Where the label cannot
+#     be read, only a card last seen with it waits; any other goes on, with a
+#     warning in the log. A set's members get the same answer (DRE-11687).
 #  4. Posts one carry note per content id when a verdict carried, and moves a
 #     card it parked for a code-owner review back to In Review once that
 #     review has landed.
@@ -583,6 +589,13 @@ set -e
 #   round has merged the base in, nothing is changed on both sides and the
 #   next evaluation merges as before. Off a declaration, each guarded point
 #   costs one read, and one evaluation reaches at most two.
+# DRE-11687 (2026-12-24). Some work must be tried by hand, or read by someone
+#   outside, before it merges. A draft is not a hold by itself: the sweep
+#   marks a dead build's draft ready, and a draft that could not be made left
+#   nothing in the way. So a card's label holds here, in a prelaunch repo and
+#   a live one, until a person's account marks the pull request ready. It is
+#   asked only once the gate has decided to merge, one Linear read and, for a
+#   labeled card, one GitHub read. The sweep then makes the draft.
 
 set -euo pipefail
 
@@ -1210,6 +1223,34 @@ if fix_lane_wait; then
 fi
 # Fail-closed on shape drift: no `decision=merge` line, no merge.
 DECISION=$(grep -m1 '^decision=' /tmp/gate-decision | cut -d= -f2-)
+
+# The check a person makes first (DRE-11687): one question, on a merge of a card's or a
+# repair's branch, before a set is answered and before the slot, the refresh or the merge.
+# It asks about the card whose build the branch is, and about every card on the pull
+# request's `Batch closes:` line. Only `answer=merge` goes on. `hold` is written over the
+# decision and takes the ordinary hold note below. Anything else, a question that died
+# included, waits.
+case "$DECISION:$BRANCH" in merge:agent/*|merge:repair/*)
+  CHECK_OWN=$CARD
+  case "$BRANCH" in repair/*) CHECK_OWN= ;; esac
+  python3 .bureau-pipeline/scripts/check_before_merge.py gate --card "$CHECK_OWN" \
+    --view-file /tmp/pr-view.json --repo "$REPO_FULL" --pr "$PR" \
+    --comments-file /tmp/comments.json --stage "${STAGE:-}" \
+    --compare-file /tmp/compare.json > /tmp/person-check.txt || true
+  CHECK_SAID=$(grep -m1 '^answer=' /tmp/person-check.txt | cut -d= -f2- || true)
+  if [ "$CHECK_SAID" != merge ]; then
+    [ "$CHECK_SAID" = hold ] || CHECK_SAID=wait
+    CHECK_WHY=$(reason_of /tmp/person-check.txt)
+    { printf 'decision=%s\nreason=%s\n' "$CHECK_SAID" \
+        "${CHECK_WHY:-whether a person must check this pull request first could not be asked (DRE-11687)}"
+      grep -vE '^(decision|reason|skipped_review)=' /tmp/gate-decision || true
+    } > /tmp/person-decision
+    mv /tmp/person-decision /tmp/gate-decision
+    echo "check before merge: the gate decided merge, and the answer is $CHECK_SAID"
+    cat /tmp/gate-decision
+    DECISION=$CHECK_SAID
+  fi ;;
+esac
 CM_LINE="waiting — decided $DECISION: $(reason_of /tmp/gate-decision)"
 
 # Asked about one member of a set (DRE-12939): the decision, and what `finish` needs.
@@ -1262,14 +1303,16 @@ fi
 # The slot given back on a stop (DRE-10712), before any arm runs: a hold, a
 # person's call or a conflict ends this pull request's turn, and so does
 # DRE-10733's red-main wait — a holder kept back by a red main cannot merge
-# until the repair has, and the repair cannot merge without the slot. Any
-# other wait keeps it. merge_slot.py frees it only when it names this pull
+# until the repair has, and the repair cannot merge without the slot. So does the
+# wait for a card whose label cannot be read (DRE-11687): it lasts as long as Linear
+# does. Any other wait keeps it. merge_slot.py frees it only when it names this pull
 # request, whatever its head, and answers `not-held` otherwise.
 if [ "$CURRENT_MAIN" = on ]; then
   GIVE_BACK=
   case "$DECISION" in
     hold|human|conflict) GIVE_BACK=$DECISION ;;
-    wait) if grep -q '^reason=main is red at ' /tmp/gate-decision; then GIVE_BACK=red-main; fi ;;
+    wait) if grep -q '^reason=main is red at ' /tmp/gate-decision; then GIVE_BACK=red-main
+          elif [ "${CHECK_SAID:-}" = wait ]; then GIVE_BACK=person-check; fi ;;
   esac
   if [ -n "$GIVE_BACK" ]; then
     GAVE=$(slot_release)
