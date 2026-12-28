@@ -112,6 +112,12 @@ def receipted(marker: str, *, card: str = PROPOSAL_CARD, proposal: str,
             "created_at": _linear_stamp(posted)}
 
 
+def typed(body: str) -> dict:
+    """A comment a person typed: no receipt."""
+    return {"body": body, "authored_by_pipeline": False,
+            "created_at": _linear_stamp(SIGNED_AT)}
+
+
 def _marker(tag, proposal, *, card=None, reason=None):
     return groomer.decision_comment(tag, groomer.proposal_id(proposal),
                                     card=card, reason=reason)
@@ -369,26 +375,28 @@ def test_unvouched_records_refuse_every_receipted_marker():
 
 
 # --------------------------------------------------------------------------
-# unchanged: the CEO's own Linear user
+# a comment with no receipt never asks for the key
 # --------------------------------------------------------------------------
-def test_the_ceos_own_marker_is_still_accepted_and_no_key_is_fetched(_console_key):
+def test_a_typed_approval_is_refused_and_no_key_is_fetched(_console_key):
     proposal = _proposal()
-    own = _decision(groomer.APPROVAL_TAG, proposal)
-    ops = FakeOps(comments=[_record(proposal), own], lanes=_lanes(proposal))
-    assert groomer.drain(ops, card=PROPOSAL_CARD)["moved"] == _batch_ids(proposal)
+    ops = FakeOps(comments=[_record(proposal), typed(_marker(groomer.APPROVAL_TAG, proposal))],
+                  lanes=_lanes(proposal))
+    with pytest.raises(groomer.NotApproved):
+        groomer.drain(ops, card=PROPOSAL_CARD)
+    assert ops.state_writes == []
     assert _console_key == []
 
 
-def test_the_ceos_own_marker_is_accepted_while_the_console_is_down(monkeypatch):
+def test_a_typed_decline_is_honoured_while_the_console_is_down(monkeypatch):
     def down(request, timeout=None):
-        raise AssertionError("the drain fetched a key for a marker with no receipt")
+        raise AssertionError("a key was fetched for a marker with no receipt")
     monkeypatch.setattr(console_receipt, "urlopen", down)
     monkeypatch.setattr(groomer, "_VERIFIER", None)
     proposal = _proposal()
-    ops = FakeOps(comments=[_record(proposal),
-                            _decision(groomer.APPROVAL_TAG, proposal)],
-                  lanes=_lanes(proposal))
-    assert groomer.drain(ops, card=PROPOSAL_CARD)["moved"] == _batch_ids(proposal)
+    records = groomer.vouch(
+        [_record(proposal), typed(_marker(groomer.DECLINE_TAG, proposal, reason="not now"))],
+        card=PROPOSAL_CARD)
+    assert "not now" in groomer.read_decisions(records)["problem"]
 
 
 # --------------------------------------------------------------------------

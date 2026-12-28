@@ -1014,8 +1014,11 @@ jobs:
           # read-only (Read/Glob/Grep/Write, no token that can write).
           # Pinned in tests/test_scheduled_claude_allowed_bots.py.
           allowed_bots: agent-bureau-bot,agent-bureau-bot-2,agent-bureau-bot-3,agent-bureau-bot-4,agent-bureau-qa-bot,github-actions
+          # The longest of these checks seen so far took 52 turns, so 40 failed
+          # runs that had their answer (tests/test_groom_verify_turns.py). A
+          # ceiling, not a target: the job's `timeout-minutes` is the real end.
           claude_args: |
-            --max-turns 40
+            --max-turns 100
             --model ${{ steps.model.outputs.model }}
             ${{ steps.model.outputs.effort_arg }}
             --allowedTools "Read,Glob,Grep,Write"

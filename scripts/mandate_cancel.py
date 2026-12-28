@@ -44,7 +44,8 @@ Read off the proposal card's one read, as the drain reads them: the CEO's
 decline of the whole proposal (`delegated_acts.declined`), the Intake hold
 (`intake_controls.hold`), his per-card decisions about this proposal
 (`groomer.per_card_markers`, the newest per card: `excluded` or `held`, and
-`added`, which the drain reads as his word the card is wanted) and his repo
+`added`, which the drain reads as his word the card is wanted; one typed
+without the console's receipt keeps the row too) and his repo
 switches (`groomer.held_repos`). A card a tally of this proposal already names
 is never canceled again from it. Then each remaining card is read once,
 `linear_ops.get_issue(<id>, fresh=True)`: it must still be in `Intake`, have
@@ -326,12 +327,19 @@ def _week_cards(all_tallies: list[Tally], initiative: str, now: datetime) -> set
             for card in t.cards.get(initiative, [])}
 
 
+#: Why a row stays when the addition naming it carries no receipt.
+TYPED_ADD_KEEPS = f"a typed `{groomer.ADD_TAG}` keeps it"
+
+
 def _newest_markers(records: list[dict], card: str, pid: str) -> dict[str, str]:
-    """The CEO's newest per-card decision about proposal `pid`, by card."""
+    """The newest per-card decision about proposal `pid`, by card: `excluded`,
+    `held`, `added`, or `kept` for an addition without the console's receipt,
+    which moves the card nowhere and still keeps it from being canceled."""
     out: dict[str, str] = {}
-    for marker in groomer.per_card_markers(records, card):
+    for marker in groomer.per_card_markers(records, card, typed_adds=True):
         if marker["proposal_id"] == pid:
-            out[marker["card"]] = marker["kind"]
+            typed_add = marker["kind"] == "added" and marker.get("typed")
+            out[marker["card"]] = "kept" if typed_add else marker["kind"]
     return out
 
 
@@ -455,6 +463,8 @@ def _cancel_pass(lops, card: str, records: list[dict], all_tallies: list[Tally],
             early[ident] = f"repo held: {row['repo']}"
         elif kind == "added":
             early[ident] = "the CEO added it"
+        elif kind == "kept":
+            early[ident] = TYPED_ADD_KEEPS
         elif ident in already:
             early[ident] = f"already canceled once from proposal {pid}"
         else:
@@ -724,6 +734,8 @@ def _what_the_ceo_did(records: list[dict], card: str, pid: str, row: dict,
         return f"repo held: {row['repo']}"
     if kind == "added":
         return "the CEO added it"
+    if kind == "kept":
+        return TYPED_ADD_KEEPS
     drained = _drained_record(records, pid)
     if drained is not None:
         for line in (drained.get("body") or "").splitlines():

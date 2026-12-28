@@ -49,6 +49,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 
 import groomer  # noqa: E402
+from signed_decisions import signed  # noqa: E402
 import sanitize_untrusted  # noqa: E402
 
 from test_groomer import CYCLES, GOLDEN, NOW, card  # noqa: E402
@@ -78,9 +79,9 @@ def decision(tag, pid, *, reason=None, card_id=None, by_pipeline=False):
     of one contract, and a test that types its own fixture proves the reader
     against a shape nothing writes.
     """
-    return {"body": groomer.decision_comment(tag, pid, card=card_id,
+    return signed({"body": groomer.decision_comment(tag, pid, card=card_id,
                                              reason=reason),
-            "authored_by_pipeline": by_pipeline}
+            "authored_by_pipeline": by_pipeline})
 
 
 def declined(pid, reason=REASON, **kw):

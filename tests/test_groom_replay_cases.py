@@ -37,6 +37,7 @@ os.environ.setdefault("LINEAR_API_KEY", "test-key")
 os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
 import groom_memory  # noqa: E402
+from signed_decisions import from_the_console, signed  # noqa: E402
 import groom_replay  # noqa: E402
 import groom_replay_cases as grc  # noqa: E402
 import groom_verify_agent  # noqa: E402
@@ -89,8 +90,8 @@ def proposal_comment(pid, planning=(), cancel=(), *, at="2026-10-20T13:00:00Z"):
 def said(kind, card, tail=None, *, at="2026-10-21T16:00:00Z", pid=P):
     """A person's per-card marker on a thread, as `comment_records` gives it."""
     rest = f" — {tail}" if tail else ""
-    return {"body": f"{groomer.MARK} {TAGS[kind]}: {pid} {card}{rest}",
-            "authored_by_pipeline": False, "created_at": at}
+    return signed({"body": f"{groomer.MARK} {TAGS[kind]}: {pid} {card}{rest}",
+            "authored_by_pipeline": False, "created_at": at})
 
 
 def row(card, decision="not-doing", *, at="2026-10-21T15:00:00Z", pid=P,
@@ -270,8 +271,8 @@ def test_a_card_removed_on_two_proposals_and_put_back_is_two_cases(tmp_path, cap
     thread = [proposal_comment(P, planning=[card], at="2026-10-01T13:00:00Z"),
               said("excluded", "DRE-401", "Already done", at="2026-10-01T16:00:00Z"),
               proposal_comment(P2, planning=[card], at="2026-10-08T13:00:00Z"),
-              said("held", "DRE-401", "after the release", pid=P2,
-                   at="2026-10-08T16:00:00Z"),
+              from_the_console(said("held", "DRE-401", "after the release",
+                                    pid=P2, at="2026-10-08T16:00:00Z")),
               said("added", "DRE-401", "ready now", pid=P2,
                    at="2026-10-09T16:00:00Z")]
     files = Files(tmp_path)
@@ -291,7 +292,8 @@ def test_two_removals_on_one_proposal_keep_the_newer(tmp_path, capsys):
     card = ("DRE-402", "portico", "portico: the card")
     thread = [proposal_comment(P, planning=[card]),
               said("excluded", "DRE-402", "first words", at="2026-10-21T16:00:00Z"),
-              said("held", "DRE-402", "second words", at="2026-10-21T17:00:00Z")]
+              from_the_console(said("held", "DRE-402", "second words",
+                                    at="2026-10-21T17:00:00Z"))]
     files = Files(tmp_path)
     files.build(inputs({STANDING: thread}), capsys)
     case = files.by_id()[f"{P}-DRE-402"]

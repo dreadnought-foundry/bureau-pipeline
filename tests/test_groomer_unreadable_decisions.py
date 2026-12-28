@@ -30,6 +30,7 @@ os.environ.setdefault("LINEAR_API_KEY", "test-key")
 os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
 import groomer  # noqa: E402
+from signed_decisions import from_the_console, signed  # noqa: E402
 
 from test_groomer import CYCLES, NOW  # noqa: E402
 from test_groom_verify import LANE, _args, _patch_build, planning  # noqa: E402
@@ -45,7 +46,7 @@ PID = "abc123abc123"
 def _said(line, *, by_pipeline=False, rest=""):
     """A decision typed by hand — the point of this card is the shapes the
     groomer's own writer never produces, so these are written out."""
-    return {"body": line + rest, "authored_by_pipeline": by_pipeline}
+    return signed({"body": line + rest, "authored_by_pipeline": by_pipeline})
 
 
 def _excluded(pid, tail, **kw):
@@ -85,7 +86,8 @@ def test_a_marker_that_names_a_card_is_honoured_for_it(tail, rest):
                                  "groom-added"])
 def test_every_per_card_marker_reads_a_reason_without_the_dash(tag):
     records = [_said(f"{groomer.MARK} groom-excluded: {PID} DRE-7"),
-               _said(f"{groomer.MARK} {tag}: {PID} DRE-7 because I said so")]
+               from_the_console(
+                   _said(f"{groomer.MARK} {tag}: {PID} DRE-7 because I said so"))]
     got = groomer.standing_decisions(records)
     assert ("DRE-7" in got["excluded"]) == (tag == "groom-excluded")
     assert ("DRE-7" in got["held"]) == (tag == "groom-held")

@@ -1136,7 +1136,7 @@ wrote none)`. The section is absent on a morning with none, so that page
 renders byte for byte as before, and `parse_proposal_comment` reads it back as
 `rewrite`, the first two cells load-bearing, with the fourth, the repo, read
 too (DRE-6667). Under the table one line, opening `To accept a draft:`, tells
-the CEO the exact marker to type, and what the drain does with the acceptance is
+the CEO what an acceptance needs, and what the drain does with it is
 [Accepting a Rewrite first draft](#accepting-a-rewrite-first-draft-dre-6667).
 
 **One draft per body, not one per morning.** After the proposal comment,
@@ -1212,7 +1212,8 @@ writes neither the proposal nor the `🧠 model-attempt:` receipt. The workflow'
 `dry_run` input is the same switch — the 2026-09-04 demonstration had no such
 thing, so it was run as an ordinary `--post`.
 
-To approve, the CEO comments on that card, with the marker opening the comment:
+To approve, the CEO presses Approve in the console, which writes the marker and
+its receipt on that card. The marker typed by hand approves nothing (DRE-13851):
 
 ```
 🧺 groom-approved: <proposal id>
@@ -1231,26 +1232,26 @@ batch that was right apart from two rows.
 | Marker | Written by | Shape |
 | -- | -- | -- |
 | `🧺 groom-proposal: <id>` | propose | unchanged |
-| `🧺 groom-approved: <id>` | the CEO (console or by hand) | unchanged |
+| `🧺 groom-approved: <id>` | the CEO, in the console: counts only with its receipt | unchanged |
 | `🧺 groom-declined: <id> — <reason>` | the CEO | reason required |
 | `🧺 groom-excluded: <id> DRE-N[ — <reason>]` | the CEO | per card — **Don't do**: held back from this drain, and never proposed again until `groom-added` names it (DRE-4966); with the tail `— move to Cancel`, on the next proposal's Cancel list instead (DRE-7826) |
 | `🧺 groom-held: <id> DRE-N[ — <reason>]` | the CEO (the console, DRE-4979/DRE-4980) | per card — **Hold**: held back from this drain exactly as an exclusion is; a later proposal may offer it again, ranked after every card never held (DRE-4966) — or, with the tail `— until DRE-M` or `— until YYYY-MM-DD`, not before that card is Done or that date has come (DRE-7826) |
-| `🧺 groom-added: <id> DRE-N[ — <reason>]` | the CEO | per card |
-| `🧺 groom-rewrite-accepted: <id> DRE-N` | the CEO, typed by hand on the standing card — the console offers no control for it; one that writes the marker is a later card in the console's repository, not in this epic | per card — accepts the draft the pipeline posted on card DRE-N, which the drain writes as its body before moving it to Planning (DRE-6667) |
+| `🧺 groom-added: <id> DRE-N[ — <reason>]` | the CEO, in the console: counts only with its receipt | per card |
+| `🧺 groom-rewrite-accepted: <id> DRE-N` | the CEO: counts only with the console's receipt — the console offers no control for it; one that writes the marker is a later card in the console's repository, not in this epic | per card — accepts the draft the pipeline posted on card DRE-N, which the drain writes as its body before moving it to Planning (DRE-6667) |
 | `🧺 groom-drained: <id>` + `moved: n · held back: n · added: n · cancelled: n · refused: n → Planning at <time PT>` + table | the drain | one per drain; `rewritten: n · ` follows `moved: n · ` only on a drain that wrote an accepted draft (DRE-6667) |
 | `🧺 groom-drain-refused: <id> — <reason>` | the drain | one per refusal |
 | `🧺 groom-cancelled: <id> — <reason>` | the drain, on the card it cancels | one per cancelled card, written before the card moves to `Canceled` |
 | `🧺 groom-rewritten: <id> from draft <draft id>` + `## Body before the rewrite` | the drain, on the card whose accepted draft it writes | one per rewritten card, written before its description changes; carries the old body verbatim (DRE-6667) |
 | `🧺 groom-moved: <id> — <verdict> · <from> → <to> · by <writer> · record on <batch card>` | the drain, on the card it moves | one per card moved into `Planning`, written before its lane changes; `<verdict>` is `position <n> of <m> on the approved Planning list` or `added by the CEO, no position`, `<writer>` is `the drain`, and `<batch card>` is the card the proposal record stands on (DRE-3326). A note written before DRE-8619 may name the groom queue's release as its writer, with the card's place in that queue; the parser still reads it |
 | `🧺 groom-hold-repo: <slug>` | the CEO (console or by hand) | not bound to a proposal id; newest marker per slug wins; pipeline-authored ignored |
-| `🧺 groom-release-repo: <slug>` | the CEO (console or by hand) | same |
+| `🧺 groom-release-repo: <slug>` | the CEO, in the console: counts only with its receipt | same |
 
 `<id>` is the proposal id the approval names, and a decision naming any other
 batch says nothing about the approved one.
 
 **A per-card marker is read for the first card its line names (DRE-6642).** The
-shape above is the one the console writes. A marker typed by hand is honored
-for the first `DRE-N` on its first line, and everything after that card on the
+shape above is the one the console writes. A marker typed by hand — one
+that may be, below — is honored for the first `DRE-N` on its first line, and everything after that card on the
 line is the reason — after an em dash, a hyphen, a colon or nothing at all — so
 `🧺 groom-excluded: <id> DRE-1234 already done` excludes DRE-1234 with the
 reason `already done`. A reason on a second line is prose, and the card on the
@@ -1276,6 +1277,15 @@ before a reason is the em dash: `—`, not `-`.
 Linear identity is ignored and named in the record, exactly as a self-written
 approval is refused. A marker the proposer can write is a credential the
 proposer can mint, so it decides nothing (DRE-2721).
+
+**What makes something happen needs the console's receipt (DRE-13851).** An
+approval, an addition, an accepted rewrite and a repo switched back on count
+only with the receipt described below, whoever wrote the comment. A decline, an
+exclusion, a hold and a repo switched off only stop something, so a person may
+type them. A typed exclusion ending `move to Cancel` is read as a plain
+exclusion, and a typed hold never lifts an exclusion or a hold on a condition.
+A typed addition moves nothing, but it keeps a card on the Cancel list from
+being canceled. And a list is a proposal only when the pipeline posted it.
 
 **Unless the console signed it (DRE-3754).** The console holds only the fleet's
 Linear key, so a decision a signed-in owner makes there is authored by the
@@ -1378,8 +1388,9 @@ batch and says so only in a workflow log is a stall with an alibi.
   batch's approval. The refusal prints the date the pen was closed and how big
   the approved batch behind it was (DRE-3035, `docs/backlog-cutover.md`);
 - **no approval** — nothing leaves Intake;
-- **an approval written by the pipeline's own Linear identity** — the proposer
-  cannot approve its own proposal;
+- **an approval with no console receipt that holds** — whoever wrote it, the
+  pipeline's own Linear identity included: the proposer cannot approve its own
+  proposal;
 - **the newest decision is a decline** — `🧺 groom-declined: <id> — <reason>`,
   and the refusal quotes the reason;
 - **an approval naming a batch with no record** — the id it names is on no
@@ -1515,19 +1526,17 @@ CEO to accept. The acceptance is one comment per card on the standing card:
 🧺 groom-rewrite-accepted: <id> DRE-N
 ```
 
-**How the CEO writes it.** The CEO types it by hand on the standing card,
-exactly as `groom-added` and `groom-excluded` can be typed, because the
-console offers no control for it — DRE-6645 adds Not doing, Move to Cancel,
-Hold until and Agree, and no accept. A console control that writes the marker
-is a later card in the console's repository, not in this epic. The page says
-what to type twice: a clause on the "To say more than yes" line, with the
-proposal id filled in, and a `To accept a draft:` line under the Rewrite
-first table, rendered only when the table is.
+**How the CEO writes it.** In the console, once it can: an acceptance counts
+only with the console's receipt, so a typed one accepts nothing and is named in
+the record (DRE-13851). Today the console offers no control for it — DRE-6645
+adds Not doing, Move to Cancel, Hold until and Agree, and no accept — so no
+draft can be accepted until a later card in the console's repository adds one.
+The page says so twice: on the "To say more than yes" line, and in a
+`To accept a draft:` line under the Rewrite first table, rendered only when the
+table is.
 
-**Who may write it.** It is honored on the same terms as every per-card
-marker: a person's own Linear account, or the console's key with a receipt
-that verifies, never the pipeline's key without one, and only for the
-approved batch. `read_decisions` returns it under `rewritten`, and the newest
+**Who may write it.** It is honored on the same terms as an approval: with a
+console receipt that verifies, and only for the approved batch. `read_decisions` returns it under `rewritten`, and the newest
 marker about a card still wins between this one and the others.
 
 **What the drain does with it.** For each accepted card on the record's
@@ -1871,8 +1880,8 @@ Two halves, and they come from different places:
 
 A decline is **answered once**. It is skipped when it is older than the newest
 `🧺 groom-proposal:` on the card (that proposal already answered it), when the
-card carries a `🧺 groom-approved:` for the same batch (you settled it with a
-yes), when it was written by the pipeline's own Linear identity, or when it
+card carries a signed `🧺 groom-approved:` for the same batch (you settled it
+with a yes), when it was written by the pipeline's own Linear identity, or when it
 carries no reason. With nothing to answer the proposal renders **byte for byte**
 as it did before this existed, and posting stays idempotent either way — the
 paragraph sits below the `🧺 groom-proposal: <id>` marker line, and the id still

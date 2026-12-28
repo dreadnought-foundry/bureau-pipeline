@@ -36,6 +36,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
 import bureau_read  # noqa: E402
 import groom_judgement  # noqa: E402
+from signed_decisions import from_the_console, signed  # noqa: E402
 import groom_verify  # noqa: E402
 import groomer  # noqa: E402
 
@@ -349,8 +350,9 @@ def test_the_recorded_cancel_row_carries_the_decision_as_its_proof(monkeypatch):
 
 def test_a_cancel_off_a_thread_marker_names_no_actor_it_does_not_have(
         monkeypatch):
-    thread = [said(groomer.EXCLUDE_TAG, "DRE-112", "move to Cancel",
-                   at="2026-09-04T18:00:00Z", pid="a4f198411b02")]
+    thread = [from_the_console(
+        said(groomer.EXCLUDE_TAG, "DRE-112", "move to Cancel",
+             at="2026-09-04T18:00:00Z", pid="a4f198411b02"))]
     after = build(monkeypatch, threads={EARLIER: thread})
     [dead] = cancel(after)
     assert dead["reason"] == recorded_reason("2026-09-04", "a4f198411b02",
@@ -373,8 +375,8 @@ def test_approving_the_proposal_cancels_the_card_with_that_reason(monkeypatch):
     after = build(monkeypatch, rows=[row("DRE-112", "cancel")])
     ops = FakeOps(comments=[
         {"body": groomer.proposal_comment(after), "authored_by_pipeline": True},
-        {"body": groomer.approval_comment(after["id"]),
-         "authored_by_pipeline": False}])
+        signed({"body": groomer.approval_comment(after["id"]),
+         "authored_by_pipeline": False})])
     groomer.drain(ops, card=DRAIN_CARD)
     assert ("DRE-112", "Canceled") in ops.state_writes
     assert ("DRE-112", groomer.cancelled_note(after["id"], recorded_reason())) \

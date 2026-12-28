@@ -40,6 +40,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
 import bureau_read  # noqa: E402
 import groomer  # noqa: E402
+from signed_decisions import from_the_console, signed  # noqa: E402
 import groom_scorecard  # noqa: E402
 import linear_ops  # noqa: E402
 
@@ -67,16 +68,17 @@ def said(tag, pid, card_id=None, tail=None, *, at="2026-10-13T16:00:00Z",
     """A marker typed on the thread, as `comment_records` returns it."""
     named = f" {card_id}" if card_id else ""
     rest = f" — {tail}" if tail else ""
-    return {"body": f"{groomer.MARK} {tag}: {pid}{named}{rest}",
-            "authored_by_pipeline": by_pipeline, "created_at": at}
+    return signed({"body": f"{groomer.MARK} {tag}: {pid}{named}{rest}",
+            "authored_by_pipeline": by_pipeline, "created_at": at})
 
 
 def week_thread():
     """The fixture's week as the thread carries it: its proposals and drained
-    records copied whole, and each marker's first line as a person's comment
+    records copied whole, and each marker's first line as the console wrote it
     (the shape `tests/test_groomer_memory.py` rebuilds them in)."""
-    markers = [said(TAGS[m["kind"]], m["proposal_id"], m["card"], m["tail"],
-                    at=m["created_at"]) for m in WEEK["markers"][CARD]]
+    markers = [from_the_console(
+        said(TAGS[m["kind"]], m["proposal_id"], m["card"], m["tail"],
+             at=m["created_at"])) for m in WEEK["markers"][CARD]]
     return sorted([dict(r) for r in WEEK["thread"]] + markers,
                   key=lambda r: r["created_at"])
 

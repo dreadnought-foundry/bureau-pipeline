@@ -207,7 +207,7 @@ def read_thread(records: list[dict], standing_card: str) -> dict:
         for tag, ids in ((groomer.DECLINE_TAG, declined),
                          (groomer.APPROVAL_TAG, approved)):
             match = groomer.decision_match(tag, body)
-            if match:
+            if match and groomer.counts(tag, record):
                 ids.add(match.group(1))
     return {"proposals": list(proposals.values()), "drained": drained,
             "declined": declined, "approved": approved,

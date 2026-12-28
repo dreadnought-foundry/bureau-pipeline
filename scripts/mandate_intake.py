@@ -50,8 +50,9 @@ From that one read of the thread it takes everything the drain takes:
   nothing moves from that proposal, every row says why, and the step still
   exits 0. So a shadow `would move` is only ever a row a live pass would move.
 
-A marker the pipeline's own identity wrote decides nothing (`groomer._decides`,
-inside each of those readers). While `INTAKE_HOLD` is set the pass prints the
+A marker the pipeline's own identity wrote decides nothing, and one that makes
+something happen needs the console's receipt (`groomer.counts`, inside each of
+those readers). While `INTAKE_HOLD` is set the pass prints the
 hold's one notice line (`intake_controls.notice`) and moves nothing, as the
 drain does.
 
@@ -194,11 +195,13 @@ def _labels(issue: dict | None) -> set[str]:
 
 
 def newest_intake_proposal(records: list[dict]) -> dict | None:
-    """The newest proposal on the thread whose lane is `Intake`, parsed by the
-    drain's own reader, or None. A proposal for any other lane is skipped
-    however new it is."""
+    """The newest proposal the pipeline posted on the thread whose lane is
+    `Intake`, parsed by the drain's own reader, or None. A proposal for any
+    other lane is skipped however new it is."""
     newest = None
     for record in records or ():
+        if not record.get("authored_by_pipeline"):
+            continue
         parsed = groomer.parse_proposal_comment(record.get("body"))
         if parsed and parsed["lane"] == INTAKE:
             newest = parsed["id"]

@@ -4,9 +4,9 @@
 
 Ranked by the rules only (judgement off) — priority, creation date, file collisions and blocker relations, and nothing about what we are already doing.
 
-**To approve:** comment `🧺 groom-approved: 4958b42802b5` on this card. Approval moves the Planning list to Planning and the Cancel list to Canceled. Anything else — including a comment that mentions the marker — leaves both lists where they are.
+**To approve:** press Approve in the console. Approval moves the Planning list to Planning and the Cancel list to Canceled. Anything else — a comment typed on this card included — leaves both lists where they are.
 
-**To say more than yes:** `🧺 groom-declined: 4958b42802b5 — <reason>` declines the batch (the reason is required); `🧺 groom-excluded: 4958b42802b5 DRE-N` keeps a card on either list in Intake and out of every later proposal (don't do); `🧺 groom-held: 4958b42802b5 DRE-N` keeps it in Intake and ranks it last next time (hold); `🧺 groom-added: 4958b42802b5 DRE-N` pulls one in, after the batch; `🧺 groom-rewrite-accepted: 4958b42802b5 DRE-N` accepts the draft posted on card DRE-N and sends it to Planning with the new body. One comment each, and the newest one about a card wins.
+**To say more than yes:** `🧺 groom-declined: 4958b42802b5 — <reason>` declines the batch (the reason is required); `🧺 groom-excluded: 4958b42802b5 DRE-N` keeps a card on either list in Intake and out of every later proposal (don't do); `🧺 groom-held: 4958b42802b5 DRE-N` keeps it in Intake and ranks it last next time (hold). One comment each, and the newest one about a card wins. Pulling a card in after the batch (`groom-added`) and accepting a draft (`groom-rewrite-accepted`) count only with the console's receipt.
 
 ## The population
 

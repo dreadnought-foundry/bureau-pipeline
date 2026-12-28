@@ -86,6 +86,12 @@ DONE = "Done"
 GONE = ("Canceled", "Duplicate")
 
 
+def asks_to_cancel(tail: str | None) -> bool:
+    """Does an exclusion's tail ask for the next proposal's Cancel list?"""
+    return (_SEPARATOR.sub("", tail or "").strip().casefold()
+            == CANCEL_TAIL.casefold())
+
+
 def standing_cards(current: str | None) -> tuple[str, ...]:
     """`STANDING_CARDS`, then `current` when it is not already in it."""
     if current and current not in STANDING_CARDS:
@@ -120,10 +126,14 @@ def all_decisions(rows: list[dict], markers: list[dict], *, reasons,
     are one decision, carrying the row's reason. Sorted by `recorded_at`,
     then card number, with a row after a marker on an exact tie — so a
     card's decisions are oldest first, and its last is `remembered`'s.
+
+    A `typed` hold — one without the console's receipt — is dropped after a
+    decision that took the card off the offer, a hold on a condition included:
+    it would put the card back.
     """
     labels = _labels(reasons)
     keys = {label: key for key, label in labels.items()}
-    candidates: list[tuple[datetime, int, int, dict]] = []
+    candidates: list[tuple[datetime, int, int, dict, bool]] = []
 
     read = door_problem is None
     records = [_from_row(r, labels) for r in rows] if read else []
@@ -146,13 +156,21 @@ def all_decisions(rows: list[dict], markers: list[dict], *, reasons,
             continue
         else:
             decision["source"] = "thread"
-        candidates.append((at, 0, index, decision))
+        candidates.append((at, 0, index, decision, bool(raw.get("typed"))))
 
     for index, decision in enumerate(records):
-        candidates.append((_instant(decision["recorded_at"]), 1, index, decision))
+        candidates.append((_instant(decision["recorded_at"]), 1, index, decision, False))
 
     candidates.sort(key=lambda c: (c[0], _card_sort_key(c[3]["card"]), c[1], c[2]))
-    return [candidate[3] for candidate in candidates]
+    out, last = [], {}   # last: is the card off the offer by its newest decision
+    for *_, decision, typed in candidates:
+        if typed and last.get(decision["card"], False):
+            continue
+        last[decision["card"]] = (
+            decision["decision"] in ("not-doing", "cancel")
+            or bool(decision["hold_until_card"] or decision["hold_until_date"]))
+        out.append(decision)
+    return out
 
 
 def standing(remembered: dict[str, dict], *, today: str,
@@ -264,7 +282,7 @@ def _from_marker(marker: dict, keys: dict[str, str]) -> dict | None:
     tail = _SEPARATOR.sub("", marker.get("tail") or "").strip() or None
     fields = {"decision": "not-doing", "reason_label": tail}
     if kind == "excluded":
-        if tail and tail.casefold() == CANCEL_TAIL.casefold():
+        if asks_to_cancel(tail):
             fields = {"decision": "cancel", "reason_label": None}
         elif tail in keys:
             fields["reason"] = keys[tail]

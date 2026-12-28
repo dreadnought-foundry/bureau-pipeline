@@ -44,6 +44,7 @@ os.environ.setdefault("LINEAR_API_KEY", "test-key")
 os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
 import groomer  # noqa: E402
+from signed_decisions import signed  # noqa: E402
 import linear_ops  # noqa: E402
 
 from test_groomer_population import CYCLES, card  # noqa: E402
@@ -118,9 +119,9 @@ def _decision(tag, proposal, *, card=None, reason=None, by_pipeline=False):
     of one contract, and a test that types its own fixture proves the reader
     against a shape nothing writes.
     """
-    return {"body": groomer.decision_comment(
+    return signed({"body": groomer.decision_comment(
                 tag, groomer.proposal_id(proposal), card=card, reason=reason),
-            "authored_by_pipeline": by_pipeline}
+            "authored_by_pipeline": by_pipeline})
 
 
 def _thread(proposal, *decisions):
@@ -349,7 +350,7 @@ def test_a_decision_naming_another_batch_is_never_honoured():
     other = groomer.decision_comment(
         groomer.EXCLUDE_TAG, "0" * 12, card=_batch_ids(proposal)[0])
     ops = FakeOps(comments=_thread(proposal) +
-                  [{"body": other, "authored_by_pipeline": False}],
+                  [signed({"body": other, "authored_by_pipeline": False})],
                   lanes=_lanes(proposal))
     result = groomer.drain(ops, card=PROPOSAL_CARD)
     assert result["moved"] == _batch_ids(proposal)
@@ -551,9 +552,9 @@ def _refusals(proposal):
                                 by_pipeline=True)],
             lanes=_lanes(proposal)),
         "no record": FakeOps(
-            comments=[{"body": groomer.decision_comment(
+            comments=[signed({"body": groomer.decision_comment(
                            groomer.APPROVAL_TAG, "0" * 12),
-                       "authored_by_pipeline": False}],
+                       "authored_by_pipeline": False})],
             lanes=_lanes(proposal)),
         "a cycle Linear does not carry": FakeOps(
             comments=_thread(proposal), lanes=_lanes(proposal), cycles=[]),

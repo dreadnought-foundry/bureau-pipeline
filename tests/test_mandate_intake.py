@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import decided_for_you  # noqa: E402
 import delegated_acts  # noqa: E402
+from signed_decisions import signed  # noqa: E402
 import door_reads  # noqa: E402
 import epic_initiative  # noqa: E402
 import groom_memory  # noqa: E402
@@ -73,7 +74,7 @@ def proposal_body(rows, *, pid: str = PID, lane: str = "Intake",
 
 
 def decider(body: str, at: str) -> dict:
-    return {"body": body, "authored_by_pipeline": False, "created_at": at}
+    return signed({"body": body, "authored_by_pipeline": False, "created_at": at})
 
 
 def fleet(body: str, at: str) -> dict:

@@ -42,6 +42,7 @@ os.environ.setdefault("LINEAR_API_KEY", "test-key")
 os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
 import groomer  # noqa: E402
+from signed_decisions import signed  # noqa: E402
 import lane_contract  # noqa: E402
 import ready_lane_writers  # noqa: E402
 
@@ -105,9 +106,9 @@ def _record(proposal):
 
 
 def _decision(tag, proposal, *, card=None, reason=None, by_pipeline=False):
-    return {"body": groomer.decision_comment(
+    return signed({"body": groomer.decision_comment(
                 tag, groomer.proposal_id(proposal), card=card, reason=reason),
-            "authored_by_pipeline": by_pipeline}
+            "authored_by_pipeline": by_pipeline})
 
 
 def _thread(proposal, *decisions):

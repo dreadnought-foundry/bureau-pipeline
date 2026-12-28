@@ -57,6 +57,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 
 import groom_context  # noqa: E402
+from signed_decisions import signed  # noqa: E402
 import groom_judgement  # noqa: E402
 import groomer  # noqa: E402
 
@@ -82,8 +83,8 @@ def switch(tag, slug, *, by_pipeline=False):
     the shape IS `🧺 <tag>: <slug>`, and typing it here is the same act the
     console's writer performs.
     """
-    return {"body": f"{groomer.MARK} {tag}: {slug}",
-            "authored_by_pipeline": by_pipeline}
+    return signed({"body": f"{groomer.MARK} {tag}: {slug}",
+            "authored_by_pipeline": by_pipeline})
 
 
 def held(slug=HELD, **kw):
@@ -485,8 +486,8 @@ def _drain_fixture(*, holds=(), by_pipeline=False):
     built = proposal(cards, holds=(), capacity=4)
     thread = [{"body": groomer.proposal_comment(built),
                "authored_by_pipeline": True},
-              {"body": groomer.approval_comment(built["id"]),
-               "authored_by_pipeline": False}]
+              signed({"body": groomer.approval_comment(built["id"]),
+               "authored_by_pipeline": False})]
     thread += [held(slug, by_pipeline=by_pipeline) for slug in holds]
     lanes = {c["identifier"]: "Intake" for c in cards}
     return built, FakeOps(thread, lanes=lanes)
@@ -549,6 +550,7 @@ def test_the_self_approval_refusal_is_unchanged_by_the_switch():
     nothing about it: an approval the pipeline wrote is still no approval."""
     built, ops = _drain_fixture(holds=[HELD])
     ops.comments[1]["authored_by_pipeline"] = True
+    ops.comments[1].pop("vouched_by")
     with pytest.raises(groomer.NotApproved):
         groomer.drain(ops, card=PROPOSAL_CARD)
     assert ops.state_writes == []
