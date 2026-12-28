@@ -866,6 +866,22 @@ def test_replay_skips_another_lanes_proposal_and_one_outside_the_window(
     assert "DRE-301" not in body and "DRE-401" not in body
 
 
+def test_replay_reads_only_a_list_the_pipeline_posted(
+        mandates, standing, monkeypatch, capsys):
+    """A list a person pasted moves nothing live, so the replay counts none of
+    its rows — nor lets it stand in for the posted list with the same id."""
+    mandates({"DRE-101": LOOPS, "DRE-301": LOOPS}, SIGNED)
+    monkeypatch.setattr(door_reads, "linear_lane_history", history({}))
+    lops = FakeLops({CARD: [
+        decider(proposal_body([("DRE-301", REPO)]), "2026-11-20T17:00:00Z"),
+        proposal([("DRE-101", REPO)]),
+    ]}, {})
+    replay(lops, capsys)
+    (body,) = posted(lops)
+    assert "read 1 proposals and 1 rows" in body.splitlines()[0]
+    assert "DRE-101" in body and "DRE-301" not in body
+
+
 def test_replay_says_unknown_when_the_consoles_record_is_newer_than_the_proposal(
         mandates, standing, monkeypatch, capsys):
     """The console keeps one record per initiative, its newest press
