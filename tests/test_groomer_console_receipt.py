@@ -133,6 +133,17 @@ def test_a_receipted_approval_on_the_fleet_identity_drains_the_batch():
     assert result["moved"] == _batch_ids(proposal)
 
 
+def test_the_line_for_an_honored_receipt_names_the_card_and_the_time(capsys):
+    proposal = _proposal()
+    ops = FakeOps(comments=[_record(proposal), _approval(proposal)],
+                  lanes=_lanes(proposal))
+    groomer.drain(ops, card=PROPOSAL_CARD)
+    out, err = capsys.readouterr()
+    assert f"on {PROPOSAL_CARD} is honoured" in err
+    assert f"signed {_iso(SIGNED_AT)}" in err
+    assert USER not in out + err
+
+
 def test_a_receipted_decline_on_the_fleet_identity_refuses_with_the_ceos_reason():
     proposal = _proposal()
     pid = groomer.proposal_id(proposal)
