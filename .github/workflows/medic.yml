@@ -1779,7 +1779,7 @@ jobs:
           BUREAU_READ_AUDIENCE: ${{ vars.BUREAU_READ_AUDIENCE }}
         run: |
           python3 .bureau-pipeline/scripts/read_token_broker.py start --state-file "$RUNNER_TEMP/read-token-broker.json"
-          python3 - "$RUNNER_TEMP/read-token-broker.json" <<'PY'
+          python3 -I - "$RUNNER_TEMP/read-token-broker.json" <<'PY'
           import json, os, sys
           state = json.load(open(sys.argv[1], encoding="utf-8"))
           print(f"::add-mask::{state['secret']}", flush=True)
@@ -2085,7 +2085,7 @@ jobs:
             elif [ -z "$FOUND" ] && [ "$TRIGGER_EVENT" = pull_request ] && [[ "$HEAD_BRANCH" == agent/* ]]; then
               CLOSED=unread
               if HEAD_PRS=$(gh pr list --repo "$REPO" --head "$HEAD_BRANCH" --state closed --json state,isCrossRepository); then
-                CLOSED=$(printf '%s' "$HEAD_PRS" | python3 -c 'import json, sys; rows = json.load(sys.stdin); said = [p.get("isCrossRepository") for p in rows]; print(sum(p["state"] == "CLOSED" and not s for p, s in zip(rows, said)) if all(isinstance(s, bool) for s in said) else "unread")') || CLOSED=unread
+                CLOSED=$(printf '%s' "$HEAD_PRS" | python3 -I -c 'import json, sys; rows = json.load(sys.stdin); said = [p.get("isCrossRepository") for p in rows]; print(sum(p["state"] == "CLOSED" and not s for p, s in zip(rows, said)) if all(isinstance(s, bool) for s in said) else "unread")') || CLOSED=unread
               fi
               echo "gh pr list --head ${HEAD_BRANCH} --state closed counted ${CLOSED} pull request(s) closed without merging"
               if [ "$CLOSED" = 0 ]; then
@@ -2735,7 +2735,7 @@ jobs:
           MOVED=false
           RENDERED=true
           HOUSEKEEPING=false
-          HOUSEKEEPING_LANE=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import planning_escalation; print(planning_escalation.HOUSEKEEPING_LANE)')
+          HOUSEKEEPING_LANE=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import planning_escalation; print(planning_escalation.HOUSEKEEPING_LANE)')
           LANE="Green Light"
           if BROKEN=$(python3 .bureau-pipeline/scripts/medic_next_step.py screen --file .bureau-pipeline/medic-question.json --choices-file .bureau-pipeline/medic-question-choices.json); then
             {

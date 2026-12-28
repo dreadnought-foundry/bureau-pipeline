@@ -332,7 +332,7 @@ jobs:
           # Fail closed: a classifier that cannot answer is not innocence.
           DEATH_CLASS=$(python3 .bureau-pipeline/scripts/check_agent_result.py classify "$EXEC_FILE" 2>/dev/null || echo api_death)
           export EXEC_FILE DEATH_CLASS
-          python3 <<'PY'
+          python3 -I - <<'PY'
           import os
           import pathlib
           import sys

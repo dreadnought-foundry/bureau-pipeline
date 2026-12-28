@@ -396,7 +396,7 @@ def test_only_one_that_counts_holds_the_line(tmp_path, text):
     [run] = [s["run"] for s in steps("model-adoption.yml")
              if text in str(s.get("run")) and "open-prs.json" in s["run"]]
     assert re.search(r"--json \S*isCrossRepository", run)
-    script = re.search(r"python3 <<'PY'\n(.*?)\nPY", run, re.S)[1]
+    script = re.search(r"python3 -I - <<'PY'\n(.*?)\nPY", run, re.S)[1]
     from claude_code_pin import PR_TITLE_PREFIX
     from model_adoption_actions import fallback_branch
 
@@ -404,7 +404,8 @@ def test_only_one_that_counts_holds_the_line(tmp_path, text):
         (tmp_path / "open-prs.json").write_text(json.dumps(
             [row(9, said, title=PR_TITLE_PREFIX + " x", headRefName=fallback_branch("x"))]))
         (tmp_path / "out").write_text("")
-        subprocess.run([sys.executable, "-c", script], cwd=ROOT, check=True, capture_output=True,
+        subprocess.run([sys.executable, "-I", "-"], input=script, text=True, cwd=ROOT, check=True,
+                       capture_output=True,
                        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "TITLE": "t",
                             "GITHUB_OUTPUT": str(tmp_path / "out")})
         return (tmp_path / "out").read_text().strip()

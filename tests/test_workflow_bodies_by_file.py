@@ -78,7 +78,7 @@ else
 fi
 ''',
     BOUND: r'''EPIC="${{ github.event.client_payload.identifier }}"
-HOW=$(PYTHONPATH=.bureau-pipeline/scripts python3 -c 'import plan_critic; print(plan_critic.REAPPROVE_HOW)')
+HOW=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import plan_critic; print(plan_critic.REAPPROVE_HOW)')
 SUMMARY="${{ runner.temp }}/post-replan-summary.md"
 if [ -s "$SUMMARY" ]; then
   CHANGED="What the re-plan changed: $(cat "$SUMMARY")"

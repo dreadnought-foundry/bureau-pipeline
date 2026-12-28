@@ -1567,7 +1567,7 @@ jobs:
         continue-on-error: true
         run: |
           python3 .bureau-pipeline/scripts/read_token_broker.py start --state-file "$RUNNER_TEMP/read-token-broker.json"
-          python3 - "$RUNNER_TEMP/read-token-broker.json" <<'PY'
+          python3 -I - "$RUNNER_TEMP/read-token-broker.json" <<'PY'
           import json, os, sys
           state = json.load(open(sys.argv[1], encoding="utf-8"))
           print(f"::add-mask::{state['secret']}", flush=True)
@@ -2776,7 +2776,7 @@ jobs:
             RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             python3 .bureau-pipeline/scripts/linear_ops.py comment "$EPIC" \
               "🪦 planner died with API/model error (is_error) on $MODEL_USED — the medic rerun will switch to the alternate model.$([ -n "$RUN_URL" ] && echo " Run: $RUN_URL")
-            $(python3 -c "import sys; sys.path.insert(0, '.bureau-pipeline/scripts'); import model_fallback as m; print(m.error_marker('$MODEL_USED'))")"
+            $(python3 -I -c "import sys; sys.path.insert(0, '.bureau-pipeline/scripts'); import model_fallback as m; print(m.error_marker('$MODEL_USED'))")"
           elif [ "$DEATH_CLASS" = "turn_exhaustion" ]; then
             # Deliberately NO model-error: marker — see the DRE-2312 note above.
             RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
@@ -4173,7 +4173,7 @@ jobs:
           NOTE: ${{ steps.pre2.outputs.note || steps.pre1.outputs.note }}
         run: |
           EPIC="${{ github.event.client_payload.identifier }}"
-          HOW=$(PYTHONPATH=.bureau-pipeline/scripts python3 -c 'import plan_critic; print(plan_critic.REAPPROVE_HOW)')
+          HOW=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import plan_critic; print(plan_critic.REAPPROVE_HOW)')
           if [ -z "$NOTE" ]; then NOTE="The first critic's finding this round: ${FINDING}."; fi
           if python3 .bureau-pipeline/scripts/plan_bound.py exit "$EPIC" --stage pre \
                --repo "$GITHUB_REPOSITORY"; then
@@ -4847,8 +4847,9 @@ jobs:
           fi
           python3 .bureau-pipeline/scripts/linear_ops.py dump-comments "$EPIC" \
             --with-authors > "$THREAD"
-          PRE_WORD=$(PYTHONPATH=.bureau-pipeline/scripts python3 -c '
+          PRE_WORD=$(python3 -I -c '
           import json, sys
+          sys.path.insert(0, ".bureau-pipeline/scripts")
           import plan_critic as pc
           rows = [r for r in pc.parse_markers(json.load(open(sys.argv[1])))
                   if r["stage"] == pc.STAGE_PRE]
@@ -4938,8 +4939,8 @@ jobs:
           NO_RESULTS: ${{ steps.post1.outputs.no_results }}
         run: |
           EPIC="${{ github.event.client_payload.identifier }}"
-          MAX=$(PYTHONPATH=.bureau-pipeline/scripts python3 -c 'import plan_critic; print(plan_critic.MAX_ROUNDS)')
-          HOW=$(PYTHONPATH=.bureau-pipeline/scripts python3 -c 'import plan_critic; print(plan_critic.REAPPROVE_HOW)')
+          MAX=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import plan_critic; print(plan_critic.MAX_ROUNDS)')
+          HOW=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import plan_critic; print(plan_critic.REAPPROVE_HOW)')
           case "$NO_RESULTS" in ''|*[!0-9]*) NO_RESULTS="$MAX";; esac
           if [ "$NO_RESULTS" -lt "$MAX" ]; then
             if python3 .bureau-pipeline/scripts/review_rerun.py dispatch \
@@ -5043,7 +5044,7 @@ jobs:
             echo "no published source: the portal checkout did not run or did not succeed (outcome: ${CHECKOUT:-skipped}) — the artifact is written fresh"
           else
             PAGE=$(python3 .bureau-pipeline/scripts/plan_artifact.py path "$EPIC") || PAGE=""
-            NAME=$(PYTHONPATH=.bureau-pipeline/scripts python3 -c 'import plan_artifact; print(plan_artifact.SOURCE_NAME)') || NAME=""
+            NAME=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import plan_artifact; print(plan_artifact.SOURCE_NAME)') || NAME=""
             SRC=".plan-portal/$(dirname "$PAGE")/$NAME"
             if [ -n "$PAGE" ] && [ -n "$NAME" ] && [ -f "$SRC" ] && cp "$SRC" "$ART"; then
               echo "published source found at $SRC — the re-plan revises it"
@@ -5474,7 +5475,7 @@ jobs:
           else
             WHY="The re-plan finished, but ${FAILED}.${BOUNCED}"
           fi
-          HOW=$(PYTHONPATH=.bureau-pipeline/scripts python3 -c 'import plan_critic; print(plan_critic.REAPPROVE_HOW)')
+          HOW=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import plan_critic; print(plan_critic.REAPPROVE_HOW)')
           if python3 .bureau-pipeline/scripts/plan_bound.py exit "$EPIC" --stage post \
                --repo "$GITHUB_REPOSITORY"; then
             exit 0   # the exit asked the CEO a question or granted the planner a rewrite — nothing to park
@@ -5705,7 +5706,7 @@ jobs:
           REPLAN_OUTCOME: ${{ steps.postreplan_done.outputs.outcome || steps.postreplan.outcome }}
         run: |
           EPIC="${{ github.event.client_payload.identifier }}"
-          HOW=$(PYTHONPATH=.bureau-pipeline/scripts python3 -c 'import plan_critic; print(plan_critic.REAPPROVE_HOW)')
+          HOW=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import plan_critic; print(plan_critic.REAPPROVE_HOW)')
           SUMMARY="${{ runner.temp }}/post-replan-summary.md"
           # Into a file and posted with `--body-file`, never an argument
           # (DRE-8819) — the re-review step above says why.
@@ -5823,7 +5824,7 @@ jobs:
           python3 .bureau-pipeline/scripts/linear_ops.py dump-comments "$EPIC" \
             --with-authors > "$THREAD"
           POST=$(python3 .bureau-pipeline/scripts/plan_critic.py post-state --epic "$EPIC" < "$THREAD")
-          RELEASED=$(PYTHONPATH=.bureau-pipeline/scripts python3 -c 'import plan_critic; print(plan_critic.POST_RELEASED)')
+          RELEASED=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import plan_critic; print(plan_critic.POST_RELEASED)')
           echo "the second critic on this attempt: $POST"
           if [ "$POST" = "$RELEASED" ]; then
             KIDS=$(python3 .bureau-pipeline/scripts/linear_ops.py children --fresh "$EPIC")

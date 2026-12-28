@@ -358,7 +358,7 @@ def test_the_new_step_runs_only_on_a_sign_in_skip():
 
 def test_the_new_step_writes_the_queue_lane_with_park():
     run = _step()["run"]
-    assert ("$(python3 -c 'import sys; sys.path.insert(0, \".bureau-pipeline/scripts\"); "
+    assert ("$(python3 -I -c 'import sys; sys.path.insert(0, \".bureau-pipeline/scripts\"); "
             "import lane_contract; print(lane_contract.QUEUE_LANE)')") in run
     assert re.search(r'linear_ops\.py state "\$CARD" "\$QUEUE_LANE" --park', run), run
     assert _step().get("continue-on-error") is True

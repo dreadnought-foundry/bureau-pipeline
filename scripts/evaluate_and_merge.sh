@@ -624,7 +624,7 @@ prelaunch_note() {
 # card (DRE-10719). The two sides are the ones read before the decision.
 announce_stage_change() {
   local tag=$STAGE_CHANGE_TAG
-  python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_gate, release_stage
+  python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_gate, release_stage
 def text(path):
     try:
         return open(path, encoding="utf-8").read()
@@ -826,7 +826,7 @@ current_main_note() {
 }
 # The `base_commit` sha of a compare record — main's tip — or empty.
 tip_of() {
-  python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("base_commit") or {}).get("sha") or "")' "$1" 2>/dev/null || true
+  python3 -I -c 'import json, sys; print((json.load(open(sys.argv[1])).get("base_commit") or {}).get("sha") or "")' "$1" 2>/dev/null || true
 }
 # A `reason=` line's value, or empty; never fails the step.
 reason_of() {
@@ -876,7 +876,7 @@ if [ "$CURRENT_MAIN" = on ] && [ "$MERGE_SET_MODE" != check ]; then
     # the gate posted here, read off this pull request's own comments.
     gh api --paginate --slurp "repos/$REPO_FULL/issues/$PR/comments?per_page=100" \
       > /tmp/clash-comments.json 2>/dev/null || echo 'unreadable' > /tmp/clash-comments.json
-    CLASHED=$(python3 -c 'import json, re, sys
+    CLASHED=$(python3 -I -c 'import json, re, sys
 sys.path.insert(0, ".bureau-pipeline/scripts")
 import gate_note, merge_gate, order_sensitive_refresh
 try:
@@ -989,7 +989,7 @@ STAGE_CHANGE_ARGS=()
 release_at() {
   rm -f "$2"
   if gh api "repos/$REPO_FULL/contents/$RELEASE_PATH?ref=$1" > "$2.raw" 2>"$2.err"; then
-    python3 -c 'import base64, json, sys; open(sys.argv[2], "wb").write(base64.b64decode(json.load(open(sys.argv[1]))["content"]))' "$2.raw" "$2" 2>/dev/null \
+    python3 -I -c 'import base64, json, sys; open(sys.argv[2], "wb").write(base64.b64decode(json.load(open(sys.argv[1]))["content"]))' "$2.raw" "$2" 2>/dev/null \
       && echo present || echo unreadable
   elif grep -q 'HTTP 404' "$2.err"; then
     echo absent
@@ -998,7 +998,7 @@ release_at() {
     echo unreadable
   fi
 }
-TOUCHES_RELEASE=$(python3 -c 'import json, sys
+TOUCHES_RELEASE=$(python3 -I -c 'import json, sys
 def listed(path, keys, cap):
     try:
         f = json.load(open(path)).get("files")
@@ -1012,11 +1012,11 @@ def listed(path, keys, cap):
 said = [listed(sys.argv[1], ("path",), 100), listed(sys.argv[2], ("filename", "previous_filename"), 300)]
 print("yes" if True in said or False not in said else "no")' /tmp/pr-view.json /tmp/compare.json "$RELEASE_PATH" 2>/dev/null || echo yes)
 if [ "$TOUCHES_RELEASE" = yes ]; then
-  BEFORE_REF=$(python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("merge_base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
+  BEFORE_REF=$(python3 -I -c 'import json, sys; print((json.load(open(sys.argv[1])).get("merge_base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
   [ -n "$BEFORE_REF" ] || BEFORE_REF=$BASE
   RELEASE_BEFORE=$(release_at "$BEFORE_REF" /tmp/release-before.json)
   RELEASE_AFTER=$(release_at "$SHA" /tmp/release-after.json)
-  STAGE_CHANGE=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import release_stage
+  STAGE_CHANGE=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import release_stage
 sides = []
 for state, path in ((sys.argv[1], sys.argv[2]), (sys.argv[3], sys.argv[4])):
     if state not in ("present", "absent"):
@@ -1189,7 +1189,7 @@ fix_lane_wait() {
 }
 # What the lane answered, in one phrase for the log.
 fix_lane_answer() {
-  python3 -c 'import json, sys
+  python3 -I -c 'import json, sys
 try: r = json.load(open(sys.argv[1]))
 except (OSError, ValueError) as e: r = {"readable": False, "detail": str(e)}
 if not isinstance(r, dict) or not r.get("readable"):
@@ -1413,7 +1413,7 @@ fi
 if [ "$DECISION" = "hold" ] && [ -z "$STACKED" ] && [ -z "$OWNER_HOLD" ]; then
   REASON=$(grep -m1 '^reason=' /tmp/gate-decision | cut -d= -f2-)
   HOLD_LINE="Merge gate: declined @$SHA — $REASON"
-  HOLD_MARK=$(python3 -c 'import re, sys; print(re.sub(r"\W+$", "", sys.argv[1]))' "$HOLD_LINE")
+  HOLD_MARK=$(python3 -I -c 'import re, sys; print(re.sub(r"\W+$", "", sys.argv[1]))' "$HOLD_LINE")
   printf '⏸️ %s\n\n%s\n' "$HOLD_LINE" \
     "Not merged. The gate looks again on the next CI completion, review or sweep, and merges once nothing holds it." \
     > /tmp/hold-note.md
@@ -1506,7 +1506,7 @@ server_merge_guard() {
     if [ "$gave" = released ]; then
       sweep_wake
       printf '%s' "$(python3 "$SLOT_SCRIPT" waiting-note --head "$SHA" --holder none)" > /tmp/current-main-note.md
-      current_main_note "$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_slot; print(merge_slot.waiting_marker(sys.argv[1]))' "$SHA")"
+      current_main_note "$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_slot; print(merge_slot.waiting_marker(sys.argv[1]))' "$SHA")"
     fi
     CM_LINE="waiting — the drawing declaration could not be read"
   fi
@@ -1532,7 +1532,7 @@ if [ "$CURRENT_MAIN" = on ]; then
     > /tmp/slot-claim.txt 2>/dev/null || true
   sed 's/^/merge slot: /' /tmp/slot-claim.txt
   CLAIM=$(grep -m1 '^slot=' /tmp/slot-claim.txt | cut -d= -f2- || true)
-  WAIT_MARK=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_slot; print(merge_slot.waiting_marker(sys.argv[1]))' "$SHA")
+  WAIT_MARK=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_slot; print(merge_slot.waiting_marker(sys.argv[1]))' "$SHA")
   case "$CLAIM" in
     claimed) ;;
     held)
@@ -1550,7 +1550,7 @@ if [ "$CURRENT_MAIN" = on ]; then
       exit 0 ;;
   esac
   if ! gh api "repos/$REPO_FULL/compare/$BASE...$SHA" > /tmp/compare.json 2>/dev/null \
-      || ! python3 -c 'import json, sys; b = json.load(open(sys.argv[1])).get("behind_by"); sys.exit(0 if type(b) is int and b >= 0 else 1)' /tmp/compare.json 2>/dev/null; then
+      || ! python3 -I -c 'import json, sys; b = json.load(open(sys.argv[1])).get("behind_by"); sys.exit(0 if type(b) is int and b >= 0 else 1)' /tmp/compare.json 2>/dev/null; then
     echo "merge slot: main could not be read after the claim — giving the slot back (slot=$(slot_release))"
     sweep_wake
     printf '%s' "$(python3 "$SLOT_SCRIPT" waiting-note --head "$SHA" --holder none)" > /tmp/current-main-note.md
@@ -1563,11 +1563,11 @@ fi
 
 # The fork refresh, the first of the gate's two branch writes (DRE-4912, DRE-5070),
 # and the new-test refresh through the same write (DRE-6871, DRE-6872).
-BEHIND=$(python3 -c 'import json, sys; b = json.load(open(sys.argv[1])).get("behind_by"); print(b if type(b) is int and b > 0 else 0)' /tmp/compare.json 2>/dev/null || echo 0)
+BEHIND=$(python3 -I -c 'import json, sys; b = json.load(open(sys.argv[1])).get("behind_by"); print(b if type(b) is int and b > 0 else 0)' /tmp/compare.json 2>/dev/null || echo 0)
 echo '{}' > /tmp/base-advance.json
 echo '{}' > /tmp/since-run.json
 if [ "$BEHIND" -gt 0 ] && [ -f .github/bureau/merge-recheck.json ]; then
-  MERGE_BASE=$(python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("merge_base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
+  MERGE_BASE=$(python3 -I -c 'import json, sys; print((json.load(open(sys.argv[1])).get("merge_base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
   if [ -n "$MERGE_BASE" ]; then
     gh api "repos/$REPO_FULL/compare/$MERGE_BASE...$BASE" > /tmp/base-advance.json 2>/dev/null \
       || echo '{}' > /tmp/base-advance.json
@@ -1577,7 +1577,7 @@ if [ "$BEHIND" -gt 0 ] && [ -f .github/bureau/merge-recheck.json ]; then
   # read leaves `{}`, which the decision answers `wait`.
   # Read too where the current-main rule is on: its note names the merges
   # main gained since the last test run (DRE-10712).
-  if [ "$CURRENT_MAIN" = on ] || python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("recheck_new_tests") is True else 1)' .github/bureau/merge-recheck.json 2>/dev/null; then
+  if [ "$CURRENT_MAIN" = on ] || python3 -I -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("recheck_new_tests") is True else 1)' .github/bureau/merge-recheck.json 2>/dev/null; then
     ANCHOR=$(python3 .bureau-pipeline/scripts/merge_gate.py last-test-run --workflow-runs-file /tmp/workflow-runs.json --review-workflows "$REVIEW_WORKFLOWS" 2>/dev/null \
       | grep -m1 '^created_at=' | cut -d= -f2- || true)
     if [ "$ANCHOR" = "none" ]; then
@@ -1590,12 +1590,12 @@ if [ "$BEHIND" -gt 0 ] && [ -f .github/bureau/merge-recheck.json ]; then
       echo '[]' > /tmp/main-commits.json
       for PAGE in 1 2 3; do
         gh api "repos/$REPO_FULL/commits?sha=$BASE&per_page=100&page=$PAGE" > /tmp/main-commits-page.json 2>/dev/null || break
-        python3 -c 'import json, sys; page = json.load(open(sys.argv[2])); assert isinstance(page, list); json.dump(json.load(open(sys.argv[1])) + [page], open(sys.argv[1], "w"))' \
+        python3 -I -c 'import json, sys; page = json.load(open(sys.argv[2])); assert isinstance(page, list); json.dump(json.load(open(sys.argv[1])) + [page], open(sys.argv[1], "w"))' \
           /tmp/main-commits.json /tmp/main-commits-page.json 2>/dev/null || break
         TIP_THEN=$(python3 .bureau-pipeline/scripts/merge_gate.py tip-at --commits-file /tmp/main-commits.json --at "$ANCHOR" 2>/dev/null \
           | grep -m1 '^sha=' | cut -d= -f2- || true)
         [ "$TIP_THEN" = "none" ] || break
-        python3 -c 'import json, sys; sys.exit(0 if len(json.load(open(sys.argv[1]))) >= 100 else 1)' /tmp/main-commits-page.json 2>/dev/null || break
+        python3 -I -c 'import json, sys; sys.exit(0 if len(json.load(open(sys.argv[1]))) >= 100 else 1)' /tmp/main-commits-page.json 2>/dev/null || break
       done
       if [ -n "$TIP_THEN" ] && [ "$TIP_THEN" != "none" ]; then
         gh api "repos/$REPO_FULL/compare/$TIP_THEN...$BASE" > /tmp/since-run.json 2>/dev/null \
@@ -1604,7 +1604,7 @@ if [ "$BEHIND" -gt 0 ] && [ -f .github/bureau/merge-recheck.json ]; then
     fi
   fi
 fi
-python3 -c 'import json, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_gate; json.dump(merge_gate.flatten_pages(json.load(open("/tmp/comments.json"))), sys.stdout)' \
+python3 -I -c 'import json, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_gate; json.dump(merge_gate.flatten_pages(json.load(open("/tmp/comments.json"))), sys.stdout)' \
   > /tmp/receipts.json 2>/dev/null || echo 'unreadable' > /tmp/receipts.json
 REFRESH_RC=0
 python3 .bureau-pipeline/scripts/order_sensitive_refresh.py decide \
@@ -1627,7 +1627,7 @@ REFRESH=$(grep -m1 '^decision=' /tmp/refresh-decision | cut -d= -f2- || true)
 REFRESH_REASON=$(grep -m1 '^reason=' /tmp/refresh-decision | cut -d= -f2- || true)
 # refresh: update-branch as the qa-bot, pinned to the evaluated head (DRE-3138, DRE-2037).
 if [ "$REFRESH" = "refresh" ]; then
-  TIP=$(python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
+  TIP=$(python3 -I -c 'import json, sys; print((json.load(open(sys.argv[1])).get("base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
   # By its key, never its line: `prefix=` is empty on a new-tests refresh (DRE-6872).
   REFRESH_RULE=$(grep -m1 '^rule=' /tmp/refresh-decision | cut -d= -f2- || true)
   # Where the repo switches sets on (DRE-12939), the holder is tested with others that
@@ -1673,7 +1673,7 @@ if [ "$REFRESH" = "refresh" ]; then
       else
         GAINED_LINE="main gained $(printf '%s' "$GAINED" | sed 's/^/#/; s/,/, #/g') $GAINED_SINCE"
       fi
-      TESTING_MARK=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import order_sensitive_refresh; print(order_sensitive_refresh.current_main_receipt_marker(sys.argv[1]))' "$TIP")
+      TESTING_MARK=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import order_sensitive_refresh; print(order_sensitive_refresh.current_main_receipt_marker(sys.argv[1]))' "$TIP")
       printf '♻️ %s — %s\n\n%s\n' "$TESTING_MARK" "$GAINED_LINE" \
         "Not merged yet: this pull request holds the merge slot, so it merges next, and the branch was updated from $BASE so its required checks run against the $BASE it is about to join (DRE-10712). Green, it merges; red, it gives the slot up with a note naming the failing checks. The standing review carries if this pull request's own changes are unchanged (DRE-2340)." \
         > /tmp/current-main-note.md
@@ -1729,7 +1729,7 @@ server_merge_guard
 # Both gates green: advance card, merge as qa-bot.
 # A proof record squashes, every other branch keeps its merge commit (DRE-8171).
 # Asked of the one reader, never restated; a failed ask kills the step unmerged.
-MERGE_METHOD=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import proof_record; print("--squash" if proof_record.proof_record_branch(sys.argv[1]) else "--merge")' "$BRANCH")
+MERGE_METHOD=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import proof_record; print("--squash" if proof_record.proof_record_branch(sys.argv[1]) else "--merge")' "$BRANCH")
 # ...but only where the repository allows squash: GitHub refuses it where it
 # does not, so there the record merges as before. Unreadable keeps the squash (DRE-8195).
 if [ "$MERGE_METHOD" = "--squash" ]; then
@@ -1764,9 +1764,9 @@ if ! gh pr merge "$PR" "$MERGE_METHOD" --match-head-commit "$SHA" 2>/tmp/merge-e
     # GitHub's up-to-date rule, which this gate does not enforce: one update
     # per base tip, pinned to the evaluated head, as the qa-bot (DRE-6195).
     if grep -qF 'Head branch is out of date' /tmp/merge-error.txt; then
-      TIP=$(python3 -c 'import json, sys; print((json.load(open(sys.argv[1])).get("base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
+      TIP=$(python3 -I -c 'import json, sys; print((json.load(open(sys.argv[1])).get("base_commit") or {}).get("sha") or "")' /tmp/compare.json 2>/dev/null || true)
       UPDATE_MARK="Merge gate: updated onto $TIP"
-      UPDATED=$(python3 -c 'import json, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import gate_note; print("yes" if gate_note.matching_notes(json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]) else "no")' /tmp/receipts.json "$UPDATE_MARK" "$QA_LOGIN" 2>/dev/null || echo unreadable)
+      UPDATED=$(python3 -I -c 'import json, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import gate_note; print("yes" if gate_note.matching_notes(json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]) else "no")' /tmp/receipts.json "$UPDATE_MARK" "$QA_LOGIN" 2>/dev/null || echo unreadable)
       if [ -z "$TIP" ]; then
         echo "GitHub says the head branch is out of date, and the compare record names no $BASE tip — an update could not be bounded, so none was made"
       elif [ "$UPDATED" = "yes" ]; then

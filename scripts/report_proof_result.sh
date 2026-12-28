@@ -121,7 +121,7 @@ if [ -n "$ESCALATED" ]; then
   # question word for word; anything else is a decision. A sort that cannot
   # run parks as a decision, so the park is never lost to it.
   CAUSES=$(grep -E '^[[:space:]]*cause:' "$ESCALATION_FILE" | sed -E 's/^[[:space:]]+//' || true)
-  if ! PARK=$(python3 - <<'PY'
+  if ! PARK=$(python3 -I - <<'PY'
 import os, re, sys
 press_re = re.compile(r"needs the CEO['’]s press:\s*", re.IGNORECASE)
 said_re = re.compile(r"the CEO['’]s press", re.IGNORECASE)
@@ -176,7 +176,7 @@ if [ "$PARK" = "press" ] || [ "$PARK" = "decision" ]; then
   # else the first. A card that marks none holds on the escalation's own
   # first line. The `the CEO's press:` phrase is what the dispatcher
   # matches to admit the return (DRE-5926).
-  HOLD=$(python3 - <<'PY'
+  HOLD=$(python3 -I - <<'PY'
 import os, re
 press_re = re.compile(r"needs the CEO['’]s press:\s*", re.IGNORECASE)
 asked = open(os.environ["ESCALATION_FILE"], encoding="utf-8").read()

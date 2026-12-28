@@ -801,7 +801,7 @@ _INVOCATION = re.compile(r"linear_ops\.py((?:\\\s*\n|[^\n])*)")
 #: Only that exact shape is read — the module's top-level name, printed — and
 #: anything else assigned to a variable stays unread.
 _SEAM_ASSIGNMENT = re.compile(
-    r"^[ \t]*(?P<var>[A-Za-z_]\w*)=\$\(python3 -c '(?P<code>[^']*)'\)[ \t]*$", re.M)
+    r"^[ \t]*(?P<var>[A-Za-z_]\w*)=\$\(python3 (?:-I )?-c '(?P<code>[^']*)'\)[ \t]*$", re.M)
 _SEAM_PRINT = re.compile(
     r"\bimport (?P<module>\w+); print\((?P=module)\.(?P<name>[A-Za-z_]\w*)\)$")
 _SHELL_VARIABLE = re.compile(r"^\$(?:\{(?P<braced>\w+)\}|(?P<bare>\w+))$")
