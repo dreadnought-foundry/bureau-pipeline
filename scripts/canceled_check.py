@@ -60,9 +60,19 @@ WHAT HAPPENS TO AN UNKNOWN RUN (`decide`):
   * still going — waited on; GitHub refuses to re-run an unfinished run;
   * attempt 1, no re-run receipt for this head and run — re-run once, failed
     and canceled jobs only (`gh run rerun <id> --failed`), and one receipt;
-  * attempt 1 with that receipt — waited on: the re-run was asked for;
+  * the attempt that receipt names — waited on: the re-run was asked for;
   * a later attempt — never re-run again, and no fix agent. A person is told
-    once, naming the job, bound to the head and the run.
+    once, naming the job, bound to the head and the run. One exception:
+
+A MOVED RUN (DRE-12430). A run whose jobs were canceled while still waiting
+for a runner, and started again on another service, is on attempt 2 and has
+failed at nothing. So an earlier attempt whose canceled jobs never got a
+runner, and where no job failed of its own (`runner_service.never_ran`), does not count
+as the retry: with no re-run receipt for this head and run, and every earlier
+attempt one of those, the run is treated as attempt 1 is. An attempt whose
+jobs could not be read, or that canceled nothing, counts. The receipt is what stops a loop, however
+many attempts never ran: it names the attempt it re-ran (none named is attempt
+1), and any later attempt is told once.
 
 NEVER BACK ONTO THE SERVICE IT FAILED ON (DRE-8817). Between "attempt 1, no
 re-run receipt" and the re-run, the caller's `gate` is asked — the reads it
@@ -73,20 +83,23 @@ step, and the rule is `runner_service.gate`. Held:
   * no held receipt yet for this head and run — `held`: the caller posts one
     (act `canceled-check-again`, opening `… run <id> held:`) and re-runs
     nothing;
-  * a held receipt under `HELD_HOURS` old — waited on, nothing posted;
+  * still held, with a held receipt — waited on, nothing posted, with one
+    exception: a job our own machines lost (`Gate.ours`), held `HELD_MINUTES`
+    or more, is re-run there once (DRE-12430, the CEO's yes of 2026-12-22,
+    4:27 PM PT: "Yes, one more try"). No other service is covered;
   * a held receipt `HELD_HOURS` or more old — done, and this run is never
-    re-run automatically: the receipt already named the operator and the
-    deadline. The gate is not asked.
+    re-run automatically: it is an operator's. The gate is not asked.
 
 Allowed on a later pass inside `HELD_HOURS`, because the column moved, it is
-re-run as above. A gate whose reads did not all answer is `unread`: nothing
+re-run as above. A hold posted before the run's current attempt began was an
+earlier attempt's, and is not read. A gate whose reads did not all answer is `unread`: nothing
 is re-run or posted on this pass, and the next pass reads again. The told-once
 read on a later attempt ignores a held receipt, so a job canceled again after
 a held run was re-run is still told once.
 
 "Once" is read off the run's own attempt number, as `runner_lost` reads it, and
 off a worker-bot receipt bound to the head sha and the run id. After a re-run
-the run is on attempt 2: a canceled job that passes and leaves something red
+the run is on a later attempt: a canceled job that passes and leaves something red
 is rule 5's, and the fix agent goes; a job canceled again is told once. Nothing
 loops. The hygiene agent's own check re-run (`hyg-check-rerun`) is a different
 rule, and a run it re-ran is on attempt 2 here, so it is never re-run twice.
@@ -116,6 +129,9 @@ AGAIN_TAG = "canceled-check-again"
 #: (DRE-8817) — `hung_job.RECENT_HOURS`, so both paths stop asking at the
 #: same age.
 HELD_HOURS = 6
+#: How long one our own machines lost waits before it goes ahead on them
+#: (DRE-12430).
+HELD_MINUTES = 15
 #: What follows the run id on a held receipt, and only on one.
 HELD_MARK = "held:"
 
@@ -161,10 +177,12 @@ class Split(NamedTuple):
 
 
 class Step(NamedTuple):
-    """`rerun` · `held` · `tell` · `wait` · `done` · `unread`, and why."""
+    """`rerun` · `held` · `tell` · `wait` · `done` · `unread`, and why;
+    `ours` — a `held` one that goes ahead after `HELD_MINUTES`."""
 
     action: str
     why: str = ""
+    ours: bool = False
 
 
 def is_review(check: dict) -> bool:
@@ -343,10 +361,24 @@ def said(bodies, tag: str, sha: str, run_id) -> bool:
     return any(marker.search(body) for body, _at in _texts(bodies))
 
 
-def held_at(bodies, sha: str, run_id):
+def rerun_attempt(bodies, sha: str, run_id) -> int | None:
+    """The newest attempt of this run a re-run receipt for this head says was
+    re-run (DRE-12430), or None with no such receipt. One naming no attempt
+    is attempt 1's."""
+    if not sha:
+        return None
+    marker = re.compile(rf"{re.escape(RERUN_TAG)} @{re.escape(sha)} run {run_id}\b"
+                        r"(?: attempt (\d+))?")
+    found = [int(match.group(1) or 1) for body, _at in _texts(bodies)
+             for match in marker.finditer(body)]
+    return max(found, default=None)
+
+
+def held_at(bodies, sha: str, run_id, since=None):
     """When the newest held receipt for this head and run was posted: an
     instant, `HELD_UNTIMED` when one was posted at a time that does not
-    read, or None when there is none."""
+    read, or None when there is none. One posted before the instant `since`
+    is left out."""
     if not sha:
         return None
     marker = re.compile(rf"{re.escape(AGAIN_TAG)} @{re.escape(sha)} run {run_id} "
@@ -356,6 +388,8 @@ def held_at(bodies, sha: str, run_id):
         if not marker.search(body):
             continue
         when = _finished({"completed_at": at})
+        if when is not None and since is not None and when < since:
+            continue
         if when is None:
             newest = newest or HELD_UNTIMED
         elif newest in (None, HELD_UNTIMED) or when > newest:
@@ -368,14 +402,19 @@ def held_at(bodies, sha: str, run_id):
 HELD_UNTIMED = object()
 
 
-def decide(run_id, run: dict | None, sha: str, bodies, gate=None, now=None) -> Step:
+def decide(run_id, run: dict | None, sha: str, bodies, gate=None, now=None,
+           never_ran=None) -> Step:
     """What to do about one unknown run. `run` is GitHub's record of it (None
     when it could not be read); `bodies` the worker bot's comments on the
     pull request, as bodies or as records with `createdAt`.
 
     `gate` (DRE-8817) is asked only for a run that would be re-run: a
     callable answering `runner_service.Gate`. `now` is the instant a held
-    receipt's age is read against. With no `gate` the decision is as before."""
+    receipt's age is read against. With no `gate` the decision is as before.
+
+    `never_ran` (DRE-12430) answers whether an earlier attempt's canceled
+    jobs never got a runner. It is asked only for a later attempt with no
+    receipt; without it every earlier attempt counts."""
     if run_id is None:
         return Step("unread", "a canceled check with no workflow run to re-run")
     if not isinstance(run, dict):
@@ -383,24 +422,36 @@ def decide(run_id, run: dict | None, sha: str, bodies, gate=None, now=None) -> S
     if run.get("status") != "completed":
         return Step("wait", f"run {run_id} is still {run.get('status') or 'going'}")
     attempt = int(run.get("run_attempt") or 1)
-    if attempt <= 1:
-        if said(bodies, RERUN_TAG, sha, run_id):
-            return Step("wait", f"run {run_id} was re-run once already for this head")
-        held = held_at(bodies, sha, run_id)
-        if (held not in (None, HELD_UNTIMED) and now is not None
-                and now - held >= timedelta(hours=HELD_HOURS)):
+    asked = rerun_attempt(bodies, sha, run_id)
+    if asked is not None and attempt <= asked:
+        return Step("wait", f"run {run_id} was re-run once already for this head")
+    told = said(bodies, AGAIN_TAG, sha, run_id)
+    if asked is None and (attempt <= 1 or (
+            not told and never_ran is not None
+            and all(never_ran(n) for n in range(attempt - 1, 0, -1)))):
+        began = _finished({"completed_at": run.get("run_started_at")}) if attempt > 1 else None
+        held = held_at(bodies, sha, run_id, since=began)
+        age = (now - held if held not in (None, HELD_UNTIMED) and now is not None
+               else None)
+        if age is not None and age >= timedelta(hours=HELD_HOURS):
             return Step("done", f"run {run_id} was held {HELD_HOURS} or more hours ago "
                                 "and is an operator's now")
         answer = gate() if gate is not None else None
         if answer is not None and answer.allow is None:
             return Step("unread", answer.why)
         if answer is not None and not answer.allow:
+            if answer.ours and age is not None and age >= timedelta(minutes=HELD_MINUTES):
+                return Step("rerun", f"run {run_id} was held {HELD_MINUTES} minutes ago or "
+                                     "more and was lost on our own machines, so it gets one "
+                                     f"more try there: {answer.why}")
             if held is not None:
                 return Step("wait", f"run {run_id} is held: {answer.why}")
-            return Step("held", answer.why)
-        why = f"run {run_id} attempt 1 holds a canceled check"
+            return Step("held", answer.why, answer.ours)
+        why = f"run {run_id} attempt {attempt} holds a canceled check"
+        if attempt > 1:
+            why += ", and no earlier attempt's canceled jobs got a runner"
         return Step("rerun", f"{why}; {answer.why}" if answer is not None else why)
-    if said(bodies, AGAIN_TAG, sha, run_id):
+    if told:
         return Step("done", f"run {run_id} attempt {attempt} was told once already")
     return Step("tell", f"run {run_id} attempt {attempt} holds a canceled check again")
 
@@ -409,14 +460,17 @@ def _jobs(jobs) -> str:
     return ", ".join(f"`{j}`" for j in jobs) or "a job"
 
 
-def rerun_receipt(number, sha: str, run_id, jobs, limit_text: str | None) -> str:
+def rerun_receipt(number, sha: str, run_id, jobs, limit_text: str | None,
+                  attempt: int = 1) -> str:
     """The receipt for a re-run (act `canceled-check-rerun`). Its first line
     reads "canceled at its <limit> limit, re-running" when the job's
-    annotation named one, and "canceled, re-running" when it did not."""
+    annotation named one, and "canceled, re-running" when it did not. It
+    names the attempt it re-ran past the first (`rerun_attempt`)."""
+    which = f" attempt {attempt}" if attempt > 1 else ""
     what = (f"canceled at its {limit_text} limit, re-running" if limit_text
             else "canceled, re-running")
     return (
-        f"🔁 {RERUN_TAG} @{sha} run {run_id}: {_jobs(jobs)} {what}.\n\n"
+        f"🔁 {RERUN_TAG} @{sha} run {run_id}{which}: {_jobs(jobs)} {what}.\n\n"
         f"A canceled check has not failed — it was stopped, and there is "
         f"nothing in this pull request's code for a fix agent to fix. So the "
         f"sweep re-ran the failed and canceled jobs of workflow run {run_id} "
@@ -443,20 +497,37 @@ def again_receipt(number, sha: str, run: dict, jobs) -> str:
     )
 
 
-def held_receipt(number, sha: str, run_id, why: str, now: datetime) -> str:
+def _clock(when: datetime) -> str:
+    return when.astimezone(_PT).strftime("%I:%M %p").lstrip("0") + " PT"
+
+
+def held_receipt(number, sha: str, run_id, why: str, now: datetime,
+                 ours: bool = False) -> str:
     """The told-once hold for a re-run held because its column still names
     the service the job just failed on (act `canceled-check-again`, DRE-8817).
     `why` is `runner_service.gate`'s, naming the job, its runner, its service,
     the column and its value; `now` is when it is posted, so the receipt can
-    name the moment the sweep stops asking."""
-    deadline = (now + timedelta(hours=HELD_HOURS)).astimezone(_PT)
-    until = deadline.strftime("%I:%M %p").lstrip("0") + " PT"
+    name the moment the sweep stops waiting. `ours` is `runner_service.Gate`'s:
+    a job our own machines lost goes ahead on them after `HELD_MINUTES`
+    (DRE-12430); any other is waited on. Either way `HELD_HOURS` is the end."""
+    wait = timedelta(minutes=HELD_MINUTES) if ours else timedelta(hours=HELD_HOURS)
+    until = _clock(now + wait)
+    if ours:
+        end = _clock(now + timedelta(hours=HELD_HOURS))
+        then = (f"It re-runs workflow run {run_id} once: as soon as that column "
+                f"names another service, or on its first pass after {until}, "
+                f"{HELD_MINUTES} minutes from now, on our own machines again. If it "
+                f"has not by {end}, {HELD_HOURS} hours from now, or if a job is "
+                f"canceled again, nothing automatic is coming: an operator re-runs "
+                f"it.")
+    else:
+        then = (f"If that column names another service within {HELD_HOURS} hours — "
+                f"until {until} — the sweep re-runs workflow run {run_id} then, "
+                f"once. After that nothing automatic is coming: an operator "
+                f"re-runs it.")
     return (
         f"🛑 {AGAIN_TAG} @{sha} run {run_id} {HELD_MARK} {why}.\n\n"
-        f"The sweep never re-runs a job onto the runner service it just failed "
-        f"on, so it re-ran nothing for PR #{number} and sent no fix agent. If "
-        f"that column names another service within {HELD_HOURS} hours — until {until} "
-        f"— the sweep re-runs workflow run {run_id} then, once. After that "
-        f"nothing automatic is coming: an operator re-runs it. Said once per "
-        f"commit and run (DRE-8817)."
+        f"The sweep does not send a job straight back to the runner service it "
+        f"just failed on, so it re-ran nothing yet for PR #{number} and sent no "
+        f"fix agent. {then} Said once per commit and run (DRE-8817, DRE-12430)."
     )

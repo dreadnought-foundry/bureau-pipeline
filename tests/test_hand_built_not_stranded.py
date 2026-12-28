@@ -422,11 +422,12 @@ def _attribute_call_owners(module: str, name: str) -> set[str]:
 #: dispatched" is read off the routing vocabulary's hand marks —
 #: `routing_verdict.hand_marks()`, its person marks but `no-code` — and never
 #: off a string spelled here, so the flip of OPERATOR's marker to
-#: `operator-step` is a data change. Three readers: `hand_built_reason` (every
+#: `operator-step` is a data change. Four readers: `hand_built_reason` (every
 #: owner above reads it through that one function), and the door guards in
-#: `flag_stranded` and `main()`'s nudge loop, which refuse a move into Todo
-#: once a person's mark is on the card.
-_HAND_MARKS_OWNERS = {"hand_built_reason", "flag_stranded", "main"}
+#: `flag_stranded`, `main()`'s nudge loop and `left_to_joined_pull`
+#: (DRE-13580), which refuse a move into Todo once a person's mark is on the
+#: card.
+_HAND_MARKS_OWNERS = {"hand_built_reason", "flag_stranded", "main", "left_to_joined_pull"}
 
 #: Every person mark, `no-code` included, is read nowhere here: `no-code`
 #: alone is not a person's card, and a `PROOF:` card is read by its title.
