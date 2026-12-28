@@ -17313,6 +17313,50 @@ def regate_green_unmerged() -> None:
     print(f"regate: {candidates} candidate(s), {dispatched} dispatched")
 
 
+def _stage_regate_opener(head: str) -> str:
+    return f"🔁 {REGATE_KEY} @{head} stage read:"
+
+
+def _waits_for_the_stage(pr: dict) -> bool:
+    """Does the gate's stage note for this head stand unanswered (DRE-13710)?"""
+    head = pr.get("headRefOid") or ""
+    if (not head or not pipeline_owns(pr.get("headRefName")) or pr.get("isDraft")
+            or pr.get(THREAD_UNREADABLE)):
+        return False
+    waits = False
+    for c in pr.get("comments") or []:
+        line = merge_gate.first_line(c.get("body") or "")
+        if is_qa_bot_comment(c) and line.startswith(f"{merge_gate.STAGE_UNREAD_NOTE} @{head} "):
+            waits = True
+        elif is_worker_pool_comment(c) and line.startswith(_stage_regate_opener(head)):
+            waits = False
+    return waits
+
+
+def regate_unread_stage() -> None:
+    """DRE-13710: send a merge that waited only because the project's stage could
+    not be read back to the merge gate, once the stage reads again.
+
+    The gate leaves `merge_gate.STAGE_UNREAD_NOTE` on such a pull request, and
+    nothing else wakes it: `regate_green_unmerged` covers `agent/` branches, once
+    per head. This covers every branch the pipeline owns, and is not that send-back.
+    The stage is read here first, so an outage sends nothing. Each note is answered
+    once; a gate run that still cannot read it leaves a new one."""
+    waiting = [pr for pr in _every_open_pr("stage regate") or [] if _waits_for_the_stage(pr)]
+    if not waiting:
+        return
+    reading = release_stage.read_repo(REPO)
+    if release_stage.could_not_be_read(reading):
+        print(f"stage regate: {len(waiting)} waiting, and the stage still can't be read")
+        return
+    for pr in waiting:
+        number, head = pr["number"], pr["headRefOid"]
+        if _nudge(gate_workflow(), number):
+            print(f"stage regate: PR #{number} @{head[:8]} sent back to the merge gate")
+            _post_pr_note(number, f"{_stage_regate_opener(head)} PR #{number} goes back to the "
+                                  "merge gate, because the project's stage can be read again.")
+
+
 # ── The merge slot's hand-off (DRE-10713) ───────────────────────────────────
 # A repo that switches on `"require_current_main": true` merges one pull
 # request at a time: the merge gate claims a per-repo slot
@@ -23884,6 +23928,9 @@ def main(
             # and nothing is coming (agent-bureau #4639 and #4641 sat green
             # and CLEAN for 75 minutes after a refresh).
             regate_green_unmerged,
+            # DRE-13710, beside it: the same send-back for a merge that waited
+            # only because the project's stage could not be read, on any branch.
+            regate_unread_stage,
             # DRE-10713, beside it because it is the same send-back asked of
             # the merge slot: a pull request the gate stopped only because
             # another held the slot, and a holder whose checks finished.

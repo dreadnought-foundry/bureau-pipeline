@@ -15,6 +15,9 @@ cd87caf5 in tests/fixtures/merge_set_off_calls.json. The world and the stand-in
 `gh` are test_merge_gate_current_main_wiring.py's; `merge_slot.py` and
 `order_sensitive_refresh.py` are the real scripts, run by the real gate.
 
+The `repair` paths carry reads added since: the stage is read for those merges too
+(DRE-13710), and on a `prelaunch` repo the state of `main` with it.
+
 Re-record only from the scripts as they were before merge sets, in a copy of
 the repo at that commit:
 

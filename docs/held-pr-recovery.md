@@ -238,6 +238,12 @@ line naming the fix run. Never while that fix run is still queued or
 running, and never a third time. Every sweep prints
 `regate: <n> candidate(s), <m> dispatched`.
 
+**A merge that waits because the project's stage could not be read** (DRE-13710)
+goes back by a rule of its own, `regate_unread_stage`, on any branch the pipeline
+owns. The gate leaves one `⏳ Merge gate: stage unread @<head>` note. The sweep
+reads the stage first, and sends the pull request back once it can be read, with
+one `🔁 regate @<head> stage read:` line for each such note.
+
 ## A conflict stop, and a push the declared-file guard refused (DRE-10641)
 
 Not a budget hold. A repo can declare its drawings, its generated files and

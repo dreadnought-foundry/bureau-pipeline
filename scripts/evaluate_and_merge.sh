@@ -102,8 +102,8 @@ set -e
 #               there after step 3's re-reads, or an unfinished CI run on the
 #               head, is a wait.
 #     Anything but merge exits 0 there. Where the current-main rule is on,
-#     a hold, human, conflict or red-main wait gives the merge slot back
-#     first, and a merge claims it and reads the compare record again.
+#     a hold, human, conflict, red-main wait or wait for the owner's answer
+#     gives the merge slot back first, and a merge claims it and reads the compare record again.
 #  6. Asks scripts/order_sensitive_refresh.py whether merging now could fork
 #     the base, or, where the repo switched the new-test rule on, whether a
 #     test one side added names a file the other changed since the last test
@@ -1034,6 +1034,8 @@ fi
 SCOPE_ARGS=()
 # Empty until the stage look below reads the stage (DRE-10719).
 STAGE_ARGS=()
+# Empty until the owner look below asks for the owner's answer (DRE-13710).
+OWNER_ARGS=()
 gate_decision() {
   python3 .bureau-pipeline/scripts/merge_gate.py \
     --head-sha "$SHA" \
@@ -1061,7 +1063,8 @@ gate_decision() {
     ${FILES_ARGS[@]+"${FILES_ARGS[@]}"} \
     ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} \
     ${STAGE_CHANGE_ARGS[@]+"${STAGE_CHANGE_ARGS[@]}"} \
-    ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"}
+    ${STAGE_ARGS[@]+"${STAGE_ARGS[@]}"} \
+    ${OWNER_ARGS[@]+"${OWNER_ARGS[@]}"}
 }
 # The first pass's stderr is held back: when a second look decides again, the
 # log carries the stderr of the decision acted on, and a line the gate writes
@@ -1088,11 +1091,12 @@ MAIN_REPAIR=
 # The stage look (DRE-10719): only on a stop at the critic or a merge
 # (`stage=ask`), the places a prelaunch stage changes the answer, the repo's
 # stage is read ONCE, from its default branch, and the decision runs again
-# with it. A read that fails, or prints anything but prelaunch, is live. The
+# with it. A read that prints anything but prelaunch is live. One that fails is
+# live too, and handed over as `unread`: a merge then waits (DRE-13710). The
 # first pass is never printed, so a run still prints ONE decision before its
 # second looks (tests/test_fix_lane_recheck_scenario.py): the look costs one
 # contents read and one local evaluation, on a stop at the critic or a merge
-# only — a stop at any other condition, and a repair's merge, reads no stage.
+# only — a stop at any other condition reads no stage.
 # DRE-10733 added the merge: condition R holds an approved pull request while
 # main is red, so an approval that lands before any hold still meets it.
 # DRE-10733: and on any evaluation of a head the gate holds while main is
@@ -1116,6 +1120,7 @@ stage_look() {
   [ "$STAGE" = prelaunch ] || STAGE=live
   echo "release stage: $STAGE — ${STAGE_WHY:-the stage reader printed no answer}"
   STAGE_ARGS=(--stage "$STAGE")
+  if [ "$STAGE_SAID" = unread ]; then STAGE_ARGS=(--stage unread); fi
   # The red-main read (DRE-10733), under prelaunch only: `main`'s head read
   # once, its Actions half as the workflow token (the qa-bot App has no
   # Actions access). A read that fails, or prints no answer, is unknown, which
@@ -1142,13 +1147,18 @@ stage_look_if_asked() {
     gate_decision > /tmp/gate-decision
   fi
 }
+# One that still asks for the owner's answer (DRE-13710) is not printed: the
+# owner look below prints the decision that is acted on.
+say_decision() {
+  grep -qx 'owner_answer=ask' /tmp/gate-decision || cat /tmp/gate-decision
+}
 if grep -qx 'stage=ask' /tmp/gate-decision || [ -n "$STANDING_HOLD" ]; then
   stage_look
   gate_decision > /tmp/gate-decision
 else
   cat /tmp/gate-decision-first.err >&2
 fi
-cat /tmp/gate-decision
+say_decision
 
 # The Verifier scope second look (DRE-7165): only after the stale-verifier
 # hold (`verifier_scope=ask`), the card is read ONCE, the read the Verifier
@@ -1164,7 +1174,7 @@ if grep -qx 'verifier_scope=ask' /tmp/gate-decision; then
   gate_decision > /tmp/gate-decision
   stage_look_if_asked
   echo "verifier scope: the stale verdict judged by the Verifier's rule at $SHA"
-  cat /tmp/gate-decision
+  say_decision
 fi
 
 # Condition F's second look (DRE-6577): only a wait whose reason cites
@@ -1206,10 +1216,39 @@ if fix_lane_wait; then
     echo "fix-lane read $LANE_READ: $(fix_lane_answer) — the gate answers $(grep -m1 '^decision=' /tmp/gate-decision | cut -d= -f2-)"
   done
   # The answer acted on, last in the log where a reader looks for it.
+  say_decision
+fi
+
+# The owner look (DRE-13710), after every other second look: in a prelaunch
+# project a decision to merge asks whether the pull request changes something the
+# owner has to say yes to, and the decision runs again with the answer. Only one
+# `answer=clear` line from a script that ended well merges. A script that is
+# missing, fails, or says anything else is a wait.
+owner_look() {
+  local answer="" why=""
+  if python3 .bureau-pipeline/scripts/owner_answer_gate.py \
+      --repo "$REPO_FULL" --pr "$PR" --head "$SHA" --card "$CARD" \
+      --comments-file /tmp/comments.json --compare-file /tmp/compare.json \
+      --pr-view-file /tmp/pr-view.json > /tmp/owner-answer.txt 2>/dev/null \
+      && [ "$(grep -c '^answer=' /tmp/owner-answer.txt)" = 1 ]; then
+    answer=$(grep -m1 '^answer=' /tmp/owner-answer.txt | cut -d= -f2-)
+    why=$(reason_of /tmp/owner-answer.txt)
+  fi
+  case "$answer" in
+    clear|wait|hold) ;;
+    *) answer="wait"; why="the question whether the owner has to say yes got no readable answer" ;;
+  esac
+  OWNER_ARGS=("--owner-answer=$answer" "--owner-answer-reason=$why")
+}
+if grep -qx 'owner_answer=ask' /tmp/gate-decision; then
+  owner_look
+  gate_decision > /tmp/gate-decision
   cat /tmp/gate-decision
 fi
 # Fail-closed on shape drift: no `decision=merge` line, no merge.
 DECISION=$(grep -m1 '^decision=' /tmp/gate-decision | cut -d= -f2-)
+# ...and none on a decision that still asks for the owner's answer.
+if grep -qx 'owner_answer=ask' /tmp/gate-decision; then DECISION="wait"; fi
 CM_LINE="waiting — decided $DECISION: $(reason_of /tmp/gate-decision)"
 
 # Asked about one member of a set (DRE-12939): the decision, and what `finish` needs.
@@ -1259,17 +1298,36 @@ elif [ -n "$STANDING_HOLD" ]; then
   fi
 fi
 
+# A merge that waits only for the stage to be read (DRE-13710) leaves one note per
+# evaluation. The sweep answers it once the stage reads again; nothing else would.
+if [ "$DECISION" = wait ] \
+    && grep -q "^reason=owner answer: the project's stage could not be read" /tmp/gate-decision; then
+  UNREAD_MARK="⏳ Merge gate: stage unread @$SHA at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '%s\n\n%s\n' "$UNREAD_MARK" \
+    "The project's stage could not be read just now, so this merge waits. It goes back to the gate by itself once the stage can be read. Nothing is needed from you." \
+    > /tmp/stage-unread-note.md
+  python3 .bureau-pipeline/scripts/gate_note.py \
+    --repo "$REPO_FULL" \
+    --pr "$PR" \
+    --author "$QA_LOGIN" \
+    --marker "$UNREAD_MARK" \
+    --body-file /tmp/stage-unread-note.md \
+    || echo "the stage note did not post — the merge waits all the same"
+fi
+
 # The slot given back on a stop (DRE-10712), before any arm runs: a hold, a
 # person's call or a conflict ends this pull request's turn, and so does
 # DRE-10733's red-main wait — a holder kept back by a red main cannot merge
-# until the repair has, and the repair cannot merge without the slot. Any
+# until the repair has, and the repair cannot merge without the slot. So does a
+# wait for the owner's answer (DRE-13710), which can take as long as a review. Any
 # other wait keeps it. merge_slot.py frees it only when it names this pull
 # request, whatever its head, and answers `not-held` otherwise.
 if [ "$CURRENT_MAIN" = on ]; then
   GIVE_BACK=
   case "$DECISION" in
     hold|human|conflict) GIVE_BACK=$DECISION ;;
-    wait) if grep -q '^reason=main is red at ' /tmp/gate-decision; then GIVE_BACK=red-main; fi ;;
+    wait) if grep -q '^reason=main is red at ' /tmp/gate-decision; then GIVE_BACK=red-main
+          elif grep -q '^reason=owner answer: ' /tmp/gate-decision; then GIVE_BACK=owner-answer; fi ;;
   esac
   if [ -n "$GIVE_BACK" ]; then
     GAVE=$(slot_release)

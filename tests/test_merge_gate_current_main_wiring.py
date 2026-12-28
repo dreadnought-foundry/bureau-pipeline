@@ -66,7 +66,8 @@ import reconcile  # noqa: E402
 import verdict_content  # noqa: E402
 from test_merge_gate_one_read import CI_RUN_DONE, PATCH_COMMIT, view  # noqa: E402
 from test_merge_gate_prelaunch import (  # noqa: E402
-    FOLLOW_UP_STUB, LINEAR_STUB, LIVE_TEXT, PRELAUNCH_TEXT, QA, REPO, STUB,
+    FOLLOW_UP_STUB, LINEAR_STUB, LIVE_TEXT, OWNER_CLEAR_STUB,
+    PRELAUNCH_TEXT, QA, REPO, STUB,
 )
 from test_merge_gate_red_main_hold import HOLD_STUB, answer  # noqa: E402
 
@@ -386,6 +387,7 @@ class World:
                 os.symlink(entry, pipeline / entry.name)
         (pipeline / "scripts").mkdir()
         swapped = {"linear_ops.py": LINEAR_STUB, "review_follow_up.py": FOLLOW_UP_STUB,
+                   "owner_answer_gate.py": OWNER_CLEAR_STUB,
                    "red_main_hold.py": HOLD_STUB}
         for entry in (ROOT / "scripts").iterdir():
             if entry.name not in swapped:

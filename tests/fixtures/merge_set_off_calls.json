@@ -2755,6 +2755,16 @@
     ],
     [
      "api",
+     "repos/dreadnought-foundry/example",
+     "--jq",
+     ".default_branch"
+    ],
+    [
+     "api",
+     "repos/dreadnought-foundry/example/contents/.github/bureau/release.json?ref=main"
+    ],
+    [
+     "api",
      "repos/dreadnought-foundry/example/git/matching-refs/bureau/merge-slot/"
     ],
     [
@@ -2967,6 +2977,16 @@
      "4747474747474747474747474747474747474747",
      "--author",
      "agent-bureau-qa-bot[bot]"
+    ],
+    [
+     "api",
+     "repos/dreadnought-foundry/example",
+     "--jq",
+     ".default_branch"
+    ],
+    [
+     "api",
+     "repos/dreadnought-foundry/example/contents/.github/bureau/release.json?ref=main"
     ],
     [
      "api",
@@ -5894,6 +5914,26 @@
     ],
     [
      "api",
+     "repos/dreadnought-foundry/example",
+     "--jq",
+     ".default_branch"
+    ],
+    [
+     "api",
+     "repos/dreadnought-foundry/example/contents/.github/bureau/release.json?ref=main"
+    ],
+    [
+     "<red_main_hold>",
+     "read",
+     "--repo",
+     "dreadnought-foundry/example",
+     "--default-branch",
+     "main",
+     "--actions-token-env",
+     "WORKFLOW_TOKEN"
+    ],
+    [
+     "api",
      "repos/dreadnought-foundry/example/git/matching-refs/bureau/merge-slot/"
     ],
     [
@@ -6106,6 +6146,26 @@
      "4747474747474747474747474747474747474747",
      "--author",
      "agent-bureau-qa-bot[bot]"
+    ],
+    [
+     "api",
+     "repos/dreadnought-foundry/example",
+     "--jq",
+     ".default_branch"
+    ],
+    [
+     "api",
+     "repos/dreadnought-foundry/example/contents/.github/bureau/release.json?ref=main"
+    ],
+    [
+     "<red_main_hold>",
+     "read",
+     "--repo",
+     "dreadnought-foundry/example",
+     "--default-branch",
+     "main",
+     "--actions-token-env",
+     "WORKFLOW_TOKEN"
     ],
     [
      "api",

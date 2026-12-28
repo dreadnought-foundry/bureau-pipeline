@@ -42,6 +42,8 @@ says `"prelaunch"` and was decided by `"CEO"`. Everything else reads `live`:
 no file, JSON that does not parse, no `stage`, any other value or type, a
 `prelaunch` mark with no decisions, a last decision that disagrees or is
 malformed, or a read that failed. Every doubt reads `live`, the full gate.
+After a read that failed the gate also merges nothing until a read succeeds
+(DRE-13710). A repo with no file has been read.
 
 ## What `prelaunch` changes
 

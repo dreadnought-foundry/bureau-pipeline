@@ -329,6 +329,10 @@ if args[0] == "api":
         # before each server-side merge; this repo declares none.
         sys.stderr.write("gh: Not Found (HTTP 404)\n")
         raise SystemExit(1)
+    if any("/contents/.github/bureau/release.json" in a for a in args):
+        # DRE-13710: the stage look; this repo has no release.json.
+        sys.stderr.write("gh: Not Found (HTTP 404)\n")
+        raise SystemExit(1)
     if opt("--jq") == ".default_branch":
         # DRE-8503: condition B reads the repository's default branch.
         emit("main")

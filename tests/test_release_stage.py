@@ -279,7 +279,11 @@ class ReadRepo(unittest.TestCase):
         self.file = root / "release.json"
         self.file.write_text(_doc(stage="prelaunch", stage_decisions=[DECISION]))
         self.env = {**os.environ, "PATH": f"{gh.parent}{os.pathsep}{os.environ['PATH']}",
-                    "FAKE_GH_LOG": str(self.log), "FAKE_GH_FILE": str(self.file)}
+                    "FAKE_GH_LOG": str(self.log), "FAKE_GH_FILE": str(self.file),
+                    "READ_RETRY_SECONDS": "0"}
+        quick = mock.patch.dict(os.environ, {"READ_RETRY_SECONDS": "0"})
+        quick.start()
+        self.addCleanup(quick.stop)
 
     def _run(self, **env):
         return subprocess.run([sys.executable, SCRIPT, "read", "--repo", "owner/name"],
@@ -321,6 +325,52 @@ class ReadRepo(unittest.TestCase):
         self.assertEqual(reading.stage, rs.LIVE)
         self.assertIn("Not Found (HTTP 404)", reading.reason)
 
+    def test_no_file_is_an_answer_and_a_failed_read_is_not(self):
+        """A repo whose default branch reads and has no release.json has no
+        mark. Any other failure leaves the stage unread, and says so."""
+        for error, unread in (("gh: Not Found (HTTP 404)", False),
+                              ("HTTP 502: Bad Gateway", True),
+                              ("HTTP 403: rate limit", True)):
+            def answers(args, error=error):
+                if any("/contents/" in a for a in args):
+                    raise RuntimeError(error)
+                return "main\n"
+
+            with self.subTest(error=error), mock.patch.object(rs, "_gh", answers):
+                reading = rs.read_repo("owner/name")
+                self.assertEqual(reading.stage, rs.LIVE)
+                self.assertEqual("could not be read" in reading.reason, unread, reading.reason)
+                if not unread:
+                    self.assertEqual(reading, rs.read(None))
+
+    def test_a_read_is_tried_again_before_it_counts(self):
+        """One bad answer decides nothing: not a failure, and not "no file"."""
+        found = json.dumps({"content": base64.b64encode(self.file.read_bytes()).decode()})
+        missing, bad = "gh: Not Found (HTTP 404)", "HTTP 502: Bad Gateway"
+        for answers, stage, unread, waits in (
+                ([bad, found], rs.PRELAUNCH, False, 1), ([bad, bad, found], rs.PRELAUNCH, False, 2),
+                ([missing, found], rs.PRELAUNCH, False, 1), ([missing, missing], rs.LIVE, False, 1),
+                ([missing, bad, missing], rs.LIVE, False, 2), ([missing, bad, bad], rs.LIVE, True, 2),
+                ([bad, bad, bad], rs.LIVE, True, 2), ([bad, bad, missing], rs.LIVE, True, 2)):
+            left = list(answers)
+
+            def gh(args, left=left):
+                if not any("/contents/" in a for a in args):
+                    return "main\n"
+                said = left.pop(0)
+                if said is not found:
+                    raise RuntimeError(said)
+                return said
+
+            with self.subTest(answers=[a[:20] for a in answers]), \
+                    mock.patch.dict(os.environ, {"READ_RETRY_SECONDS": "7"}), \
+                    mock.patch.object(rs.time, "sleep") as slept, mock.patch.object(rs, "_gh", gh):
+                reading = rs.read_repo("owner/name")
+                self.assertEqual((reading.stage, left), (stage, []), reading.reason)
+                self.assertEqual("could not be read" in reading.reason, unread, reading.reason)
+                self.assertEqual([c.args for c in slept.call_args_list], [(7.0,)] * waits)
+
+    def test_the_default_branch_is_what_is_read(self):
         def answers(args):
             path = next(a for a in args if a.startswith("repos/"))
             if "/contents/" in path:

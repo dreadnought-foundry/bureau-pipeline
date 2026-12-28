@@ -581,6 +581,14 @@ if __name__ == "__main__":
     sys.exit(_real.main(sys.argv[1:]))
 '''
 
+# DRE-13710: under prelaunch the gate also asks owner_answer_gate.py. These tests
+# read it `clear`, the answer that changes nothing here;
+# tests/test_merge_gate_owner_answer.py drives every other one.
+OWNER_CLEAR_STUB = r'''#!/usr/bin/env python3
+print("answer=clear")
+print("reason=the stub reads nothing that needs the owner")
+'''
+
 APPROVE_HEAD = "🔎 QA Critic — VERDICT: APPROVE @" + "1f" * 20
 RC_HEAD = "🔎 QA Critic — VERDICT: " + SMALL + " @" + "1f" * 20 + "\n\n## For the fixing agent\n- y"
 GATE_HEAD = "1f" * 20
@@ -622,7 +630,8 @@ class Gate:
                 if isinstance(c.get("body"), str) and c["body"].startswith(tag)]
 
 
-def run_gate(fixture, seed=(), stub_reader=False, env=None) -> Gate:
+def run_gate(fixture, seed=(), stub_reader=False, env=None,
+             owner=OWNER_CLEAR_STUB) -> Gate:
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         (td / "scratch").mkdir()
@@ -638,14 +647,15 @@ def run_gate(fixture, seed=(), stub_reader=False, env=None) -> Gate:
                 os.symlink(entry, pipeline / entry.name)
         (pipeline / "scripts").mkdir()
         swapped = {"linear_ops.py": LINEAR_STUB, "review_follow_up.py": FOLLOW_UP_STUB,
-                   "red_main_hold.py": MAIN_GREEN_STUB}
+                   "red_main_hold.py": MAIN_GREEN_STUB, "owner_answer_gate.py": owner}
         if stub_reader:
             swapped["release_stage.py"] = READER_STUB
         for entry in (ROOT / "scripts").iterdir():
             if entry.name not in swapped:
                 os.symlink(entry, pipeline / "scripts" / entry.name)
         for name, text in swapped.items():
-            (pipeline / "scripts" / name).write_text(text)
+            if text is not None:  # None: the script is not there
+                (pipeline / "scripts" / name).write_text(text)
         (td / "fixture.json").write_text(json.dumps(fixture))
         (td / "comments.json").write_text(json.dumps([
             {"id": i + 1, "user": {"login": QA}, "body": body} for i, body in enumerate(seed)]))
@@ -695,7 +705,8 @@ class TheStageIsReadFromTheDefaultBranchTest(unittest.TestCase):
         for release in ({"main": PRELAUNCH_TEXT}, {}):
             with self.subTest(release=release):
                 gate = run_gate(fixture(release=release))
-                self.assertEqual(len(stage_reads(gate)), 1, gate.explain())
+                # No file is believed only when a second read says so too (DRE-13710).
+                self.assertEqual(len(stage_reads(gate)), 1 if release else 2, gate.explain())
                 printed = [ln for ln in gate.proc.stdout.splitlines()
                            if ln.startswith("decision=")]
                 self.assertEqual(len(printed), 1, gate.explain())
@@ -746,7 +757,8 @@ class TheStageIsReadFromTheDefaultBranchTest(unittest.TestCase):
                 self.assertEqual(len(gate.merges), 1, gate.explain())
                 self.assertEqual(
                     [c[1] for c in stage_reads(gate)],
-                    [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"], gate.explain())
+                    [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"] * (1 if release else 2),
+                    gate.explain())
 
     def test_a_stop_at_ci_reads_no_stage(self):
         """Only the critic stop and the merge path read the stage: a head
@@ -823,9 +835,9 @@ class TheDecisionCheckRunsOnlyOnAStageChangeTest(unittest.TestCase):
                         env={"CHANGES_STAGE": "true"})
         self.assertEqual(gate.index(["<changes_stage>"]), [], gate.explain())
         # Neither side of the pull request is read — only the default branch,
-        # the stage look every merge makes (DRE-10733).
+        # the stage look every merge makes (DRE-10733), twice for "no file".
         self.assertEqual([c[1] for c in stage_reads(gate)],
-                         [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"], gate.explain())
+                         [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"] * 2, gate.explain())
         self.assertEqual(gate.decision(), "merge", gate.explain())
 
     def test_a_compare_list_naming_the_file_is_asked(self):
@@ -840,17 +852,16 @@ class TheDecisionCheckRunsOnlyOnAStageChangeTest(unittest.TestCase):
 
     def test_no_file_list_in_the_view_falls_back_to_the_compare_list(self):
         """The shape of every pre-DRE-10719 fixture, and of a one read whose
-        `files` came back absent: the compare record still answers, so a
-        failing contents read never turns an approved merge into a hold."""
+        `files` came back absent: the compare record still answers, so
+        neither side of the pull request is read. Reading one would fail."""
         fx = fixture()
         del fx["view"]["files"]
-        fx["release_fails"] = ["main", MERGE_BASE, GATE_HEAD]
+        fx["release_fails"] = [MERGE_BASE, GATE_HEAD]
         gate = run_gate(fx, seed=(APPROVE_HEAD,))
-        # Neither side of the pull request is read — only the default branch,
-        # the stage look every merge makes (DRE-10733), which fails here and
-        # reads live.
+        # Only the default branch is read, by the stage look every merge makes
+        # (DRE-10733). It has no release.json, read twice, which reads live.
         self.assertEqual([c[1] for c in stage_reads(gate)],
-                         [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"], gate.explain())
+                         [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"] * 2, gate.explain())
         self.assertEqual(gate.decision(), "merge", gate.explain())
         self.assertEqual(len(gate.merges), 1, gate.explain())
 
