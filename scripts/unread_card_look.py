@@ -17,6 +17,9 @@ ones that carry it and reads their cards:
 An alert that was lost, or a comment that was refused, keeps the mark on too, so it is
 tried again: the alert's key and the comment's words are the same, and neither is said
 twice. No line of the log names a person or repeats Linear's words, because it is public.
+
+A request GitHub refuses because its hourly limit is used up is no failure (DRE-4214): the
+step says so, the mark stays, and the next sweep looks again. Any other refusal is one.
 """
 from __future__ import annotations
 
@@ -29,6 +32,18 @@ import reconcile
 
 TAG = "unread-card-look:"
 LIST_LIMIT = 100
+
+
+class UsedUp(Exception):
+    """GitHub refused because its hourly limit is used up."""
+
+
+def _said(err: str) -> str:
+    """GitHub's reason for a refusal. Raises `UsedUp` with it when that is the limit."""
+    said = check_before_merge._last_line(err)
+    if reconcile._is_rate_limit_refusal(err):
+        raise UsedUp(said)
+    return said
 
 
 def _gh(argv: list) -> tuple:
@@ -47,7 +62,7 @@ def _merged() -> list[dict]:
                           "--label", check_before_merge.UNREAD_MARK, "--limit", str(LIST_LIMIT),
                           "--json", "number,headRefName,body,url"])
     if code != 0:
-        raise ValueError(check_before_merge._last_line(err))
+        raise ValueError(_said(err))
     pulls = json.loads(out)
     if not isinstance(pulls, list) or not all(isinstance(p, dict) for p in pulls):
         raise ValueError("not a list of pull requests")
@@ -130,13 +145,31 @@ def look(pull: dict) -> list[str]:
         code, _, err = _gh(["gh", "api", f"repos/{reconcile.REPO}/issues/{number}/labels/"
                             f"{check_before_merge.UNREAD_MARK}", "--method", "DELETE"])
         if code != 0:
-            failures.append(f"{TAG} PR #{number}: the mark stays on: {check_before_merge._last_line(err)}")
+            failures.append(f"{TAG} PR #{number}: the mark stays on: {_said(err)}")
     return failures
 
 
-def sweep() -> list[str]:
+def sweep(degrade=None) -> list[str]:
+    """The failures the look leaves. `degrade` is the running sweep's own `_degrade`: that
+    sweep is `__main__`, and `reconcile` here is a second copy with a ledger of its own."""
+    def later(what: str, e: UsedUp) -> None:
+        (degrade or reconcile._degrade)(
+            TAG.rstrip(":"), what, e, "the next sweep looks again", "rate-limited")
+
     try:
         pulls = _merged()
+    except UsedUp as e:
+        later("the merged pull requests", e)
+        return []
     except (ValueError, TypeError) as e:
         return [f"{TAG} the merged pull requests could not be listed: {e}"]
-    return [failure for pull in pulls for failure in look(pull)]
+    failures = []
+    for pull in pulls:
+        try:
+            failures += look(pull)
+        except UsedUp as e:
+            later(f"PR #{pull['number']}'s mark", e)
+        except Exception as e:  # noqa: BLE001 — one odd row never costs the sweep the rest
+            failures.append(f"{TAG} PR #{pull.get('number', '?')} could not be looked at: "
+                            f"{type(e).__name__}")
+    return failures

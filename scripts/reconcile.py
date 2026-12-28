@@ -15244,7 +15244,7 @@ def look_at_unread_cards() -> None:
     Imported here: it imports this module."""
     import unread_card_look  # noqa: PLC0415 — the import cycle above
 
-    _write_failures.extend(unread_card_look.sweep())
+    _write_failures.extend(unread_card_look.sweep(_degrade))
 
 
 def flag_unowned_prs(now: str | None = None) -> None:
