@@ -255,6 +255,37 @@ def test_the_release_is_synced_completed_and_noted_with_the_surfaces_cards(tmp_p
     assert result["cards"] == ["DRE-101", "DRE-103"]
 
 
+def test_a_set_that_landed_through_its_pull_request_is_read_member_by_member(tmp_path):
+    """On a protected main a set adds one merge of its own above its members (DRE-13521)."""
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    for number, path in ((101, "infra/stack.ts"), (102, "client/a.ts"), (104, "README.md")):
+        _merge(repo, f"agent/DRE-{number}-x", path,
+               f"Merge pull request #{number} from o/agent/DRE-{number}-x",
+               carried=f"feat(DRE-{number}): not DRE-999")
+    tested = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "-B", "bot/merge-set", tested)
+    _git(repo, "checkout", "-q", "-B", "main", base)
+    _git(repo, "merge", "-q", "--no-ff", "bot/merge-set", "-m",
+         "Merge pull request #105 from o/bot/merge-set\n\nMerge set: #101, #102, #104")
+    head = _git(repo, "rev-parse", "HEAD")
+    direct = release_linear.changes_since(repo, base, tested)
+    assert len(direct) == 3
+    assert release_linear.changes_since(repo, base, head) == direct
+    mine = release_linear.changes_since(repo, base, head, ["client/"])
+    assert [m.splitlines()[0] for _, m in mine] == [
+        "Merge pull request #102 from o/agent/DRE-102-x"], "only the one that touched it"
+
+
+def test_only_a_set_is_read_that_way(tmp_path):
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    _merge(repo, "agent/DRE-7-bot/merge-set-x", "client/a.ts",
+           "Merge pull request #7 from o/agent/DRE-7-bot/merge-set-x")
+    [(_, message)] = release_linear.changes_since(repo, base, "HEAD")
+    assert message.startswith("Merge pull request #7 ")
+
+
 def test_a_first_release_attaches_nothing_rather_than_the_whole_history(tmp_path):
     repo = _repo(tmp_path)
     _merge(repo, "agent/DRE-101-stack", "infra/stack.ts", "Merge agent/DRE-101-stack")

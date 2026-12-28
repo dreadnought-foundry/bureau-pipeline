@@ -100,8 +100,9 @@ class Gate:
 
 
 class Replay:
-    def __init__(self, pushes=PUSHES, declaration=SETS_OF_FOUR, drop=0.0, seed=0):
+    def __init__(self, pushes=PUSHES, declaration=SETS_OF_FOUR, drop=0.0, seed=0, locked=False):
         self.world, self.rng = GitHub(), random.Random(seed)
+        self.world.now["locked"] = locked
         self.pushes = {p["push"]: p for p in pushes}
         # A set's own pull request takes the next free number, so these are out of its way.
         self.arriving = sorted(pushes, key=lambda p: (p["minute"], p["push"]))
@@ -259,9 +260,11 @@ def as_they_were(**how):
     return replay
 
 
+@pytest.mark.parametrize("locked", [False, True], ids=["open main", "locked main"])
 @pytest.mark.parametrize("pushes", [PUSHES, BUSY], ids=["as they were", "twice as fast"])
-def test_the_three_days(pushes):
-    replay = as_they_were(pushes=pushes).go()
+def test_the_three_days(pushes, locked):
+    """On a `main` that takes pull requests only, the same sets land (DRE-13521)."""
+    replay = as_they_were(pushes=pushes, locked=locked).go()
     holds_up(replay)
     assert replay.failed == [CLASH[1]], "the later of the two that clash is the one sent back"
     landed = [a["members"] for a in replay.answers if a["set"] == "landed"]
@@ -314,10 +317,11 @@ def test_when_git_cant_merge_some_together(seed):
     holds_up(replay)
 
 
+@pytest.mark.parametrize("locked", [False, True], ids=["open main", "locked main"])
 @pytest.mark.parametrize("seed", range(12))
-def test_when_the_world_moves_while_a_set_is_tested(seed):
+def test_when_the_world_moves_while_a_set_is_tested(seed, locked):
     """A new commit on a member, a member held, closed or made a draft, or `main` moved by hand."""
-    rng, replay = random.Random(seed), as_they_were(pushes=BUSY)
+    rng, replay = random.Random(seed), as_they_were(pushes=BUSY, locked=locked)
 
     def meddle(replay, pull):
         world, members = replay.world, replay.made[-1]
@@ -356,11 +360,12 @@ def test_when_main_can_never_be_moved_to_a_set():
     assert replay.made and not [a for a in replay.answers if a["set"] == "landed"]
 
 
+@pytest.mark.parametrize("locked", [False, True], ids=["open main", "locked main"])
 @pytest.mark.parametrize("seed", range(20))
-def test_when_github_drops_calls(seed):
+def test_when_github_drops_calls(seed, locked):
     """One call in fifteen fails, half of them after GitHub has acted. Whatever is lost, nothing
     untested lands."""
-    replay = as_they_were(pushes=BUSY, drop=1 / 15, seed=seed)
+    replay = as_they_were(pushes=BUSY, drop=1 / 15, seed=seed, locked=locked)
     replay.go()
     nothing_untested_landed(replay)
     everyone_is_accounted_for(replay)

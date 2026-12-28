@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# The two steps of a merge set that belong to the gate's script (DRE-12939), read in by
+# The steps of a merge set that belong to the gate's script (DRE-12939), read in by
 # scripts/evaluate_and_merge.sh only when it runs for a set. They are here so that script
 # keeps one advance line and one merge, which its own tests read.
 
@@ -16,7 +16,12 @@ land_the_set() {
     --script "$0" --scratch /tmp/ > /tmp/merge-set.txt
   sed 's/^/merge set: /' /tmp/merge-set.txt
   echo "current-main: set #$PR — $(grep -m1 '^set=' /tmp/merge-set.txt | cut -d= -f2- || true)"
-  NUDGE=$(grep -m1 '^nudge=' /tmp/merge-set.txt | cut -d= -f2- || true)
+  send_to_the_gate "$(grep -m1 '^nudge=' /tmp/merge-set.txt | cut -d= -f2- || true)"
+}
+
+# The one the answer named, if it named one, goes to the gate.
+send_to_the_gate() {
+  NUDGE=$1
   if [[ "$NUDGE" =~ ^[1-9][0-9]*$ ]]; then
     GATE_WF=merge-gate.yml
     [ "$REPO_FULL" = "dreadnought-foundry/bureau-pipeline" ] && GATE_WF=self-merge-gate.yml

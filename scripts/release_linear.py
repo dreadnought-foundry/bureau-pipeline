@@ -111,6 +111,8 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import set_landing  # noqa: E402 — a set's own merge, read as its members
+
 #: The top-level key of `.github/bureau/release.json` that opts a surface in.
 DATA_KEY = "linear_pipelines"
 
@@ -257,6 +259,7 @@ def changes_since(repo_root, base: str, head: str, paths=(), exclude=()) -> list
     `message` is the change's own message; for a merge that names no card it is
     followed by the SUBJECTS of the commits it carried (a commit body cites
     other cards as history, and a card that is mentioned has not shipped).
+    A set that landed through its own pull request is its members' merges (DRE-13521).
     """
     walk = _git(repo_root, "log", "--first-parent", "--reverse",
                 "--diff-merges=first-parent", "--name-only",
@@ -268,11 +271,14 @@ def changes_since(repo_root, base: str, head: str, paths=(), exclude=()) -> list
         header, _, file_block = record.partition("\x1d")
         sha, _, rest = header.partition("\x1f")
         parents, _, message = rest.partition("\x1f")
+        message = message.strip("\n")
+        parents = parents.split()
+        if set_landing.is_sets_merge(message, parents):
+            changes += changes_since(repo_root, *parents, paths, exclude)
+            continue
         files = [line for line in file_block.splitlines() if line.strip()]
         if not touches(files, paths, exclude):
             continue
-        message = message.strip("\n")
-        parents = parents.split()
         if len(parents) > 1 and not ISSUE_ID.search(message):
             carried = _git(repo_root, "log", "--format=%s", f"^{parents[0]}",
                            *parents[1:])
