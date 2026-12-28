@@ -321,6 +321,25 @@ class ReadRepo(unittest.TestCase):
         self.assertEqual(reading.stage, rs.LIVE)
         self.assertIn("Not Found (HTTP 404)", reading.reason)
 
+    def test_no_file_is_an_answer_and_a_failed_read_is_not(self):
+        """A repo whose default branch reads and has no release.json has no
+        mark. Any other failure leaves the stage unread, and says so."""
+        for error, unread in (("gh: Not Found (HTTP 404)", False),
+                              ("HTTP 502: Bad Gateway", True),
+                              ("HTTP 403: rate limit", True)):
+            def answers(args, error=error):
+                if any("/contents/" in a for a in args):
+                    raise RuntimeError(error)
+                return "main\n"
+
+            with self.subTest(error=error), mock.patch.object(rs, "_gh", answers):
+                reading = rs.read_repo("owner/name")
+                self.assertEqual(reading.stage, rs.LIVE)
+                self.assertEqual("could not be read" in reading.reason, unread, reading.reason)
+                if not unread:
+                    self.assertEqual(reading, rs.read(None))
+
+    def test_the_default_branch_is_what_is_read(self):
         def answers(args):
             path = next(a for a in args if a.startswith("repos/"))
             if "/contents/" in path:

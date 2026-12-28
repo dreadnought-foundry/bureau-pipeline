@@ -82,6 +82,26 @@ def test_an_unread_main_does_not_skip_the_question():
     assert decide(APPROVED, stage="prelaunch", main="unknown", owner_answer="hold").action == "hold"
 
 
+UNREAD = ("owner answer: the project's stage could not be read, so whether the owner "
+          "has to say yes is unknown (DRE-13710)")
+
+
+@pytest.mark.parametrize("answer", [None, "clear"])
+@pytest.mark.parametrize("branch", [world.BRANCH, "repair/main-1f1f1f1"])
+def test_a_merge_waits_while_the_stage_is_unread(branch, answer):
+    d = decide(APPROVED, stage="unread", head_branch=branch, owner_answer=answer)
+    assert (d.action, d.reason) == ("wait", UNREAD)
+    assert not d.ask_owner_answer and not d.ask_stage
+
+
+def test_an_unread_stage_changes_no_other_answer():
+    """Everywhere but at the merge it is gated as `live`."""
+    for kw in ({"comments": []}, {"comments": [critic("REQUEST_CHANGES")]}, {"is_draft": True},
+               {"head_branch": PROOF_BRANCH}, {"stage_change": True, "stage_decision": "verified"}):
+        unread, live = (decide(**{"comments": APPROVED, **kw, "stage": s}) for s in ("unread", "live"))
+        assert (unread.action, unread.reason) == (live.action, live.reason), kw
+
+
 @pytest.mark.parametrize("stop", [
     {"checks": [world.check(conclusion="failure")]}, {"is_draft": True}, {"merge_state": "DIRTY"},
     {"main": "red", "main_sha": HEAD}, {"comments": [*APPROVED, verifier("FAIL")]},
@@ -188,6 +208,27 @@ def test_unread_comments_wait_without_asking():
 @pytest.mark.parametrize("release", [LIVE_TEXT, "{}"])
 def test_a_live_or_unmarked_project_is_never_asked_about(release):
     gate = step("answer=hold", seed=(APPROVE_HEAD,), release=release)
+    assert (gate.decision(), len(gate.merges), asked(gate)) == ("merge", 1, []), gate.explain()
+
+
+@pytest.mark.parametrize("branch", [world.BRANCH, "repair/main-1f1f1f1"])
+@pytest.mark.parametrize("answer, does", [("clear", "merge"), ("wait", "wait"), ("hold", "hold")])
+def test_every_approved_branch_is_asked_about(branch, answer, does):
+    fx = world.fixture(release={"main": PRELAUNCH_TEXT}, headRefName=branch)
+    gate = world.run_gate(fx, seed=(APPROVE_HEAD,), owner=script(f"answer={answer}", "reason=x"))
+    assert (gate.decision(), len(asked(gate))) == (does, 1), gate.explain()
+    assert len(gate.merges) == (does == "merge"), gate.explain()
+
+
+def test_a_stage_that_could_not_be_read_waits():
+    gate = step("answer=clear", seed=(APPROVE_HEAD,), release_fails=["main"])
+    assert (gate.decision(), gate.merges, asked(gate)) == ("wait", [], []), gate.explain()
+    assert "release stage: live" in gate.proc.stdout, gate.explain()
+    assert len(gate.comments) == 1, gate.explain()
+
+
+def test_a_project_with_no_release_file_merges_as_before():
+    gate = world.run_gate(world.fixture(release={}), seed=(APPROVE_HEAD,), owner=script("answer=hold"))
     assert (gate.decision(), len(gate.merges), asked(gate)) == ("merge", 1, []), gate.explain()
 
 

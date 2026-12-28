@@ -850,15 +850,14 @@ class TheDecisionCheckRunsOnlyOnAStageChangeTest(unittest.TestCase):
 
     def test_no_file_list_in_the_view_falls_back_to_the_compare_list(self):
         """The shape of every pre-DRE-10719 fixture, and of a one read whose
-        `files` came back absent: the compare record still answers, so a
-        failing contents read never turns an approved merge into a hold."""
+        `files` came back absent: the compare record still answers, so
+        neither side of the pull request is read. Reading one would fail."""
         fx = fixture()
         del fx["view"]["files"]
-        fx["release_fails"] = ["main", MERGE_BASE, GATE_HEAD]
+        fx["release_fails"] = [MERGE_BASE, GATE_HEAD]
         gate = run_gate(fx, seed=(APPROVE_HEAD,))
-        # Neither side of the pull request is read — only the default branch,
-        # the stage look every merge makes (DRE-10733), which fails here and
-        # reads live.
+        # Only the default branch is read, by the stage look every merge makes
+        # (DRE-10733). It has no release.json, which reads live.
         self.assertEqual([c[1] for c in stage_reads(gate)],
                          [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"], gate.explain())
         self.assertEqual(gate.decision(), "merge", gate.explain())

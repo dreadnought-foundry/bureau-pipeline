@@ -155,11 +155,12 @@ class TheMergePathAsksForTheStageTest(unittest.TestCase):
                 self.assertEqual(d.action, "merge", d.reason)
                 self.assertFalse(d.ask_stage)
 
-    def test_the_repair_does_not_ask(self):
-        """Condition R never holds a repair, so its merge needs no stage."""
+    def test_the_repair_asks_too(self):
+        """Condition R never holds a repair, and condition A (DRE-13710) reads
+        the stage for every merge."""
         d = self.approved(head_branch=REPAIR)
         self.assertEqual(d.action, "merge", d.reason)
-        self.assertFalse(d.ask_stage)
+        self.assertTrue(d.ask_stage)
 
     def test_a_pull_request_always_gated_as_live_does_not_ask(self):
         for kw in (dict(head_branch="agent/DRE-123-proof-record"),
@@ -536,8 +537,7 @@ class TheHeldAndLiftedNotesTest(unittest.TestCase):
             "main could not be read, so this evaluation gated it as live"), lifted[0])
 
     def test_a_stage_that_now_reads_live_lifts_it_with_no_read(self):
-        """A release.json that reads live. No file at all is a 404 here, which
-        the reader words as a read that failed: the case below."""
+        """A release.json that reads live. A read that failed is the case below."""
         t = Thread(self)
         t.evaluate(answer("red"))
         proc, calls = t.evaluate(answer("red"), release={"main": LIVE_TEXT})
