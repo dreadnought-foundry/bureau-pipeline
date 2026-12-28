@@ -297,22 +297,24 @@ def declined(records, proposal_id: str) -> str | None:
     """The reason of the CEO's decline of the proposal `proposal_id`, or None.
 
     `records` are in `groomer.decision_records`' shape (vouched, whole thread,
-    oldest first). Only a marker a decider wrote counts (`groomer._decides`):
-    the pipeline's own identity decides nothing without a verified console
-    receipt. Of the markers `groomer.decision_match` reads as
+    oldest first). A decline counts when a decider wrote it
+    (`groomer._decides`): the pipeline's own identity decides nothing without a
+    verified console receipt. Of the markers `groomer.decision_match` reads as
     `groomer.APPROVAL_TAG` or `groomer.DECLINE_TAG` naming this proposal, a
     decline counts only with a reason after its `—` (`groomer._REASON_TAIL`),
     as `groomer.read_decisions` reads one; a decline with none is read as
     absent. When the newest kept marker is a decline its reason is returned,
-    so a decider's approval written after the decline lifts it. A marker
-    naming another proposal is never read."""
+    so an approval written after the decline lifts it, when it carries the
+    console's receipt (`groomer.counts`). A marker naming another proposal is
+    never read."""
     newest: tuple[str, str | None] | None = None
     for record in records or ():
         if not isinstance(record, dict) or not groomer._decides(record):
             continue
         body = record.get("body") or ""
         approval = groomer.decision_match(groomer.APPROVAL_TAG, body)
-        if approval and approval.group(1) == proposal_id:
+        if (approval and approval.group(1) == proposal_id
+                and groomer.counts(groomer.APPROVAL_TAG, record)):
             newest = (groomer.APPROVAL_TAG, None)
             continue
         decline = groomer.decision_match(groomer.DECLINE_TAG, body)

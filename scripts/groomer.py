@@ -131,15 +131,15 @@ the approved Cancel list into Canceled with each card's reason commented on it
 (DRE-3338): the approval names a proposal id, the proposal comment carrying that
 id is the record, and the cards in its two tables are the cards that move, in
 that order. An
-approval written by the pipeline's own Linear identity is refused: a gate the
+approval counts only with the console's receipt on it (`counts`): a gate the
 proposer can pass by itself is not a gate.
 
 The CEO says more than yes or no (DRE-3370). Beside `groom-approved` the card
 carries `groom-declined: <id> — <reason>`, `groom-excluded: <id> DRE-N` and
 `groom-added: <id> DRE-N`, all read the same way — anchored at the start of the
-comment, emoji optional — and all honoured only when their author is not the
-pipeline. The drain moves the approved lists MINUS the exclusions (on either
-list) PLUS the additions (to Planning), reads the WHOLE thread to find them,
+comment, emoji optional — and never on the pipeline's word alone; an approval
+and an addition need the console's receipt. The drain moves the approved lists
+MINUS the exclusions (on either list) PLUS the additions (to Planning), reads the WHOLE thread to find them,
 and writes one
 `groom-drained: <id>` record of what it did; every refusal is written down as
 `groom-drain-refused: <id> — <reason>`, and a batch that already carries a
@@ -166,7 +166,9 @@ line, over the marker, the card, the batch, the console user and the time,
 made with a key no workflow or agent holds (`console_receipt.SPEC`). A
 pipeline-written marker carrying a receipt that verifies decides; one without a
 receipt is refused exactly as before; one whose receipt fails is refused with
-the reason in the record. The CEO's own Linear user is read as it always was.
+the reason in the record. An approval, an addition, an accepted rewrite and a
+repo switched back on need that receipt whoever wrote the comment (DRE-13851);
+a decline, an exclusion, a hold and a repo switched off may be typed.
 
 And the next proposal ANSWERS the last decline (DRE-3373). `propose --post`
 reads the card first, and when it finds a decline newer than the last proposal
@@ -550,11 +552,10 @@ PROPOSAL_TAG = "groom-proposal"
 # approval of a batch that was right apart from two rows.
 #
 # All four are read the SAME way — anchored at the start of the comment, emoji
-# optional, id `[0-9a-f]{6,}` (`decision_match`) — and all four are honoured
-# only when their author is not the pipeline's own Linear identity. That last
-# clause is the whole gate (DRE-2721): a marker the proposer can write is a
-# credential the proposer can mint, so it decides nothing — approval included,
-# which is why the self-approval refusal is unchanged by any of this.
+# optional, id `[0-9a-f]{6,}` (`decision_match`) — and none is honoured on the
+# pipeline's own word (DRE-2721): a marker the proposer can write is a
+# credential the proposer can mint, so it decides nothing. The ones that make
+# something happen need the console's receipt (`SIGNED_TAGS`, `counts`).
 APPROVAL_TAG = "groom-approved"
 DECLINE_TAG = "groom-declined"       # `<id> — <reason>`; the reason is required
 EXCLUDE_TAG = "groom-excluded"       # `<id> DRE-N[ — <reason>]`, per card
@@ -571,8 +572,8 @@ ADD_TAG = "groom-added"              # `<id> DRE-N[ — <reason>]`, per card
 HOLD_TAG = "groom-held"              # `<id> DRE-N[ — <reason>]`, per card
 # The CEO's acceptance of a Rewrite first draft (DRE-6667): the drain writes
 # the draft the pipeline posted on card DRE-N as its body and moves it to
-# Planning. The console has no control for it, so it is typed by hand on the
-# standing card, exactly as `groom-added` and `groom-excluded` can be.
+# Planning. It counts only with the console's receipt (`SIGNED_TAGS`), and the
+# console has no control for it yet.
 REWRITE_ACCEPT_TAG = "groom-rewrite-accepted"   # `<id> DRE-N`, per card
 DECISION_TAGS = (APPROVAL_TAG, DECLINE_TAG, EXCLUDE_TAG, ADD_TAG, HOLD_TAG,
                  REWRITE_ACCEPT_TAG)
@@ -3280,11 +3281,12 @@ def decline_to_answer(records: list[dict]) -> dict | None:
         if _PROPOSAL_LINE.match(body.strip()):
             newest_proposal = index
             continue
-        if not _decides(record):
-            continue
         approval = decision_match(APPROVAL_TAG, body)
         if approval:
-            approved.add(approval.group(1))
+            if counts(APPROVAL_TAG, record):
+                approved.add(approval.group(1))
+            continue
+        if not _decides(record):
             continue
         marker = decision_match(DECLINE_TAG, body)
         if not marker:
@@ -3450,26 +3452,24 @@ def render_proposal(proposal: dict) -> str:
     # budget cut short (DRE-3152).
     add(_receipt_line(proposal))
     add("")
-    add("**To approve:** comment `" + approval_comment(proposal["id"])
-        + "` on this card. Approval moves the Planning list to Planning and "
-          "the Cancel list to Canceled. Anything else — including a comment "
-          "that mentions the marker — leaves both lists where they are.")
+    add("**To approve:** press Approve in the console. Approval moves the "
+        "Planning list to Planning and the Cancel list to Canceled. Anything "
+        "else — a comment typed on this card included — leaves both lists "
+        "where they are.")
     add("")
     # The rest of the vocabulary, at the one place the CEO is deciding
-    # (DRE-3370). A marker nobody is told about is a marker nobody writes —
-    # least of all the Rewrite first acceptance (DRE-6667), which the console
-    # has no control for and the CEO types by hand.
+    # (DRE-3370). A marker nobody is told about is a marker nobody writes. The
+    # ones a person may type are given in full; the ones that need the
+    # console's receipt (`SIGNED_TAGS`) are only named (DRE-13851).
     add(f"**To say more than yes:** `{MARK} {DECLINE_TAG}: {proposal['id']} — "
         f"<reason>` declines the batch (the reason is required); "
         f"`{MARK} {EXCLUDE_TAG}: {proposal['id']} DRE-N` keeps a card on "
         f"either list in Intake and out of every later proposal (don't do); "
         f"`{MARK} {HOLD_TAG}: {proposal['id']} DRE-N` keeps it in Intake and "
-        f"ranks it last next time (hold); "
-        f"`{MARK} {ADD_TAG}: {proposal['id']} DRE-N` pulls one in, after the "
-        f"batch; `{MARK} {REWRITE_ACCEPT_TAG}: {proposal['id']} DRE-N` accepts "
-        f"the draft posted on card DRE-N and sends it to Planning with the "
-        f"new body. One comment each, and the newest one about a card "
-        f"wins. {CONSOLE_CONTROLS}")
+        f"ranks it last next time (hold). One comment each, and the newest "
+        f"one about a card wins. Pulling a card in after the batch "
+        f"(`{ADD_TAG}`) and accepting a draft (`{REWRITE_ACCEPT_TAG}`) count "
+        f"only with the console's receipt. {CONSOLE_CONTROLS}")
     add("")
     add("## The population")
     add("")
@@ -4096,11 +4096,11 @@ def _render_rewrite(proposal: dict) -> list:
                  f"{row.get('epic') or '—'} | {_cell(row.get('title'))} | "
                  f"{_what_remains(row)} |")
     w.append("")
-    # What to type, because the console has no control for it (DRE-6667).
-    w.append(f"To accept a draft: comment `{MARK} {REWRITE_ACCEPT_TAG}: "
-             f"{proposal['id']} DRE-N` on this card, with the card's number "
-             f"in place of DRE-N; the draft is the newest `{MARK} "
-             f"{REWRITE_DRAFT_TAG}` comment on that card.")
+    # What an acceptance needs, and where the draft is (DRE-6667, DRE-13851).
+    w.append(f"To accept a draft: `{REWRITE_ACCEPT_TAG}` counts only with the "
+             f"console's receipt, and the console has no control for it yet. "
+             f"The draft is the newest `{MARK} {REWRITE_DRAFT_TAG}` comment "
+             f"on the card.")
     w.append("")
     return w
 
@@ -4344,8 +4344,8 @@ def _render_earlier(proposal: dict) -> list:
             f"{m['identifier']} ({_line(m['why'])})" for m in met) + ".")
         w.append("")
     if left_out:
-        w.append(f"- Not proposed again — you said don't do. `{MARK} {ADD_TAG}: "
-                 f"{proposal['id']} DRE-N` brings one back:")
+        w.append("- Not proposed again — you said don't do. Adding one in the "
+                 "console brings it back:")
         for card in left_out:
             entry = reasons.get(card)
             w.append(f"  - {card} — {_decision_said(entry)}" if entry
@@ -4548,10 +4548,16 @@ _BY_THE_PIPELINE = ("written by the pipeline's own Linear identity — the "
                     "proposer decides nothing about its own proposal")
 
 
-def _by_the_pipeline(tag: str, record: dict) -> str:
-    """Why a pipeline-written marker was dropped — and, when it carried a
-    console receipt that failed, which check it failed (DRE-3754)."""
-    why = f"`{tag}` {_BY_THE_PIPELINE}"
+_NO_RECEIPT = ("counts only with the console's receipt, and this comment "
+               "carries none that holds — make the decision in the console")
+
+
+def _why_not(tag: str, record: dict) -> str:
+    """Why a marker was dropped: the pipeline wrote it, or it needs the
+    console's receipt — and, when it carried one that failed, which check it
+    failed (DRE-3754)."""
+    why = (f"`{tag}` {_BY_THE_PIPELINE}" if record.get("authored_by_pipeline")
+           else f"`{tag}` {_NO_RECEIPT}")
     refused = record.get("receipt_refused")
     return f"{why}; its console receipt was refused: {refused}" if refused else why
 
@@ -4589,14 +4595,29 @@ def _verifier() -> console_receipt.Verifier:
     return _VERIFIER
 
 
-def _decides(record: dict) -> bool:
-    """Is this comment a decision somebody other than the proposer made?
+#: The decisions that make something happen (DRE-13851). Each counts with the
+#: console's receipt and only then, whoever wrote the comment. The others —
+#: decline, exclude, hold, switch a repo off — only stop something, and a
+#: person may type them.
+SIGNED_TAGS = (APPROVAL_TAG, ADD_TAG, REWRITE_ACCEPT_TAG, REPO_RELEASE_TAG)
 
-    Yes when a person wrote it (the author is not the pipeline's own Linear
-    identity, exactly as before), or when the pipeline's key wrote it and
-    `vouch` verified the console's receipt on it."""
-    return (not record.get("authored_by_pipeline")
-            or record.get("vouched_by") == VOUCHED_BY_CONSOLE)
+
+def _signed(record: dict) -> bool:
+    """Did `vouch` verify the console's receipt on this comment?"""
+    return record.get("vouched_by") == VOUCHED_BY_CONSOLE
+
+
+def _decides(record: dict) -> bool:
+    """Is this comment somebody's other than the proposer's? Enough for a
+    decision that stops something: a person wrote it, or the pipeline's key
+    did and `vouch` verified the console's receipt on it."""
+    return not record.get("authored_by_pipeline") or _signed(record)
+
+
+def counts(tag: str, record: dict) -> bool:
+    """Does the decision `tag` on this comment count? One of `SIGNED_TAGS`
+    needs the console's receipt; any other needs `_decides`."""
+    return _signed(record) if tag in SIGNED_TAGS else _decides(record)
 
 
 def _marker_subject(body: str) -> str | None:
@@ -4615,12 +4636,11 @@ def _marker_subject(body: str) -> str | None:
 
 def vouch(records: list[dict], *, card: str,
           verifier: console_receipt.Verifier | None = None) -> list[dict]:
-    """The thread, with every pipeline-written marker's console receipt checked.
+    """The thread, with every marker's console receipt checked.
 
-    Returns copies. A record the pipeline did not write is untouched — the
-    CEO's own marker decides exactly as it always has, and never makes this
-    fetch a key. A pipeline-written marker with NO receipt is untouched too,
-    and so refused exactly as today. One WITH a receipt gets either
+    Returns copies. A marker with NO receipt is untouched, whoever wrote it,
+    and never makes this fetch a key: it can stop something when a person
+    wrote it, and nothing else (`counts`). One WITH a receipt gets either
     `vouched_by` (it decides) or `receipt_refused` (why it does not).
 
     A receipt decides ONCE, at the first comment in the thread that carries
@@ -4633,8 +4653,6 @@ def vouch(records: list[dict], *, card: str,
     for record in records:
         row = dict(record)
         out.append(row)
-        if not row.get("authored_by_pipeline"):
-            continue
         body = row.get("body") or ""
         proposal = _marker_subject(body)
         if proposal is None or not console_receipt.has_trailer(body):
@@ -4689,7 +4707,10 @@ def read_decisions(records: list[dict]) -> dict:
     the approved batch that names no card (DRE-6642); `rewritten` maps a card
     to the `groom-rewrite-accepted` marker that named it last (DRE-6667) —
     the CEO's acceptance of the draft posted on it, and the newest marker
-    about a card still wins between that one and the others.
+    about a card still wins between that one and the others. `stays` maps a
+    card to the addition that named it without the receipt: it brings the card
+    nowhere, and it keeps a card on the Cancel list from being canceled
+    (DRE-13851).
 
     The NEWEST human decision wins, for the approval as it always has and for
     the decline beside it — a thread carries several as batches are re-proposed
@@ -4700,19 +4721,18 @@ def read_decisions(records: list[dict]) -> dict:
     # against the other.
     approvals: list[tuple[int, str]] = []
     declines: list[tuple[int, str, str]] = []
-    by_pipeline_approval = False
-    # Why the pipeline's own approval did not count when it carried a console
-    # receipt that failed (DRE-3754) — named in the refusal, so a click that
-    # did not count says which check it failed rather than only who wrote it.
-    approval_receipt_refused: str | None = None
+    # Why the newest approval that did not count did not — named in the
+    # refusal, with the check its console receipt failed when it carried one
+    # (DRE-3754), so a click that did not count says so.
+    approval_refused: str | None = None
     per_card: list[tuple[str, str, str, str | None]] = []   # tag, pid, card, why
     ignored: list[dict] = []
+    typed_adds: list[tuple[str, str, dict]] = []            # pid, card, mark
     unread: list[tuple[str, str]] = []                      # pid, first line
     drained: list[str] = []
 
     for index, record in enumerate(records):
         body = record.get("body") or ""
-        mine = not _decides(record)
 
         drain = decision_match(DRAINED_TAG, body)
         if drain:
@@ -4724,19 +4744,19 @@ def read_decisions(records: list[dict]) -> dict:
             if not match:
                 continue
             pid, tail = match.group(1), match.group(2)
-            if mine:
+            if not counts(tag, record):
                 # The gate, applied to the whole vocabulary and not only to the
-                # approval: the proposer cannot approve, decline, exclude or
-                # add anything — unless the console signed it (DRE-3754), in
-                # which case `_decides` already said so.
+                # approval: the proposer decides nothing, and what makes
+                # something happen needs the console's receipt (`counts`).
                 if tag == APPROVAL_TAG:
-                    by_pipeline_approval = True
-                    approval_receipt_refused = (record.get("receipt_refused")
-                                                or approval_receipt_refused)
+                    approval_refused = _approval_refusal(record)
                 else:
-                    ignored.append(_ignored(
-                        tag, _by_the_pipeline(tag, record),
-                        _named_card(tail) if tag in PER_CARD_TAGS else None))
+                    mark = _ignored(
+                        tag, _why_not(tag, record),
+                        _named_card(tail) if tag in PER_CARD_TAGS else None)
+                    ignored.append(mark)
+                    if tag == ADD_TAG and mark["identifier"] and _decides(record):
+                        typed_adds.append((pid, mark["identifier"], mark))
                 break
             if tag == APPROVAL_TAG:
                 approvals.append((index, pid))
@@ -4764,8 +4784,7 @@ def read_decisions(records: list[dict]) -> dict:
             break
 
     approved, problem = _current_decision(approvals, declines,
-                                          by_pipeline_approval,
-                                          approval_receipt_refused)
+                                          approval_refused)
     excluded, added, rewritten = {}, {}, {}
     for tag, pid, identifier, reason in per_card:
         if approved and pid != approved:
@@ -4790,6 +4809,8 @@ def read_decisions(records: list[dict]) -> dict:
     unreadable = [line for p, line in unread if approved and p == approved]
     return {"approved": approved, "problem": problem, "excluded": excluded,
             "added": added, "rewritten": rewritten, "ignored": ignored,
+            "stays": {card: mark for pid, card, mark in typed_adds
+                      if not approved or pid == approved},
             "drained": drained, "unreadable_decisions": unreadable}
 
 
@@ -4808,8 +4829,9 @@ def standing_decisions(records: list[dict]) -> dict:
         `groom-rewrite-accepted` (DRE-6667), the newest word about it.
 
     The newest marker per card wins, on whichever proposal it was written,
-    and only a decider's marker counts (`_decides`, DRE-2721 / DRE-3754): the
-    proposer cannot take a card off its own offer. `records` is the WHOLE
+    and only one that `counts` (DRE-2721 / DRE-3754): the proposer cannot take
+    a card off its own offer, and only a signed one puts it back. `records` is
+    the WHOLE
     thread, vouched (`decision_records(..., whole_thread=True)`) — the
     answer about a card can be the oldest comment on the card.
 
@@ -4835,7 +4857,12 @@ def standing_decisions(records: list[dict]) -> dict:
                 continue
             named = _card_tail(match.group(2))
             if named:
-                last[named[0]] = tag
+                # A typed hold never lifts an exclusion: it would put the card
+                # back on offer.
+                if counts(tag, record) and not (
+                        tag == HOLD_TAG and not _signed(record)
+                        and last.get(named[0]) == EXCLUDE_TAG):
+                    last[named[0]] = tag
             else:
                 unreadable.append(console_receipt.marker_line(body))
             break
@@ -4846,17 +4873,24 @@ def standing_decisions(records: list[dict]) -> dict:
             "unreadable": unreadable}
 
 
-def per_card_markers(records: list[dict], standing_card: str) -> list[dict]:
+def per_card_markers(records: list[dict], standing_card: str, *,
+                     typed_adds: bool = False) -> list[dict]:
     """A vouched thread's per-card markers as `groom_memory`'s marker dicts
     (DRE-7824): `{"standing_card", "created_at", "kind", "proposal_id",
     "card", "tail"}`, in thread order.
 
     Read with the matcher every other reader uses (`decision_match`,
-    `_card_tail`), and only for a record `_decides` accepts — the proposer
-    cannot take a card off its own offer. A marker naming no card is not one
-    here; `standing_decisions` lists it on the page (DRE-6642). A comment with
-    no `created_at` takes the stamp of the newest comment before it that has
-    one, or `NO_STAMP`, so it keeps its place rather than being dropped.
+    `_card_tail`), and only for one that `counts` — the proposer cannot take a
+    card off its own offer. Two typed ones say less than signed ones: an
+    exclusion with the tail `move to Cancel` is read as a plain exclusion, and
+    a hold carries `"typed": True`, so that it never lifts an exclusion or a
+    hold on a condition (`groom_memory.all_decisions`). An addition without the
+    receipt is left out, unless `typed_adds` asks for it with `"typed": True`:
+    the cancel step does, because it keeps a card there. A marker naming no
+    card is not one here; `standing_decisions` lists it on the page (DRE-6642).
+    A comment with no `created_at` takes the stamp of the newest comment before
+    it that has one, or `NO_STAMP`, so it keeps its place rather than being
+    dropped.
     """
     out = []
     stamp = NO_STAMP
@@ -4870,11 +4904,18 @@ def per_card_markers(records: list[dict], standing_card: str) -> list[dict]:
             if not match:
                 continue
             named = _card_tail(match.group(2))
-            if named:
-                out.append({"standing_card": standing_card, "created_at": stamp,
-                            "kind": MEMORY_KINDS[tag],
-                            "proposal_id": match.group(1), "card": named[0],
-                            "tail": named[1]})
+            if named and (counts(tag, record)
+                          or (typed_adds and tag == ADD_TAG)):
+                marker = {"standing_card": standing_card, "created_at": stamp,
+                          "kind": MEMORY_KINDS[tag],
+                          "proposal_id": match.group(1), "card": named[0],
+                          "tail": named[1]}
+                if not _signed(record):
+                    if tag == EXCLUDE_TAG and groom_memory.asks_to_cancel(named[1]):
+                        marker["tail"] = None
+                    elif tag in (HOLD_TAG, ADD_TAG):
+                        marker["typed"] = True
+                out.append(marker)
             break
     return out
 
@@ -4895,10 +4936,20 @@ def _named_card(tail: str) -> str | None:
     return named[0] if named else None
 
 
+def _approval_refusal(record: dict) -> str:
+    """The refusal of a drain whose newest approval did not count."""
+    refused = record.get("receipt_refused")
+    refused = f"; its console receipt was refused: {refused}" if refused else ""
+    if record.get("authored_by_pipeline"):
+        return ("the only approval on this card was written by the "
+                "pipeline's own Linear identity — the proposer cannot "
+                f"approve its own proposal{refused}")
+    return f"the approval on this card {_NO_RECEIPT}{refused}"
+
+
 def _current_decision(approvals: list[tuple[int, str]],
                       declines: list[tuple[int, str, str]],
-                      by_pipeline_approval: bool,
-                      receipt_refused: str | None = None,
+                      approval_refused: str | None = None,
                       ) -> tuple[str | None, str | None]:
     """The last word on this card: `(approved id, None)` or `(None, why not)`.
 
@@ -4914,12 +4965,8 @@ def _current_decision(approvals: list[tuple[int, str]],
             return None, (f"the newest decision on this card is a decline of "
                           f"batch `{pid}`: {reason}")
         return approvals[-1][1], None
-    if by_pipeline_approval:
-        refused = (f"; its console receipt was refused: {receipt_refused}"
-                   if receipt_refused else "")
-        return None, ("the only approval on this card was written by the "
-                      "pipeline's own Linear identity — the proposer cannot "
-                      f"approve its own proposal{refused}")
+    if approval_refused:
+        return None, approval_refused
     return None, (f"no comment on this card opens with "
                   f"`{MARK} {APPROVAL_TAG}: <proposal id>` — nothing leaves "
                   f"Intake without the CEO approving a batch")
@@ -4974,11 +5021,10 @@ def held_repos(records: list[dict]) -> list[str]:
     is not bound to a proposal, so the current answer can be the OLDEST comment
     on the card, and the fifty-comment window would lose it.
 
-    Honoured only when the author is not the pipeline's own Linear identity
-    (DRE-2721). The gate matters most in the release direction: a proposer that
-    could switch a repo back on could undo the CEO's own answer and propose the
-    cards anyway. A marker it wrote is ignored and named in the run log, so a
-    hold that did nothing is visible rather than silent.
+    A hold is honoured when the author is not the pipeline's own Linear
+    identity (DRE-2721). A release needs the console's receipt, whoever wrote
+    it (`counts`): it undoes the CEO's own answer. A marker that does not count
+    is named in the run log, so it is visible rather than silent.
     """
     switch: dict[str, bool] = {}
     ignored: list[tuple[str, str]] = []
@@ -4988,18 +5034,14 @@ def held_repos(records: list[dict]) -> list[str]:
             match = repo_switch_match(tag, body)
             if not match:
                 continue
-            if not _decides(record):
-                ignored.append((tag, match.group(1),
-                                record.get("receipt_refused")))
+            if not counts(tag, record):
+                ignored.append((tag, match.group(1), _why_not(tag, record)))
             else:
                 switch[match.group(1)] = tag == REPO_HOLD_TAG
             break
-    for tag, slug, refused in ignored:
-        receipt = (f" (its console receipt was refused: {refused})"
-                   if refused else "")
-        print(f"groomer: `{MARK} {tag}: {slug}` was written by the pipeline's "
-              f"own Linear identity{receipt}, so it was ignored — the proposer "
-              f"does not switch a repo off or back on", file=sys.stderr)
+    for tag, slug, why in ignored:
+        print(f"groomer: `{MARK} {tag}: {slug}` was ignored — {why}",
+              file=sys.stderr)
     return sorted(slug for slug, held in switch.items() if held)
 
 
@@ -5203,8 +5245,12 @@ def proposal_record(pid: str, records: list[dict]) -> dict | None:
     The artifact is a by-product of a run — it expires (30 days), it needs a
     second credential into GitHub Actions, and finding the right one means
     searching runs for the id, which is a re-derivation of a different kind.
+
+    Reads the pipeline's own proposal comments.
     """
     for record in records:
+        if not record.get("authored_by_pipeline"):
+            continue
         parsed = parse_proposal_comment(record.get("body"))
         if parsed and parsed["id"] == pid:
             return parsed
@@ -5449,8 +5495,9 @@ def _drain(lops, *, card: str, lane: str = "Intake", to: str = DRAIN_TO,
             f"draining again", batch=named)
     if record is None:
         raise NoProposalRecord(
-            f"the approval on {card} names batch {pid}, and no proposal comment "
-            f"on this card carries that id — the drain moves the batch that was "
+            f"the approval on {card} names batch {pid}, and no proposal the "
+            f"pipeline posted on this card carries that id — the drain moves "
+            f"the batch that was "
             f"written down, so re-post the proposal (it may have scrolled out of "
             f"the comments this reads) and approve it again", batch=named)
 
@@ -5659,6 +5706,7 @@ def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
     drain writes it no second note and no second description.
     """
     excluded, added = decisions["excluded"], dict(decisions["added"])
+    stays = decisions.get("stays") or {}
     accepted = decisions.get("rewritten") or {}
     to_rewrite = record.get("rewrite") or []
     on_rewrite = {row["identifier"] for row in to_rewrite}
@@ -5669,7 +5717,13 @@ def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
     to_cancel = record.get("cancel") or []
     on_a_list = (in_batch | {row["identifier"] for row in to_cancel}
                  | on_rewrite)
-    ignored = list(decisions["ignored"])
+    # A typed addition that keeps a card off the Cancel list is acted on, in
+    # that card's row, so it is not among the ignored.
+    keeps = {row["identifier"] for row in to_cancel
+             if row["identifier"] in stays
+             and row["identifier"] not in excluded.keys() | added.keys()}
+    ignored = [mark for mark in decisions["ignored"]
+               if not (mark["tag"] == ADD_TAG and mark["identifier"] in keeps)]
     # Accepted cards with no draft to write — counted with the refused
     # decisions, but each already has its own row.
     no_draft: list[dict] = []
@@ -5802,6 +5856,12 @@ def _drain_plan(record: dict, decisions: dict, *, lane: str, held=(),
             # Its row is the addition's, written above: it went to Planning.
             continue
         if kept(row) or left(identifier) or sandboxed(row):
+            continue
+        if identifier in keeps:
+            held_back.append(row)
+            rows.append({"identifier": identifier, "outcome": "held back",
+                         "why": f"a typed `{ADD_TAG}` keeps it from being "
+                                f"canceled, and moves it nowhere"})
             continue
         cancelling.append({**row, "outcome": "cancelled"})
         rows.append({"identifier": identifier, "outcome": "cancelled",
