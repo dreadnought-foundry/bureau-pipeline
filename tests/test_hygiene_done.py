@@ -22,8 +22,8 @@ hygiene lane fixture takes: `lanes`, `prs` and a `gh` map from an argv joined
 with single spaces to the stdout the fake `ctx.gh` answers. Its three proof
 records, and the thirteen the record-by-record test reads, are copies of
 `docs/*proof*.md` at bureau-pipeline `main` commit
-2e5aefaf7505cb8450208ced5e28334bea134512 (2026-09-30 18:36 PT), byte for byte,
-in `tests/fixtures/hygiene-done-records/` — never a glob of the live checkout.
+2e5aefaf7505cb8450208ced5e28334bea134512 (2026-09-30 18:36 PT), byte for byte
+but for one (see `BLOBS`), in `tests/fixtures/hygiene-done-records/` — never a glob of the live checkout.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_hygiene_done.py -v
 """
@@ -615,7 +615,7 @@ class TestTheThirteenRecordsOnMain:
         assert len(CLOSES) + len(NOT_MET) + len(NO_TABLE) == 13
 
     @pytest.mark.parametrize("name", sorted(BLOBS))
-    def test_each_copy_is_byte_for_byte_the_record_at_2e5aefaf(self, name):
+    def test_each_copy_holds_the_text_its_id_was_taken_from(self, name):
         assert _blob_id((RECORDS / name).read_bytes()) == BLOBS[name]
 
     @pytest.mark.parametrize("name", sorted(CLOSES))
