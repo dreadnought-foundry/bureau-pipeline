@@ -465,5 +465,6 @@ class TestTheFailedServiceHoldReusesTwoActs:
             assert "DRE-8817" in row["why"], name
             assert "runner service" in row["means"], name
         again = self._row("canceled-check-again")
-        assert "six hours" in again["cadence_why"]
+        assert "15 minutes" in again["cadence_why"]
+        assert "HELD_MINUTES" in again["cadence_why"]
         assert "held:" in again["why"]

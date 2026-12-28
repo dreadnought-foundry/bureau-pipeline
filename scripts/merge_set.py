@@ -5,7 +5,8 @@ The merge slot (`merge_slot.py`) lets one pull request at a time be tested on
 the latest `main`. Where a repo switches sets on, the holder of the slot may
 bring up to three that are waiting with it. The gate merges them one by one
 onto a branch made from `main`'s tip, tests that branch, and on green moves
-`main` up to exactly the commit that was tested.
+`main` up to exactly the commit that was tested, or merges the set's own pull
+request at that commit where `main` is protected.
 
 This module only decides. It never calls GitHub: each caller reads, hands in
 what it read, and acts on the answer. Whatever could not be read answers with
@@ -32,6 +33,7 @@ from typing import Any, Optional
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import proof_record  # noqa: E402 — the one reader of a record's branch name
+import set_landing  # noqa: E402 — the branch's name, and how its merge is known
 from order_sensitive_refresh import current_main_on  # noqa: E402
 
 #: The setting, beside `require_current_main` in `.github/bureau/merge-recheck.json`.
@@ -41,7 +43,7 @@ MOST = 4
 
 #: The one branch a set is made on. One name is enough: the merge slot lets one set
 #: exist at a time, and GitHub refuses to make a branch that is already there.
-BRANCH = "bot/merge-set"
+BRANCH = set_landing.BRANCH
 #: GitHub's own subject for a merge. The release notes, the sweep and the repair of
 #: a red `main` each read a merge's number from it.
 _SUBJECT = re.compile(r"Merge pull request #([1-9][0-9]*) from ")
@@ -236,9 +238,9 @@ def describe(members: Sequence[Member], approvers: Mapping[int, str], base: str,
     return "\n".join([
         *([whats_new, ""] if whats_new else []),
         f"The merge gate is testing these {len(members)} pull requests together, on `main` at "
-        f"`{base}`. When the checks pass, `main` moves up to exactly this branch's last "
-        "commit, and each one below shows as merged. If a check fails, they are tested in "
-        "smaller groups.",
+        f"`{base}`. When the checks pass, exactly this branch's last commit goes to `main`, "
+        "and each one below shows as merged. If a check fails, they are tested in smaller "
+        "groups.",
         "",
         "| Pull request | Commit | Approved by |",
         "| -- | -- | -- |",

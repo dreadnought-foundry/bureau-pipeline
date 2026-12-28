@@ -33,6 +33,11 @@ own `**Waits for stable:** DRE-N` line names a merge bureau-pipeline's
 (`scripts/stable_wait.py`). It is a declared wait too, never clocked: a stuck
 channel raises its own alert (`scripts/channel_hold.py`).
 
+A ninth came with DRE-13580: `in-joined-pull`, said when another card's pull
+request names this card on its `Batch closes:` line, and once more when that
+one has merged and the card is still open (`scripts/joined_pull.py`). A
+declared wait, never clocked.
+
 `SAYS_WHY` is every opener a Queued card's thread may carry as the sweep's
 answer for why it has not moved: this module's, the hold stamp, the agent
 blocker's marker, and the ten refusals that already post once. The PROOF card
@@ -80,10 +85,14 @@ OBSERVE_AFTER_RELEASE = "observe-after-release"
 #: channel, which the first pass after `stable` carries the merge ends.
 WAITS_FOR_STABLE = "waits-for-stable"
 
+#: Another card's pull request names this one on its `Batch closes:` line
+#: (DRE-13580): a declared wait for that pull request, `scripts/joined_pull.py`.
+IN_JOINED_PULL = "in-joined-pull"
+
 #: Every reason the comment may name, in the order `promote_ready` meets them
 #: at the budget exit and after it.
 REASONS = (WIP_CAP, HELD, EPIC_NOT_ACTIVE, EPIC_GATE, EPIC_CAP_QUEUED, OBSERVE_AFTER,
-           OBSERVE_AFTER_RELEASE, WAITS_FOR_STABLE)
+           OBSERVE_AFTER_RELEASE, WAITS_FOR_STABLE, IN_JOINED_PULL)
 
 # `reconcile` owns these two, and importing it here would be a cycle — it
 # imports this module. `tests/test_promotion_wait.py` pins both to the
@@ -174,7 +183,8 @@ def notice(reason: str, card: str, *, epic: str | None = None,
            epic_lane: str | None = None, active: int | None = None,
            cap: int | None = None, at: str | None = None,
            line: str | None = None, repo: str | None = None,
-           named: str | None = None, sha: str | None = None) -> str:
+           named: str | None = None, sha: str | None = None,
+           pull: int | None = None, merged: bool = False) -> str:
     """The comment for `reason`: its first line the contract's, then what the
     card waits on and what releases it, in plain words. `at` and `line` are
     `observe-after`'s: the time in PT and the card's line as written, quoted
@@ -183,6 +193,7 @@ def notice(reason: str, card: str, *, epic: str | None = None,
     `epic` and `repo`, the repo whose build merge the line counts from.
     `waits-for-stable` takes `line`, `named` — the card the line names — and
     `sha`, that card's merge commit, None while it has not merged.
+    `in-joined-pull` takes `pull`, the pull request's number, and `merged`.
 
     `observe-after` is said once per card, with the time read on the pass
     that said it. A relative line's time counts from the epic's newest build
@@ -251,6 +262,22 @@ def notice(reason: str, card: str, *, epic: str | None = None,
         releases = (f"bureau-pipeline's `stable` tag moving to a commit that "
                     f"carries {named}'s merge. The first sweep after that "
                     "promotes it as usual.")
+    elif reason == IN_JOINED_PULL:
+        if merged:
+            first = f"{card} was delivered by pull request #{pull}, which has merged."
+            waits = ("nothing more. It isn't built again, and it is still open "
+                     "because the merge didn't close it.")
+            releases = ("a person checking the work and closing the card by hand. "
+                        "If it still has to be built by itself, move it to Planning, and "
+                        "it is built again from there.")
+        else:
+            first = (f"{card} is delivered by pull request #{pull}, which names it on "
+                     "its `Batch closes:` line.")
+            waits = f"pull request #{pull}. Until then this card isn't built by itself."
+            releases = (f"#{pull} merging. In a project that isn't live yet, the merge "
+                        "closes this card. In a live project, a person closes it by "
+                        f"hand. If #{pull} closes without merging, or somebody takes "
+                        "this card off that line, the next sweep builds it as usual.")
     else:  # EPIC_CAP_QUEUED — key() refused anything else above
         first = f"{card} waits on its epic {epic}, which the epic cap has queued in line."
         waits = (f"a place under the epic cap for epic {epic}, which waits its "

@@ -58,7 +58,7 @@ class GitHub:
             "branches": {"main": START}, "pulls": {}, "refs": {}, "tags": {}, "runs": {},
             "moves": [], "clashes": [], "broken": [], "conflicts": [], "made": 0, "minute": 0,
             "wakes": [], "sent": [], "repo": REPO, "gate": GATE, "real_time": False,
-            "refuses_moves": False}
+            "refuses_moves": False, "locked": False}
 
     def save(self):
         self.path.write_text(json.dumps(self.now))
@@ -229,7 +229,8 @@ class GitHub:
         pull, branches = self.now["pulls"].get(str(number)), self.now["branches"]
         if pull is None:
             raise Refused(404, "Not Found")
-        return {"number": int(number), "state": pull["state"], "draft": pull["draft"],
+        return {"number": int(number), "node_id": f"PR_{number}",
+                "state": pull["state"], "draft": pull["draft"],
                 "html_url": f"https://github.com/{self.now['repo']}/pull/{number}",
                 "merged": pull["merged"], "title": pull["title"], "body": pull["body"],
                 "merged_at": self.clock if pull["merged"] else None, "created_at": pull["made"],
@@ -293,8 +294,9 @@ class GitHub:
         if str(given.get("force", "false")).lower() != "false":
             raise AssertionError(f"{branch} was moved with force")
         self._commit(new)
-        if self.now["refuses_moves"]:  # a rule on `main` that lets nobody move it this way
-            raise Refused(422, "Repository rule violations found")
+        if branch == "main" and (self.now["refuses_moves"] or self.now["locked"]):
+            # `locked` takes changes through a pull request only, `refuses_moves` takes none
+            raise Refused(422, "Changes must be made through a pull request.")
         if not self.contains(new, self.now["branches"][branch]):
             raise Refused(422, "Update is not a fast forward")
         self.move(branch, new, tested=new)
@@ -303,6 +305,24 @@ class GitHub:
             os.kill(os.getppid(), signal.SIGKILL)
             os._exit(1)  # nothing waits for this call now, so a later save would race the test
         return self.one_ref(None, branch)
+
+    def merge_pull(self, given, number):
+        """The merge button, held to the head it names (DRE-13521). As on GitHub, nothing here
+        holds it to the `main` the head was tested on."""
+        pull, head = self.pull(number), self.head(number)
+        if self.now["refuses_moves"] or pull["draft"] or pull["state"] != "open":
+            raise Refused(405, "Pull Request is not mergeable")
+        if given["sha"] != head:
+            raise Refused(409, "Head branch was modified. Review and try the merge again.")
+        assert given["merge_method"] == "merge"
+        old = self.main
+        new = self.merged(old, head, f"{given['commit_title']}\n\n{given['commit_message']}")
+        self.move("main", new, tested=head if self.contains(head, old) else None)
+        if self.now.pop("stops_the_run", False):  # the runner is lost just after the merge
+            self.save()
+            os.kill(os.getppid(), signal.SIGKILL)
+            os._exit(1)
+        return {"sha": new, "merged": True}
 
     def merge_branch(self, given):
         base, head = given["base"], given["head"]
@@ -355,7 +375,11 @@ class GitHub:
         return a_page(self.pull(number)["comments"], given)
 
     def when_edited(self, asked):
-        """The one GraphQL question a set asks. Nobody edits a comment here."""
+        """The GraphQL question a set asks, and its one change: the draft mark comes off.
+        Nobody edits a comment here."""
+        if "markPullRequestReadyForReview" in asked["query"]:
+            self.pull(asked["variables"]["id"].removeprefix("PR_"))["draft"] = False
+            return {"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": False}}}}
         if "lastEditedAt" not in asked["query"]:
             raise Unknown(f"graphql {asked['query']}")
         known = {c["node_id"] for p in self.now["pulls"].values() for c in p["comments"]}
@@ -508,6 +532,7 @@ CALLS = [
     ("GET", r"commits", GitHub.branch_commits),
     ("GET", r"pulls/(\d+)/commits", GitHub.pull_commits),
     ("PUT", r"pulls/(\d+)/update-branch", GitHub.update_branch),
+    ("PUT", r"pulls/(\d+)/merge", GitHub.merge_pull),
     ("GET", r"compare/(.+?)\.\.\.(.+)", GitHub.compare),
     ("POST", r"merges", GitHub.merge_branch),
     ("GET", r"pulls", GitHub.list_pulls),

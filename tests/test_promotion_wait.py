@@ -202,16 +202,18 @@ def _opens(comment: str, reason: str, card: str = CARD) -> bool:
 
 
 class TestTheVocabulary:
-    def test_the_eight_reasons(self):
+    def test_the_nine_reasons(self):
         # `observe-after` since DRE-9882: a card whose `Observe after:` time
         # has not come waits in Queued, and says so — and
         # `observe-after-release` for one whose release has not happened on
         # this repo, so no time can be read yet. `waits-for-stable` since
         # DRE-10856: a card whose `Waits for stable:` line names a merge
         # bureau-pipeline's `stable` tag does not carry yet.
+        # `in-joined-pull` since DRE-13580: another card's pull request delivers it.
         assert promotion_wait.REASONS == (
             "wip-cap", "held", "epic-not-active", "epic-gate", "epic-cap-queued",
-            "observe-after", "observe-after-release", "waits-for-stable")
+            "observe-after", "observe-after-release", "waits-for-stable",
+            "in-joined-pull")
 
     def test_the_opener(self):
         assert promotion_wait.OPENER == "🧾 promotion-wait"

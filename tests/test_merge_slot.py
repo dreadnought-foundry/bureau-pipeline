@@ -803,6 +803,17 @@ class TestMergedPrs:
         ]}
         assert merge_slot.merged_prs(payload) == [7, 8]
 
+    def test_a_landed_set_is_its_members_and_not_one_more_change(self):
+        """On a protected main a set adds a merge of its own above them (DRE-13521)."""
+        two = [{"sha": "a" * 40}, {"sha": "b" * 40}]
+        payload = {"commits": [
+            {"parents": two, "commit": {"message": "Merge pull request #7 from a/b"}},
+            {"parents": two, "commit": {"message": "Merge pull request #8 from a/c"}},
+            {"parents": two, "commit": {
+                "message": "Merge pull request #9 from a/bot/merge-set\n\nMerge set: #7, #8"}},
+        ]}
+        assert merge_slot.merged_prs(payload) == [7, 8]
+
     @pytest.mark.parametrize("content", [
         None,                                   # no file at all
         "not json",
@@ -884,6 +895,22 @@ class TestClash:
         ])
         assert answer["clash"] == "yes"
         assert answer["checks"] == "unit,lint"
+
+    def test_checks_that_were_only_canceled_are_no_clash(self, gh, tmp_path):
+        gh.put(4, held(246, head=H))
+        answer = clash(tmp_path, 246, H, [
+            ("unit", "completed", "cancelled", TESTS_WF),
+            ("lint", "completed", "success", LINT_WF),
+        ])
+        assert answer == {"clash": "canceled", "checks": "unit"}
+
+    def test_a_failure_beside_a_canceled_check_is_a_clash(self, gh, tmp_path):
+        gh.put(4, held(246, head=H))
+        answer = clash(tmp_path, 246, H, [
+            ("unit", "completed", "cancelled", TESTS_WF),
+            ("lint", "completed", "failure", LINT_WF),
+        ])
+        assert answer == {"clash": "yes", "checks": "lint"}
 
     def test_a_check_still_running(self, gh, tmp_path):
         gh.put(4, held(246, head=H))

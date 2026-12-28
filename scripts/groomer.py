@@ -4634,6 +4634,16 @@ def _marker_subject(body: str) -> str | None:
     return None
 
 
+def _marker_name(body: str) -> str:
+    """The marker's kind and its batch, for a log line: never its free text."""
+    for tag in DECISION_TAGS:
+        found = decision_match(tag, body)
+        if found:
+            return f"{tag}: {found.group(1)}"
+    return next((tag for tag in REPO_TAGS if repo_switch_match(tag, body)),
+                "a marker")
+
+
 def vouch(records: list[dict], *, card: str,
           verifier: console_receipt.Verifier | None = None) -> list[dict]:
     """The thread, with every marker's console receipt checked.
@@ -4671,14 +4681,13 @@ def vouch(records: list[dict], *, card: str,
             created_at=row.get("created_at"))
         if why:
             row["receipt_refused"] = why
-            print(f"groomer: `{console_receipt.marker_line(body)}` on {card} "
+            print(f"groomer: `{_marker_name(body)}` on {card} "
                   f"was not honoured — {why}", file=sys.stderr)
             continue
         honoured.add(signed)
         row["vouched_by"] = VOUCHED_BY_CONSOLE
-        print(f"groomer: `{console_receipt.marker_line(body)}` on {card} is "
-              f"honoured on a console receipt — console user {receipt.user}, "
-              f"signed {receipt.at}", file=sys.stderr)
+        print(f"groomer: `{_marker_name(body)}` on {card} is "
+              f"honoured on a console receipt, signed {receipt.at}", file=sys.stderr)
     return out
 
 

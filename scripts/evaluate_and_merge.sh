@@ -832,6 +832,25 @@ if [ "$CURRENT_MAIN" = on ] && [ "$MERGE_SET_MODE" != check ]; then
     --review-workflows "$REVIEW_WORKFLOWS" > /tmp/slot-clash.txt 2>/dev/null \
     || echo 'clash=no' > /tmp/slot-clash.txt
   sed 's/^/merge slot: /' /tmp/slot-clash.txt
+  # Its tests were canceled and none failed, so nothing clashed (DRE-13521). It gives the
+  # slot up as well, and the run that tests it again brings it back here.
+  if grep -qx 'clash=canceled' /tmp/slot-clash.txt; then
+    CLASH_CHECKS=$(grep -m1 '^checks=' /tmp/slot-clash.txt | cut -d= -f2- || true)
+    CLASH_CHECKS=${CLASH_CHECKS//,/, }
+    CLASH_TIP=
+    if gh api "repos/$REPO_FULL/compare/$BASE...$SHA" > /tmp/clash-compare.json 2>/dev/null; then
+      CLASH_TIP=$(tip_of /tmp/clash-compare.json)
+    fi
+    HELD_MARK="Merge gate: held — tests canceled against main at ${CLASH_TIP:-a tip that could not be read} @$SHA"
+    printf '⏸️ %s — %s canceled, none failed\n\n%s\n' "$HELD_MARK" "$CLASH_CHECKS" \
+      "Not merged. This pull request held the merge slot, and its checks were canceled before they finished, so nothing says it is wrong. It gives the slot up and the next pull request goes on. When its checks run again and pass, the merge gate looks at it again." \
+      > /tmp/current-main-note.md
+    current_main_note "$HELD_MARK"
+    echo "merge slot: release after canceled tests — slot=$(slot_release)"
+    sweep_wake
+    CM_LINE="held PR #$PR — $CLASH_CHECKS canceled, none failed"
+    exit 0
+  fi
   if grep -qx 'clash=yes' /tmp/slot-clash.txt; then
     CLASH_CHECKS=$(grep -m1 '^checks=' /tmp/slot-clash.txt | cut -d= -f2- | sed 's/,/, /g' || true)
     CLASH_CHECKS=${CLASH_CHECKS:-a required check}
@@ -1571,8 +1590,13 @@ if [ "$REFRESH" = "refresh" ]; then
   # Where the repo switches sets on (DRE-12939), the holder is tested with others that
   # wait, on a branch of the set's own. Any answer but these two, a failure included,
   # refreshes it alone below, as in a repo without sets.
+  SET_NEXT=""
   if [ "$REFRESH_RULE" = current-main ] && grep -q '"merge_sets"' .github/bureau/merge-recheck.json; then
+    # It runs this script again, up to the decision, for one that has not asked for its
+    # turn (DRE-13521). That writes /tmp files this run has read; none is read below, where
+    # this branch ends.
     python3 .bureau-pipeline/scripts/merge_set_run.py form \
+      --script "$0" --scratch /tmp/ \
       --repo "$REPO_FULL" --pr "$PR" --head "$SHA" --base "$BASE" --qa-login "$QA_LOGIN" \
       --declaration-file .github/bureau/merge-recheck.json > /tmp/merge-set.txt || : > /tmp/merge-set.txt
     sed 's/^/merge set: /' /tmp/merge-set.txt
@@ -1580,6 +1604,7 @@ if [ "$REFRESH" = "refresh" ]; then
       CM_LINE="testing PR #$PR in set #$(grep -m1 '^pull=' /tmp/merge-set.txt | cut -d= -f2- || true)"
       exit 0
     fi
+    SET_NEXT=$(grep -m1 '^nudge=' /tmp/merge-set.txt | cut -d= -f2- || true)
   fi
   # One PUT for every rule, bound to the evaluated head. It merges the base in
   # on GitHub's servers — the fork refresh and the current-main refresh both —
@@ -1638,6 +1663,11 @@ if [ "$REFRESH" = "refresh" ]; then
   elif [ "$REFRESH_RULE" = "current-main" ]; then
     echo "update-branch refused for $SHA — not merging; giving the merge slot back (slot=$(slot_release))"
     sweep_wake
+    # A set's leader that conflicts names the next in line, which may lead now (DRE-13521).
+    if [ -n "$SET_NEXT" ]; then
+      . .bureau-pipeline/scripts/merge_set_steps.sh
+      send_to_the_gate "$SET_NEXT"
+    fi
     CM_LINE="waiting — update-branch was refused for $SHA, and the merge slot was given back"
   else
     echo "update-branch refused for $SHA — not merging; the next evaluation decides again"

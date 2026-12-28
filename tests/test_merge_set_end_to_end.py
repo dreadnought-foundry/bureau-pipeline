@@ -151,13 +151,14 @@ class RealGateTest(unittest.TestCase):
 
     def four_waiting(self):
         repo = self.repo
-        for number in range(1, 6):
-            repo.push(number)
+        repo.push(1)
         repo.push(6, "docs/note.md")
-        repo.do("merge_alone", 6)  # `main` moves, so all five are behind it
+        repo.do("merge_alone", 6)  # `main` moves, so #1 is behind it
         repo.wake(1)
         self.assertEqual(repo.holder(), 1, repo.output)
-        self.assertIsNone(repo.the_set(), "nobody waited yet")
+        self.assertIsNone(repo.the_set(), "nothing else was ready yet")
+        for number in range(2, 6):
+            repo.push(number)
         for number in range(2, 6):
             repo.wake(number)
             self.assertEqual(len(repo.notes(number, merge_slot.WAITING_OPENER)), 1, repo.output)
@@ -170,6 +171,21 @@ class RealGateTest(unittest.TestCase):
         self.assertEqual(repo.members(), [2, 3, 4, 5], repo.output)
         self.assertEqual(repo.holder(), 2, "the leader keeps the slot while its set is tested")
         return repo
+
+    def test_the_ready_ones_that_never_asked_join_the_first_to_wake(self):
+        """DRE-13521: they are ready, so the first one doesn't go alone ahead of them."""
+        repo = self.repo
+        for number in range(1, 6):
+            repo.push(number)
+        repo.push(6, "docs/note.md")
+        repo.do("merge_alone", 6)
+        repo.wake(1)
+        self.assertIsNotNone(repo.the_set(), repo.output)
+        self.assertEqual(repo.members(), [1, 2, 3, 4], repo.output)
+        self.assertEqual(repo.holder(), 1)
+        repo.test_and_wake(repo.the_set())
+        self.assertEqual(repo.merged(1, 2, 3, 4, 5), [1, 2, 3, 4], repo.output)
+        self.every_move_was_tested()
 
     def every_move_was_tested(self):
         for move in self.repo.github.now["moves"]:
@@ -295,6 +311,38 @@ class RealGateTest(unittest.TestCase):
         repo.test_and_wake(repo.the_set())
         self.assertEqual(repo.merged(2, 3, 4, 5), [2, 3, 4, 5], repo.output)
         self.every_move_was_tested()
+
+    def test_a_main_that_takes_pull_requests_only_lands_the_sets_own(self):
+        """DRE-13521: at the tested commit, with one merge above the members' own."""
+        repo = self.four_waiting()
+        world = repo.github
+        world.now["locked"] = True
+        world.save()
+        number, before = repo.the_set(), repo.github.main
+        tip = repo.github.head(number)
+        repo.test_and_wake(number)
+        world = repo.github
+        self.assertEqual(world.now["commits"][world.main]["parents"], [before, tip], repo.output)
+        self.assertEqual(repo.merged(number, 2, 3, 4, 5), [number, 2, 3, 4, 5])
+        self.assertEqual(sorted(repo.told_merged()), ["DRE-2", "DRE-3", "DRE-4", "DRE-5"])
+        self.assertIsNone(repo.the_set())
+        self.assertIsNone(repo.holder(), repo.output)
+        self.every_move_was_tested()
+
+    def test_a_run_lost_just_after_the_sets_own_merge_is_finished_by_the_next(self):
+        repo = self.four_waiting()
+        world = repo.github
+        world.now.update(locked=True, stops_the_run=True)
+        world.save()
+        number = repo.the_set()
+        repo.do("test", repo.github.head(number))
+        repo.wake(number, stops=True)
+        self.assertEqual(repo.merged(number, 2, 3, 4, 5), [number, 2, 3, 4, 5], repo.output)
+        self.assertEqual(repo.told_merged(), [], "nobody was told yet")
+        repo.wake(number)
+        self.assertEqual(sorted(repo.told_merged()), ["DRE-2", "DRE-3", "DRE-4", "DRE-5"],
+                         repo.output)
+        self.assertIsNone(repo.holder(), repo.output)
 
     def test_github_refuses_to_move_main(self):
         """The leader then goes alone, so the same set is not tested again and again."""
