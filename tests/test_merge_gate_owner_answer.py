@@ -70,9 +70,36 @@ def test_outside_prelaunch_nothing_changes(stage, comments, answer):
         after.action, after.reason, after.notes, after.ask_stage)
 
 
-def test_a_pull_request_always_gated_as_live_is_not_asked_about():
-    for kw in ({"head_branch": PROOF_BRANCH}, {"stage_change": True, "stage_decision": "verified"}):
-        assert not decide(APPROVED, stage="prelaunch", **kw).ask_owner_answer
+STAGE_CHANGE = {"stage_change": True, "stage_decision": "verified"}
+RECORD = {"applies": True, "path": "docs/x.md", "detail": None,
+          "text": "| Criterion | Result |\n|---|---|\n| It works | Met. |\n"}
+
+
+@pytest.mark.parametrize("kw", [STAGE_CHANGE, {"head_branch": PROOF_BRANCH, "proof": RECORD},
+                                {"head_branch": PROOF_BRANCH, "proof": {**RECORD, "alone": False}}])
+def test_a_pull_request_gated_as_live_is_asked_about_too(kw):
+    first = decide(APPROVED, **kw)
+    assert (first.action, first.ask_stage) == ("merge", True)
+    d = decide(APPROVED, stage="prelaunch", **kw)
+    assert (d.action, d.ask_owner_answer) == ("merge", True)
+    for answer, does in (("clear", "merge"), ("wait", "wait"), ("hold", "hold")):
+        assert decide(APPROVED, stage="prelaunch", owner_answer=answer, **kw).action == does
+    unread = decide(APPROVED, stage="unread", **kw)
+    assert (unread.action, unread.reason) == ("wait", UNREAD)
+    # The review stays required, as under `live`.
+    assert decide([], stage="prelaunch", owner_answer="clear", **kw).action != "merge"
+
+
+def test_a_proof_record_alone_is_not_asked_about():
+    kw = {"head_branch": PROOF_BRANCH, "proof": {**RECORD, "alone": True}}
+    for stage in (None, "prelaunch", "unread"):
+        d = decide(APPROVED, stage=stage, **kw)
+        assert (d.action, d.ask_owner_answer, d.ask_stage) == ("merge", False, False), stage
+
+
+def test_a_record_that_says_alone_on_another_branch_is_asked_about():
+    d = decide(APPROVED, stage="prelaunch", proof={**RECORD, "alone": True})
+    assert (d.action, d.ask_owner_answer) == ("merge", True)
 
 
 def test_an_unread_main_does_not_skip_the_question():
@@ -97,7 +124,7 @@ def test_a_merge_waits_while_the_stage_is_unread(branch, answer):
 def test_an_unread_stage_changes_no_other_answer():
     """Everywhere but at the merge it is gated as `live`."""
     for kw in ({"comments": []}, {"comments": [critic("REQUEST_CHANGES")]}, {"is_draft": True},
-               {"head_branch": PROOF_BRANCH}, {"stage_change": True, "stage_decision": "verified"}):
+               {"stage_change": True, "stage_decision": "unverified"}):
         unread, live = (decide(**{"comments": APPROVED, **kw, "stage": s}) for s in ("unread", "live"))
         assert (unread.action, unread.reason) == (live.action, live.reason), kw
 
@@ -224,7 +251,22 @@ def test_a_stage_that_could_not_be_read_waits():
     gate = step("answer=clear", seed=(APPROVE_HEAD,), release_fails=["main"])
     assert (gate.decision(), gate.merges, asked(gate)) == ("wait", [], []), gate.explain()
     assert "release stage: live" in gate.proc.stdout, gate.explain()
-    assert len(gate.comments) == 1, gate.explain()
+    assert len([c for c in world.stage_reads(gate)]) == 3, gate.explain()
+
+
+def test_an_unread_stage_leaves_one_note_the_sweep_reads():
+    gate = step("answer=clear", seed=(APPROVE_HEAD,), release_fails=["main"])
+    [note] = gate.comments[1:]
+    first = note["body"].splitlines()[0]
+    assert first.startswith(f"⏳ Merge gate: stage unread @{world.GATE_HEAD} at "), gate.explain()
+    assert "VERDICT:" not in note["body"]
+
+
+@pytest.mark.parametrize("over", [{}, {"release_fails": ["main"], "seed": ()}])
+def test_no_note_when_the_stage_is_not_what_it_waits_for(over):
+    """A read stage; and an unread one on a pull request nobody approved yet."""
+    gate = step("answer=wait", **{"seed": (APPROVE_HEAD,), **over})
+    assert gate.merges == [] and "stage unread" not in json.dumps(gate.comments), gate.explain()
 
 
 def test_a_project_with_no_release_file_merges_as_before():

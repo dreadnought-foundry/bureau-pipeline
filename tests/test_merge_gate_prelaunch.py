@@ -705,7 +705,8 @@ class TheStageIsReadFromTheDefaultBranchTest(unittest.TestCase):
         for release in ({"main": PRELAUNCH_TEXT}, {}):
             with self.subTest(release=release):
                 gate = run_gate(fixture(release=release))
-                self.assertEqual(len(stage_reads(gate)), 1, gate.explain())
+                # No file is believed only when a second read says so too (DRE-13710).
+                self.assertEqual(len(stage_reads(gate)), 1 if release else 2, gate.explain())
                 printed = [ln for ln in gate.proc.stdout.splitlines()
                            if ln.startswith("decision=")]
                 self.assertEqual(len(printed), 1, gate.explain())
@@ -756,7 +757,8 @@ class TheStageIsReadFromTheDefaultBranchTest(unittest.TestCase):
                 self.assertEqual(len(gate.merges), 1, gate.explain())
                 self.assertEqual(
                     [c[1] for c in stage_reads(gate)],
-                    [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"], gate.explain())
+                    [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"] * (1 if release else 2),
+                    gate.explain())
 
     def test_a_stop_at_ci_reads_no_stage(self):
         """Only the critic stop and the merge path read the stage: a head
@@ -833,9 +835,9 @@ class TheDecisionCheckRunsOnlyOnAStageChangeTest(unittest.TestCase):
                         env={"CHANGES_STAGE": "true"})
         self.assertEqual(gate.index(["<changes_stage>"]), [], gate.explain())
         # Neither side of the pull request is read — only the default branch,
-        # the stage look every merge makes (DRE-10733).
+        # the stage look every merge makes (DRE-10733), twice for "no file".
         self.assertEqual([c[1] for c in stage_reads(gate)],
-                         [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"], gate.explain())
+                         [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"] * 2, gate.explain())
         self.assertEqual(gate.decision(), "merge", gate.explain())
 
     def test_a_compare_list_naming_the_file_is_asked(self):
@@ -857,9 +859,9 @@ class TheDecisionCheckRunsOnlyOnAStageChangeTest(unittest.TestCase):
         fx["release_fails"] = [MERGE_BASE, GATE_HEAD]
         gate = run_gate(fx, seed=(APPROVE_HEAD,))
         # Only the default branch is read, by the stage look every merge makes
-        # (DRE-10733). It has no release.json, which reads live.
+        # (DRE-10733). It has no release.json, read twice, which reads live.
         self.assertEqual([c[1] for c in stage_reads(gate)],
-                         [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"], gate.explain())
+                         [f"repos/{REPO}/contents/{RELEASE_PATH}?ref=main"] * 2, gate.explain())
         self.assertEqual(gate.decision(), "merge", gate.explain())
         self.assertEqual(len(gate.merges), 1, gate.explain())
 

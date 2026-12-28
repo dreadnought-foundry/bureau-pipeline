@@ -923,6 +923,17 @@ class TestGather:
         why = proof_record.shortfall(proof_record.read_payload(out))
         assert why.startswith(f"{path} has 2 row(s) not met"), why
 
+    def test_it_says_whether_the_record_is_all_the_pull_request_changes(self):
+        """DRE-13710: the merge gate asks about one that changes more."""
+        record, other = added(RECORD_PATH), added("scripts/a.py")
+        for files, alone in (([record], True), ([record, other], False),
+                             ([record, {"path": "docs/b.md", "changeType": "DELETED"}], False)):
+            _, out, _ = gather({"headRefName": "agent/DRE-5798-proof-record", "files": files}, MET)
+            assert out["alone"] is alone, files
+        _, out, _ = gather({"headRefName": "agent/DRE-5798-proof-record",
+                            "files": [added(RECORD_PATH, "MODIFIED")]}, MET)
+        assert out["alone"] is False
+
     def test_a_record_it_could_not_read_is_written_as_unread(self):
         proc, out, _ = gather({"headRefName": "agent/DRE-5798-proof-record",
                                "files": [added(RECORD_PATH)]}, gh_fails=True)

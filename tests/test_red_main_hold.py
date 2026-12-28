@@ -583,13 +583,10 @@ class TestTheLiftedWhy:
             "main could not be read, so this evaluation gated it as live")
         assert why("live", "", "") == "the repo's stage reads live"
 
-    def test_a_stage_that_could_not_be_read_is_not_said_to_read_live(self):
-        """The shell gates an unread stage as live, but the note says the read
-        failed rather than claim a reading nobody made (console-honesty
-        rule 2), whatever `main` was."""
+    def test_a_stage_that_could_not_be_read_lifts_nothing(self):
+        """A merge waits while the stage is unread (DRE-13710), whatever `main` was."""
         for main in ("", "red", "green"):
-            assert red_main_hold.lifted_why("unread", main, OTHER) == (
-                "the repo's stage could not be read, so this evaluation gated it as live")
+            assert red_main_hold.lifted_why("unread", main, OTHER) is None
 
     def test_a_hold_still_in_force_has_no_reason_to_lift(self):
         assert red_main_hold.lifted_why("prelaunch", "red", OTHER) is None

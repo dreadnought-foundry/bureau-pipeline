@@ -162,13 +162,14 @@ class TheMergePathAsksForTheStageTest(unittest.TestCase):
         self.assertEqual(d.action, "merge", d.reason)
         self.assertTrue(d.ask_stage)
 
-    def test_a_pull_request_always_gated_as_live_does_not_ask(self):
-        for kw in (dict(head_branch="agent/DRE-123-proof-record"),
-                   dict(stage_change=True, stage_decision="verified")):
+    def test_one_gated_as_live_asks_too_unless_it_is_a_record_alone(self):
+        """Condition A (DRE-13710) reads the stage for them as well."""
+        record = dict(head_branch="agent/DRE-123-proof-record")
+        for kw, asks in ((record, True), (dict(stage_change=True, stage_decision="verified"), True)):
             with self.subTest(**kw):
                 d = self.approved(**kw)
                 self.assertEqual(d.action, "merge", d.reason)
-                self.assertFalse(d.ask_stage)
+                self.assertEqual(d.ask_stage, asks)
 
     def test_a_stop_before_the_merge_path_asks_only_at_the_critic(self):
         """A stop at condition 1 is the same answer in both stages."""
@@ -546,19 +547,15 @@ class TheHeldAndLiftedNotesTest(unittest.TestCase):
         self.assertEqual(len(lifted), 1, t.explain())
         self.assertTrue(lifted[0].splitlines()[0].endswith("the repo's stage reads live"))
 
-    def test_a_stage_that_could_not_be_read_lifts_it_saying_so(self):
-        """A failed stage read is gated as live, and the lifted note says the
-        read failed rather than that the stage reads live."""
+    def test_a_stage_that_could_not_be_read_lifts_nothing(self):
+        """A merge waits on a failed stage read (DRE-13710), so nothing says
+        that the hold is over."""
         t = Thread(self)
         t.evaluate(answer("red"))
         proc, calls = t.evaluate(answer("red"), release_fails=["main"])
         self.assertEqual(reads(calls), [], t.explain())
         self.assertIn("release stage: live", proc.stdout, t.explain())
-        lifted = t.notes(LIFTED_MARK)
-        self.assertEqual(len(lifted), 1, t.explain())
-        self.assertTrue(lifted[0].splitlines()[0].endswith(
-            "the repo's stage could not be read, so this evaluation gated it as live"),
-            lifted[0])
+        self.assertEqual(t.notes(LIFTED_MARK), [], t.explain())
 
     def test_an_approval_before_any_hold_does_not_merge_past_it(self):
         """No held note stands and the critic approved the head before the
