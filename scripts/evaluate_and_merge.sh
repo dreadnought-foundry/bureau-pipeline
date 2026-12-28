@@ -85,6 +85,8 @@ set -e
 #     and merge_gate.py runs again with it, so it asks the Verifier's own
 #     scope rule at this head. No other wake reads the card, and a failed read
 #     writes no file, which holds and never fails the step.
+#     A merge is held while the newest answer of the critic or the
+#     Verifier says a private fix's card didn't take what it found (DRE-13906).
 #     A `merge` on a card's own agent/* branch is asked about once more, by
 #     `check_before_merge.py gate`: where the card wears that module's label
 #     and no person has marked the pull request ready, the decision becomes a
@@ -1223,6 +1225,20 @@ if fix_lane_wait; then
 fi
 # Fail-closed on shape drift: no `decision=merge` line, no merge.
 DECISION=$(grep -m1 '^decision=' /tmp/gate-decision | cut -d= -f2-)
+
+# A private fix whose card didn't take what a check found (DRE-13906): nothing merges
+# until a newer verdict, under prelaunch either, where a merge waits for no review. Read
+# off the comments already here. Anything but `told=yes`, a crash included, holds.
+if [ "$DECISION" = merge ] && ! python3 .bureau-pipeline/scripts/private_fix.py told \
+    --comments-file /tmp/comments.json --author "$QA_LOGIN" 2>/dev/null | grep -qx 'told=yes'; then
+  { printf 'decision=hold\nreason=%s\n' \
+      "waiting for Linear: what a check found isn't on the card yet, so the check must run again (DRE-13906)"
+    grep -vE '^(decision|reason|skipped_review)=' /tmp/gate-decision || true
+  } > /tmp/told-decision
+  mv /tmp/told-decision /tmp/gate-decision
+  cat /tmp/gate-decision
+  DECISION=hold
+fi
 
 # The check a person makes first (DRE-11687): one question, on a merge of a card's or a
 # repair's branch, before a set is answered and before the slot, the refresh or the merge.

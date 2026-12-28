@@ -3182,6 +3182,7 @@ jobs:
           # /tmp/qa-verdict.md still reads as composed, but the pull request
           # was told no verdict stands, so the check fails closed.
           HELD: ${{ steps.post.outputs.held }}
+          HELD_BY: ${{ steps.post.outputs.held_by }}
           # DRE-13702: the `serious:` word the comment carries, empty when it
           # carries none. Only `no` makes a request for changes neutral.
           SERIOUS: ${{ steps.post.outputs.serious }}
@@ -3193,6 +3194,7 @@ jobs:
             --real "$REAL" \
             --too-large "$TOO_LARGE" \
             --held "$HELD" \
+            --held-by "$HELD_BY" \
             --serious "$SERIOUS" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
             --event "${{ github.event_name }}"

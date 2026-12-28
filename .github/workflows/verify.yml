@@ -1489,7 +1489,8 @@ jobs:
               > /tmp/verify-comment.md
           fi
           # A private fix (DRE-13620): the comment keeps its verdict and one
-          # fixed sentence, and the card gets no copy. "Could not run" holds
+          # fixed sentence, and the script puts what was found on the card. When the
+          # card doesn't take it, or can't be read, there is no verdict and the job goes red (DRE-13906). "Could not run" holds
           # nothing the verifier wrote and stays whole. If the script can't
           # say, nothing the verifier wrote is posted.
           PRIVATE=no
@@ -1505,8 +1506,10 @@ jobs:
                 "🧪 QA Verifier could not run (infra error) — re-verify needed, this is NOT a feature rejection." \
                 "The verifier ran, but the pipeline couldn't tell whether its findings may be shown here, so none are. Run the check again." \
                 > /tmp/verify-comment.md
-              echo "held=true" >> "$GITHUB_OUTPUT"
             fi
+            if [ -z "$WHOLE" ]; then case "$PRIVATE" in failed|card-unwritten|card-unread|pull-unread)
+              echo "held=true" >> "$GITHUB_OUTPUT" ;;
+            esac; fi
           fi
           for i in 1 2 3 4; do
             gh pr comment "$PR" --body-file /tmp/verify-comment.md && break
