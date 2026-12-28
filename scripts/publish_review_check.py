@@ -75,6 +75,8 @@ import sys
 import time
 import urllib.parse
 
+from verdict_cause import verdict_serious
+
 #: The head-bound review record. MUST end with "review": both
 #: reconcile._review_checks_at_head and reconcile.fix_approved_but_red
 #: classify a check as review-owned by that suffix, so this name joins the
@@ -109,8 +111,16 @@ def _verdict_word(verdict: str) -> str:
     return ""
 
 
+def _says_not_serious(verdict: str) -> bool:
+    """Does the verdict's own line say `serious:no` (DRE-13702)?"""
+    for line in verdict.splitlines():
+        if line.strip().startswith("VERDICT:"):
+            return verdict_serious(line) == "no"
+    return False
+
+
 def decide(real: bool, verdict: str, too_large: str = "",
-           held: bool = False) -> tuple[str, str, str]:
+           held: bool = False, serious: str = "") -> tuple[str, str, str]:
     """(conclusion, title, summary) for the head-bound check.
 
     `real` is check_critic_result.py's answer to "did a genuine review
@@ -128,6 +138,11 @@ def decide(real: bool, verdict: str, too_large: str = "",
     comment. The verdict file still carries what the critic composed, but
     the pull request was told no verdict stands on this head, so the check
     says the same and fails closed — never the composed APPROVE.
+
+    `serious` (DRE-13702) is the word `post_verdict.sh` posted, empty when it
+    posted none. A request for changes is neutral instead of red only when the
+    word was posted as `no` and the verdict says it too. It is posted only in
+    a `prelaunch` repo, where nothing waits for such a finding.
     """
     if too_large:
         return (
@@ -163,6 +178,14 @@ def decide(real: bool, verdict: str, too_large: str = "",
             "success",
             "VERDICT: APPROVE",
             "The adversarial reviewer approved this commit.",
+        )
+    if word == "REQUEST_CHANGES" and serious == "no" and _says_not_serious(verdict):
+        return (
+            "neutral",
+            "VERDICT: REQUEST_CHANGES, nothing serious",
+            "The adversarial reviewer is asking for changes and found no "
+            "serious fault. This project has no customers yet, so the merge "
+            "does not wait: the findings become a card once it has merged.",
         )
     if word == "REQUEST_CHANGES":
         return (
@@ -255,9 +278,10 @@ def detail_body(*, sha: str, summary: str, run_url: str, event: str,
 
 def publish(*, repo: str, sha: str, real: bool, verdict: str,
             run_url: str, event: str, carried_from: str = "",
-            too_large: str = "", held: bool = False) -> int:
+            too_large: str = "", held: bool = False,
+            serious: str = "") -> int:
     """Create or update the head-bound check. 0 on success."""
-    conclusion, title, summary = decide(real, verdict, too_large, held)
+    conclusion, title, summary = decide(real, verdict, too_large, held, serious)
     detail = detail_body(sha=sha, summary=summary, run_url=run_url,
                          event=event, carried_from=carried_from)
     payload = json.dumps({
@@ -319,6 +343,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--held", default="",
                     help="`true` when the name guard held the critic's "
                          "comment (DRE-8170) — the check fails closed")
+    ap.add_argument("--serious", default="",
+                    help="the `serious:` word that was posted (DRE-13702); "
+                         "only `no` makes a request for changes neutral")
     args = ap.parse_args(argv)
     try:
         with open(args.verdict_file) as f:
@@ -335,6 +362,7 @@ def main(argv: list[str]) -> int:
         carried_from=args.carried_from,
         too_large=args.too_large,
         held=args.held.strip().lower() == "true",
+        serious=args.serious,
     )
 
 

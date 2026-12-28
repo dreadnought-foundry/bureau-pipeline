@@ -417,7 +417,7 @@ class RecordingGitHub:
         self.calls.append(args)
         if args[:2] == ["pr", "list"]:
             return json.dumps([{"number": 3876, "state": "CLOSED", "createdAt": CREATED,
-                                "headRefName": "agent/DRE-9000-proof-record",
+                                "isCrossRepository": False, "headRefName": "agent/DRE-9000-proof-record",
                                 "headRefOid": "4a61f7c", "url": "u",
                                 "files": [{"path": "architecture/proofs/logs.md",
                                            "changeType": "MODIFIED"}]}]
@@ -480,9 +480,9 @@ class ReleaseGitHub(RecordingGitHub):
 
     def __call__(self, args):
         args = list(args)
-        if args[:2] == ["pr", "list"] and "head:agent/DRE-9201" in args:
+        if args[:2] == ["pr", "list"] and "head:agent/DRE-9201 sort:created-desc" in args:
             self.calls.append(args)
-            return json.dumps([{"number": 41, "url": "u", "headRefName": "agent/DRE-9201-x",
+            return json.dumps([{"number": 41, "url": "u", "isCrossRepository": False, "headRefName": "agent/DRE-9201-x",
                                 "state": "MERGED", "mergeCommit": {"oid": "abc1234"},
                                 "mergedAt": CREATED}])
         if args[0] == "api" and args[1].endswith("/contents/.github/bureau/release.json"):
@@ -709,7 +709,7 @@ def test_every_read_goes_out_on_the_read_token(monkeypatch, branch):
         assert saved["record"]["text"] and started.read("/contents/architecture/proofs/logs.md")
     else:
         assert saved["release"]["state"] == "ready"
-        assert started.read("head:agent/DRE-9201") and started.read("release.json")
+        assert started.read("head:agent/DRE-9201 sort:created-desc") and started.read("release.json")
         assert ["api", "repos/dreadnought-foundry/agent-bureau"] in [a for a, _ in started.started]
 
 

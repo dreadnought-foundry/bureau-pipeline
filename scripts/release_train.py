@@ -166,8 +166,8 @@ owns those. Two no-ops inside one spacing window produce ONE waiting re-arm —
 the plan looks for an in-flight run already armed for the minute (by the
 minute in its wait job's name) before it dispatches, and the wait job's
 concurrency group is keyed on the minute as the backstop. A stub that cannot
-be dispatched that way (no `not_before` input, or `actions: read`) is a
-`re-arm skipped: …` clause on the line, never a failed run.
+be dispatched that way (no `not_before` input) is a `re-arm skipped: …` clause
+on the line, never a failed run.
 
 A RE-ARMED RUN WALKS FROM THE HEAD IT WAKES TO (DRE-3791). A dispatched
 run's `GITHUB_SHA` is fixed when it is dispatched, and actions/checkout with
@@ -235,9 +235,11 @@ import argparse
 import fnmatch
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -2412,6 +2414,84 @@ def script_env(base, *, sha: str, surface_name: str) -> dict:
     return env
 
 
+def _run_shown(argv, *, cwd, env, show, one_stream=False):
+    """Run `argv` and hand every line of its output to `show` as it comes
+    (DRE-13770), then return the finished process with the whole output, as
+    `subprocess.run` with captured text does.
+
+    A line is shown whole, when its end arrives, and flushed: this process
+    writes to a job's pipe, which Python would otherwise hold back. The two
+    streams are read side by side and shown in the order they arrive, or are
+    one stream with `one_stream`. Nothing about showing a line may stop the
+    script halfway: a byte that is no text is replaced, and when `show` or a
+    read fails the rest is still read, and the error is raised once the script
+    has ended.
+    Stopped itself, this process stops the script, as `subprocess.run` does.
+    """
+    process = subprocess.Popen(
+        argv, cwd=cwd, env=env, text=True, errors="replace",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if one_stream else subprocess.PIPE)
+    streams = [s for s in (process.stdout, process.stderr) if s is not None]
+    came: queue.SimpleQueue = queue.SimpleQueue()
+
+    def read(k, stream):
+        try:
+            for line in stream:
+                came.put((k, line))
+        except Exception as error:  # noqa: BLE001 — raised once the script ended
+            came.put((k, error))
+            # The rest is lost, and still read: a script nobody reads stops at
+            # a full pipe.
+            while os.read(stream.fileno(), 65536):
+                pass
+        finally:
+            came.put((k, None))
+
+    kept: list[list[str]] = [[] for _ in streams]
+    failed = unread = None
+    try:
+        for k, stream in enumerate(streams):
+            threading.Thread(target=read, args=(k, stream), daemon=True).start()
+        left = len(streams)
+        while left:
+            k, text = came.get()
+            if text is None:
+                left -= 1
+                continue
+            if isinstance(text, Exception):
+                unread = text
+                continue
+            kept[k].append(text)
+            if failed is not None:
+                continue
+            try:
+                for line in text.splitlines():
+                    show(line)
+                sys.stdout.flush()
+            except Exception as error:  # noqa: BLE001 — raised once it ended
+                failed = error
+        process.wait()
+    except BaseException as stopped:
+        if isinstance(stopped, KeyboardInterrupt):
+            # The script got the same signal: a moment to end by itself, the
+            # one `subprocess.run` gives it.
+            try:
+                process.wait(timeout=0.25)
+            except subprocess.TimeoutExpired:
+                pass
+        process.kill()
+        process.wait()
+        raise
+    for stream in streams:
+        stream.close()
+    if failed is not None or unread is not None:
+        raise failed or unread
+    texts = ["".join(lines) for lines in kept]
+    return subprocess.CompletedProcess(
+        argv, process.returncode, texts[0], None if one_stream else texts[1])
+
+
 def run_surface(surface, *, repo_root, sha, before=None, env=None,
                 out=print, now=None) -> Decision:
     """Run the surface's script and VERIFY the tag it cut.
@@ -2422,18 +2502,17 @@ def run_surface(surface, *, repo_root, sha, before=None, env=None,
     one that is easy to get wrong: exit 0 with a `deferred:` line is a NO-OP
     reported verbatim, not a failure and not a release. A deferral that ends
     ` — re-arm in <N> minutes` carries `re_arm_at` N minutes after `now`
-    (DRE-6005), which the `release` command re-arms the train for.
+    (DRE-6005), which the `release` command re-arms the train for. Each line
+    the script writes is in the job's log as it comes (`_run_shown`).
     """
     script = Path(repo_root) / surface.script
-    done = subprocess.run(
+    done = _run_shown(
         ["bash", str(script), "--surface", surface.name],
-        cwd=str(repo_root), text=True, capture_output=True,
+        cwd=str(repo_root),
         env=script_env(env if env is not None else os.environ,
                        sha=sha, surface_name=surface.name),
+        show=lambda line: out(f"{TAG}: [{surface.name}] {line}"),
     )
-    for stream in (done.stdout, done.stderr):
-        for line in (stream or "").splitlines():
-            out(f"{TAG}: [{surface.name}] {line}")
 
     if done.returncode != 0:
         # The train knows the script failed and that no tag was cut — never
@@ -2879,22 +2958,20 @@ def run_rollback(surface, *, repo_root, target: str, newest, env=None,
     """Run the surface's `rollback_script` with `VERSION=<target>`.
 
     Both streams are read as ONE, in the order the script wrote them, and
-    every line is the job's log. Exit 0 is `rolled-back` — a `no-op`, never a
+    every line is in the job's log as it comes. Exit 0 is `rolled-back` — a `no-op`, never a
     `release`: no tag is cut and nothing new is live. Any other exit is the
     script's own refusal, `rollback-failed`, which the train never overrides;
     its reason quotes the first line that opens `STOP:`, read the way
     `run_surface` reads a `deferred:` line.
     """
-    done = subprocess.run(
+    done = _run_shown(
         ["bash", str(Path(repo_root) / surface.rollback_script)],
-        cwd=str(repo_root), text=True,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        cwd=str(repo_root), one_stream=True,
         env=rollback_env(env if env is not None else os.environ,
                          version=target, surface_name=surface.name),
+        show=lambda line: out(f"{TAG}: [{surface.name}] {line}"),
     )
     lines = (done.stdout or "").splitlines()
-    for line in lines:
-        out(f"{TAG}: [{surface.name}] {line}")
 
     if done.returncode != 0:
         stop = next((line.strip() for line in lines
@@ -3415,8 +3492,8 @@ def render_markdown() -> str:
         "never retries, so a refused one is a `decision not recorded: …` "
         "clause and the run is as green as it was. The caller's stub grants "
         "`deployments: write` for it (`standards/release-train.md`); a stub "
-        "that has not been updated gets `decision not recorded: caller stub "
-        "lacks deployments: write` on every run, and the tag stays the only "
+        "that doesn't has no train at all, because the plan job asks for it "
+        "and GitHub refuses the whole run at startup. The tag stays the only "
         "record a release or its recovery depends on."
     )
     w("")
@@ -3597,8 +3674,23 @@ def render_markdown() -> str:
     w('        default: ""')
     w("")
     w("permissions:")
+    w("  id-token: write")
+    w("  contents: write")
+    w("  checks: read")
     w("  actions: write")
+    w("  deployments: write")
+    w("  pull-requests: read")
     w("```")
+    w("")
+    w(
+        "The waiting and planning jobs ask for `contents: read`, `checks: "
+        "read`, `actions: write` and `deployments: write`, and a stub that "
+        "grants less than those four starts no run. The release job declares "
+        "no rights of its own, so it holds everything the stub grants, and it "
+        "uses the rest: `contents: write` pushes the tag, for one. The jobs "
+        "and secrets that complete the stub are in "
+        "`standards/release-train.md`."
+    )
     w("")
     w(
         "`workflows: [\"CI\"]` is the `name:` of the caller's CI workflow, "
@@ -3672,7 +3764,9 @@ def render_markdown() -> str:
         "already armed for that minute, `— not re-armed: …` past the bound, "
         f"or `— re-arm skipped: {LACKS_NOT_BEFORE}` / `— re-arm skipped: "
         f"{LACKS_ACTIONS_WRITE}` for a stub that cannot be dispatched that "
-        "way. None of them fails the run. A hold, the brake, `auto: false`, "
+        "way. None of them fails the run. A stub that grants less than "
+        "`actions: write` has no train at all, so the last clause is left for "
+        "a dispatch that GitHub refuses anyway. A hold, the brake, `auto: false`, "
         "`current`, `ci-pending`, a refusal and a release re-arm nothing: a "
         "person, or the next CI completion, owns those."
     )

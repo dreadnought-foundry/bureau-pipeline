@@ -251,7 +251,7 @@ two agents converging on the same target destroy each other's work):
 
 - **Actions `concurrency` group** `red-main-repair-<repo>` with
   `cancel-in-progress: false` serializes the trigger itself.
-- **Liveness check before dispatch** (the DRE-2032 pattern): if an open
+- **Liveness check before dispatch** (the DRE-2032 pattern): if our own open
   `repair/*` PR or a live repair run already exists for this repo, a new
   failure event is a **no-op** — the in-flight repair's merge will re-run
   CI on `main` and either clear the newer failure or produce a fresh event
@@ -268,7 +268,7 @@ two agents converging on the same target destroy each other's work):
   same durations floor — the run itself went on until 2:46 PM PT. The open
   repair waited on the red check whose repair it held back, and the channel
   stalled until a person stepped in (DRE-7725). So the lock gives way when
-  **every** open `repair/*` pull request targets another workflow (the run
+  **every** open `repair/*` pull request of our own targets another workflow (the run
   its body's `Failed run:` line names) and has at least one job of this
   workflow's newest `pull_request` run at its head concluded `failure` —
   jobs, not the run's conclusion, which at 2:27 PM did not exist yet. The

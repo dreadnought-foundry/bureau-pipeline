@@ -4,13 +4,17 @@ The gate's half is test_merge_set_off_is_unchanged.py. This is the sweep's: ever
 `reconcile.hand_merge_slot()` makes and every line it prints, with no `merge_sets` in
 `.github/bureau/merge-recheck.json` and with each value that still means one at a time, compared
 with what it did before merge sets existed, recorded at cd87caf5 in
-tests/fixtures/merge_set_off_sweep_calls.json. The stand-in for `gh` and for `merge_slot.py holder`
-is test_reconcile_merge_slot.py's, which refuses any call it doesn't know.
+tests/fixtures/merge_set_off_sweep_calls.json. One thing in the record was changed since, by hand:
+its six listings also ask for `isCrossRepository`, as the sweep's do now (DRE-13657). The stand-in
+for `gh` and for `merge_slot.py holder` is test_reconcile_merge_slot.py's, which refuses any call
+it doesn't know.
 
 Re-record only from `scripts/reconcile.py` as it was before merge sets, in a copy of the repo at
 that commit:
 
     python3 tests/test_merge_set_off_sweep_is_unchanged.py --record
+
+and add that field to its six listings again.
 
 Run: python3 -m pytest tests/test_merge_set_off_sweep_is_unchanged.py -v
 """

@@ -816,14 +816,16 @@ def open_card_pull_requests(card: str, repo: str, token: str, *, run,
 
     The card's are the ones whose head is `agent/<CARD>-…` or `repair/<CARD>-…`
     — the build route's and the repair route's — whoever authored them, so the
-    listing names no author. The state is checked here as well as asked for:
+    listing names no author. Only our own count (`card_pr.ours`). The state is checked here as well as asked for:
     a merged or closed pull request is not the work being up. An unreadable
     listing is an error, never an empty one (DRE-2034), and so is one that
     reached `_OPEN_PR_LIMIT`: what lies past the cut is unread.
     """
+    import card_pr  # the one reading of whose a pull request is
+
     code, out, err = run(
         ["gh", "pr", "list", "--repo", repo, "--state", "open",
-         "--json", "number,headRefName,state,url",
+         "--json", "number,headRefName,state,url,isCrossRepository",
          "--limit", str(_OPEN_PR_LIMIT)],
         cwd=workdir, env=_gh_env(token),
     )
@@ -849,6 +851,11 @@ def open_card_pull_requests(card: str, repo: str, token: str, *, run,
                 or not head.match(branch)
                 or not _TARGET_SHAPES["branch"].fullmatch(branch)):
             continue
+        try:
+            if not card_pr.ours(row):
+                continue
+        except card_pr.PrLookupError as e:
+            return [], f"could not read {card}'s open pull requests: {e}"
         found.append(OpenPullRequest(number=str(row.get("number") or ""),
                                      branch=branch, url=str(row.get("url") or "")))
     return found, ""
@@ -998,18 +1005,22 @@ def _branch_pull_request(branch: str, repo: str, token: str, *, run,
     empty one, are errors: a fix run's branch has a pull request by definition,
     and "could not tell" is never "go ahead" (DRE-2034).
     """
+    import card_pr  # the one reading of whose a pull request is
+
     code, out, err = run(
         ["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
-         "--json", "number,state,headRefOid", "--limit", "5"],
+         "--json", "number,state,headRefOid,isCrossRepository", "--limit", "30"],
         cwd=workdir, env=_gh_env(token),
     )
     if code != 0:
         why = (redact(err).strip().splitlines() or ["no reason given"])[-1]
         return "", "", f"could not read the pull request on {branch}: {why[:_STDERR_LIMIT]}"
     try:
-        rows = [r for r in json.loads(out or "[]") if isinstance(r, dict)]
+        rows = card_pr.our_own([r for r in json.loads(out or "[]") if isinstance(r, dict)])
     except (ValueError, TypeError):
         return "", "", f"could not parse the pull request listing for {branch}"
+    except card_pr.PrLookupError as e:
+        return "", "", f"could not read the pull request on {branch}: {e}"
     if not rows:
         return "", "", f"no pull request found on {branch}"
     row = next((r for r in rows if str(r.get("state", "")).upper() == "OPEN"),

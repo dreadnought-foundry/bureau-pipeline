@@ -311,11 +311,14 @@ re-run again (`scripts/runner_lost.py`).
 **`deployments: write` is what the train records its decision with**
 (DRE-4771): every run writes one deployment plus one status per surface it
 decides about — the decision as the payload,
-`docs/release-decision.md` — and a stub that has not granted it gets
-`decision not recorded: caller stub lacks deployments: write` on every run
-and never a failure. The grant has to be the CALLER's, because a called job
-asking for more than its caller granted fails the whole run at startup, so
-the reusable workflow declares no job-level `permissions:` of its own.
+`docs/release-decision.md`. The grant has to be the CALLER's: a called job
+asking for more than its caller granted fails the whole run at startup. The
+waiting and planning jobs ask only for the rights they use, and planning uses
+`contents: read`, `checks: read`, `actions: write` and `deployments: write`, so
+**a stub that grants less than that has no train at all** until it grants them.
+The `release` job declares no `permissions:` of its own and holds what the stub
+grants. If GitHub still refuses the message, the line says
+`decision not recorded: caller stub lacks deployments: write`, never a failure.
 
 **A no-op that names a minute re-arms itself (DRE-3559).** A run that no-ops
 on the spacing names the minute the next release may be cut — the first whole
@@ -333,9 +336,9 @@ bypassed. The no-op's line says `— re-armed for HH:MM PT`; two no-ops inside
 one spacing window produce one re-arm, and the second line names the run
 already waiting. A hold, the brake, `auto: false`, a surface that reads
 current and a commit still checking re-arm nothing — a person, or the next CI
-completion, owns those. A stub without `not_before` or with `actions: read`
-still works: its line says `re-arm skipped: caller stub lacks not_before` (or
-`lacks actions: write`), and the run is as green as it was. A `deferred:` line
+completion, owns those. A stub without `not_before` still works: its line says
+`re-arm skipped: caller stub lacks not_before`, and the run is as green as it
+was. A stub with `actions: read` doesn't start (above). A `deferred:` line
 that ends `— re-arm in <N> minutes` names a minute too, and the surface job
 re-arms for it the same way (DRE-6005): the same bound, the same collapse onto
 a run already waiting, the same clauses after the `deferred:` sentence.
@@ -402,6 +405,13 @@ the fleet runs round the clock.
 a repo can only ever deploy itself. The two Linear keys are optional and pass
 through to the script's environment; `LINEAR_API_KEY` is also what the train
 writes a declared surface's Linear release with.
+
+**Releases install their packages fresh (DRE-13610).** The train's
+`Run the surface` step and the infrastructure deploy's `Deploy the surface`
+step (`infra-deploy.yml`) each set `PIP_CACHE_DIR` and `npm_config_cache`, each to a
+folder of its own under the runner's temporary folder. A release script, a
+rollback script and an infra script all get both, so none of them sets either
+itself.
 
 **The two Expo secrets are optional too, and the train never reads them
 (DRE-10342).** `EXPO_TOKEN` and `EAS_PROJECT_ID` are Expo's access token and

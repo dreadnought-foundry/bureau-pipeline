@@ -14,8 +14,8 @@ wiring that hands the engine the token, and nothing more:
   `actions: read` and `contents: read` and nothing else.
 * `Decide every surface` carries the token as `SANDBOX_GH_TOKEN`, and
   `GH_TOKEN` stays the run's own `github.token`.
-* The `release` job never sees the sandbox token, the `plan` job declares no
-  `permissions:`, and `workflow_call` gains no secret.
+* The `release` job never sees the sandbox token, the `plan` job asks for no
+  right for it, and `workflow_call` gains no secret.
 
 What it cannot show: that the App's installation covers a given sandbox. That
 is read on the caller's first plan run after merge — the line reads the
@@ -184,16 +184,15 @@ def test_the_sandbox_token_is_read_in_exactly_one_place():
 
 
 # --------------------------------------------------------------------------
-# What does not change: no permissions block, no new secret.
+# What does not change: no right for the sandbox read, no new secret.
 # --------------------------------------------------------------------------
 
-def test_the_plan_job_declares_no_permissions():
-    assert "permissions" not in _job("plan")
-
-
-def test_no_job_declares_permissions():
-    for name, job in _doc()["jobs"].items():
-        assert "permissions" not in job, name
+def test_the_sandbox_read_asks_the_caller_for_nothing():
+    """Its token is the App's. What `plan` asks of its own caller is held by
+    tests/test_release_train_job_rights.py."""
+    assert "permissions" not in _job("release")
+    step = next(s for s in _job("plan")["steps"] if s.get("id") == "sandbox_app")
+    assert "github.token" not in str(step)
 
 
 def test_workflow_call_declares_no_new_secret():

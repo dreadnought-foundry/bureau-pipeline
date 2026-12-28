@@ -59,6 +59,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import card_pr  # noqa: E402
 import github_output  # noqa: E402
 import red_main_repair  # noqa: E402
 
@@ -227,8 +228,12 @@ class _Ops:
 
     def pulls_for_head(self, repo: str, branch: str):
         done = self._gh("pr", "list", "--repo", repo, "--head", branch,
-                        "--state", "all", "--json", "number,url,state")
-        return self._parse(done.stdout, list) if done.returncode == 0 else None
+                        "--state", "all", "--json", "number,url,state,isCrossRepository")
+        rows = self._parse(done.stdout, list) if done.returncode == 0 else None
+        try:
+            return None if rows is None else card_pr.our_own(rows)
+        except card_pr.PrLookupError:
+            return None
 
     def create_pr(self, repo: str, *, base: str, head: str, title: str,
                   body: str) -> str:

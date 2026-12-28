@@ -62,6 +62,17 @@ the card; a SECOND consecutive stall on the same card gets one plain-English
 notice and no third build. A stall retried forever is the DRE-1921 loop with
 a new name.
 
+## A time limit and a record, for a caller that asks (DRE-13828)
+
+Two settings in the environment, both off unless a workflow sets them. With
+`BUREAU_CLAUDE_TIME_LIMIT_SECONDS` the run is stopped once it has taken that long,
+so that a job can outlive its model step and still say what happened. This is the
+one cut-off that is NOT silence, and only a caller that sets it has it. With
+`BUREAU_CLAUDE_RECORD_FILE` the wrapper keeps a small JSON record there while the
+run works: how it ended, the steps it took and the last tool it used. It is
+written as the steps pass, so it is there even when the machine is taken away.
+It holds counts and fixed words, never a word of the run.
+
 CLI (the launcher):
 
     stream_watchdog.py --executable <claude> [--silence-seconds 300] \\
@@ -117,6 +128,25 @@ STALL_EXIT = 124
 #: finished run. Distinct from `None`, which means the wait expired and the
 #: stream is still open, which is the stall.
 EOF = object()
+
+#: What `pump` returns for a run stopped at its time limit (DRE-13828). Not a
+#: `Stall`: the run was working, and the medic must not read it as one.
+TIME_UP = object()
+
+#: The two settings. They are this module's alone and are not handed on.
+TIME_LIMIT_ENV = "BUREAU_CLAUDE_TIME_LIMIT_SECONDS"
+RECORD_ENV = "BUREAU_CLAUDE_RECORD_FILE"
+
+#: The tools a record names. Anything else is `other`.
+TOOLS = frozenset((
+    "Bash", "Edit", "Write", "Read", "Glob", "Grep", "WebSearch", "WebFetch",
+    "Task", "Agent", "NotebookEdit", "Skill",
+))
+#: The endings Claude Code gives a run, in its own words.
+RESULTS = frozenset((
+    "success", "error_max_turns", "error_during_execution",
+    "error_max_budget_usd", "error_max_structured_output_retries",
+))
 
 
 class Stall(NamedTuple):
@@ -176,6 +206,7 @@ def pump(
     *,
     step: str = "",
     silence_seconds: int = SILENCE_SECONDS,
+    time_limit_seconds: int = 0,
     clock=time.monotonic,
     wall=None,
     relay=None,
@@ -200,14 +231,22 @@ def pump(
     to the last event: 0 only when nothing arrived after `system/init`, and
     never less than 1 when something did, so a reader of 0 may say "it never
     started work" and mean it.
+
+    `time_limit_seconds` above 0 stops the run once it has taken that long,
+    counted from here and not from `system/init`, and returns `TIME_UP`.
     """
     wall = wall or (lambda: _dt.datetime.now(_dt.timezone.utc))
     armed = False
     armed_at = None
     heard_since_init = False
-    last = clock()
+    last = started = clock()
     last_wall = wall()
     while True:
+        left = None
+        if time_limit_seconds > 0:
+            left = time_limit_seconds - (clock() - started)
+            if left <= 0:
+                return TIME_UP
         if armed:
             waited = clock() - last
             if waited >= silence_seconds:
@@ -218,6 +257,8 @@ def pump(
             timeout = silence_seconds - waited
         else:
             timeout = None
+        if left is not None:
+            timeout = left if timeout is None else min(timeout, left)
         event = next_event(timeout)
         if event is EOF:
             return None
@@ -443,6 +484,88 @@ def prior_stalls(bodies, *, run_id: str, attempt: str) -> list:
 
 
 # --------------------------------------------------------------------------- #
+# the record of one try                                                        #
+# --------------------------------------------------------------------------- #
+
+
+class TryRecord:
+    """One try's record, kept on disk while it runs (DRE-13828).
+
+    A step is one reply of the model. The stream can carry a reply in several
+    events with one message id, so ids are counted and not events, and a
+    helper's replies (`parent_tool_use_id`) are the helper's. When the run says
+    how many turns it took, that number stands.
+
+    Nothing here may stop the run: a record that cannot be written is not.
+    """
+
+    def __init__(self, path: str, *, step_limit: int | None = None,
+                 time_limit_seconds: int = 0, clock=time.monotonic) -> None:
+        self._path, self._clock, self._started = path, clock, clock()
+        self._last_id = None
+        self.facts = {
+            "schema": "claude-try.v1", "ended": "running", "result": "",
+            "steps": 0, "step_limit": step_limit, "seconds": 0,
+            "time_limit_seconds": time_limit_seconds or None, "last": "",
+        }
+        self._save()
+
+    def _save(self) -> None:
+        self.facts["seconds"] = int(self._clock() - self._started)
+        try:
+            with open(self._path + ".new", "w", encoding="utf-8") as fh:
+                json.dump(self.facts, fh)
+            os.replace(self._path + ".new", self._path)
+        except OSError:
+            return
+
+    def see(self, line: str) -> None:
+        try:
+            event = json.loads(line)
+        except (TypeError, ValueError):
+            return
+        if not isinstance(event, dict):
+            return
+        if event.get("type") == "result":
+            turns, ending = event.get("num_turns"), event.get("subtype")
+            if type(turns) is int:
+                self.facts["steps"] = turns
+            self.facts["result"] = ending if ending in RESULTS else "other"
+            self._save()
+            return
+        message = event.get("message")
+        if (event.get("type") != "assistant" or event.get("parent_tool_use_id")
+                or not isinstance(message, dict)):
+            return
+        self.facts["result"] = ""  # it is working again
+        if message.get("id") is None or message.get("id") != self._last_id:
+            self._last_id = message.get("id")
+            self.facts["steps"] += 1
+            self.facts["last"] = "text"
+        content = message.get("content")
+        for part in content if isinstance(content, list) else ():
+            if isinstance(part, dict) and part.get("type") == "tool_use":
+                name = part.get("name")
+                self.facts["last"] = name if isinstance(name, str) and name in TOOLS else "other"
+        self._save()
+
+    def end(self, how: str) -> None:
+        self.facts["ended"] = how
+        self._save()
+
+
+def _step_limit(args) -> int | None:
+    """The `--max-turns` this run was started with."""
+    args = list(args)
+    for i, arg in enumerate(args):
+        value = arg[len("--max-turns="):] if arg.startswith("--max-turns=") else (
+            args[i + 1] if arg == "--max-turns" and i + 1 < len(args) else "")
+        if value.isdigit():
+            return int(value)
+    return None
+
+
+# --------------------------------------------------------------------------- #
 # the launcher                                                                 #
 # --------------------------------------------------------------------------- #
 
@@ -490,11 +613,22 @@ def launch(executable: str, args, *, step: str = "",
     """
     out = out or sys.stdout
     err = err or sys.stderr
+    env = dict(os.environ)
+    record_path = env.pop(RECORD_ENV, "").strip()
+    asked = env.pop(TIME_LIMIT_ENV, "").strip()
+    time_limit = int(asked) if asked.isdigit() else 0
+    if asked and not asked.isdigit():
+        print("::warning::stream-watchdog: unreadable time limit — this run "
+              "has none of its own", file=err)
+    record = (TryRecord(record_path, step_limit=_step_limit(args),
+                        time_limit_seconds=time_limit)
+              if record_path else None)
     child = subprocess.Popen(  # nosec B603 — fixed-arg exec, shell=False
         [executable] + list(args),
         stdout=subprocess.PIPE,
         text=True,
         bufsize=1,
+        env=env,
         start_new_session=True,  # its own process group, so _stop can end it all
     )
     events: "queue.Queue" = queue.Queue()
@@ -512,16 +646,29 @@ def launch(executable: str, args, *, step: str = "",
     def relay(line: str) -> None:
         out.write(line if line.endswith("\n") else line + "\n")
         out.flush()
+        if record is not None:
+            record.see(line)
 
     stall = pump(
         next_event,
         step=step,
         silence_seconds=silence_seconds,
+        time_limit_seconds=time_limit,
         relay=relay,
     )
     if stall is None:
-        return child.wait()
-    print(stall_line(stall), file=err, flush=True)
+        code = child.wait()
+        if record is not None:
+            record.end("finished")
+        return code
+    if record is not None:
+        record.end("time-limit" if stall is TIME_UP else "silent")
+    if stall is TIME_UP:
+        print(f"::error title=Claude run stopped::the run reached its time "
+              f"limit of {time_limit} seconds and was stopped. It was working: "
+              f"nothing was reviewed or rejected.", file=err, flush=True)
+    else:
+        print(stall_line(stall), file=err, flush=True)
     _stop(child)
     return STALL_EXIT
 

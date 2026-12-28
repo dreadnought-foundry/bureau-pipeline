@@ -32,8 +32,10 @@ WHAT THIS FILE PINS, and why each half is here:
 ON `id-token: write`, WHICH THIS FILE DELIBERATELY DOES NOT ASSERT INSIDE THE
 REUSABLE WORKFLOWS. A called job that asks for more permission than its caller
 granted fails the WHOLE run at startup — release-train.yml says so in its own
-header comment, and it is why that workflow declares no job-level `permissions:`
-block either. So a `permissions:` block here would not give the upload a token:
+header comment. Its deciding jobs, `wait` and `plan`, name the rights they use,
+and every caller has to grant those; `release`, which needs `id-token: write`,
+declares no block and inherits the grant, as the jobs here do.
+So a `permissions:` block here would not give the upload a token:
 it would take the agent runs of every caller that has not granted it away
 entirely. The grant belongs in the CALLING STUB (DRE-4348 scaffold + agent-bureau,
 DRE-4349..4353 per repo), and the reusable inherits it. What is asserted here is

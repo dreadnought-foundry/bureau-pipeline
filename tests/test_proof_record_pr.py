@@ -158,7 +158,8 @@ class FakeGH:
 
 def pull(number: int, state: str, *, branch: str = BRANCH, head: str = HEAD,
          merged: bool = False) -> dict:
-    return {"number": number, "state": state, "headRefName": branch, "headRefOid": head,
+    return {"isCrossRepository": False,
+            "number": number, "state": state, "headRefName": branch, "headRefOid": head,
             "mergedAt": "2026-10-14T10:00:00Z" if merged else None}
 
 

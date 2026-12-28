@@ -45,6 +45,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import card_pr  # noqa: E402 — whose pull request it is, spelled once
 import name_redact  # noqa: E402 — the one redaction seam (DRE-8166)
 import name_roster  # noqa: E402 — the live roster the seam reads (DRE-8165)
 import proof_record  # noqa: E402 — the branch rule, the finder and the table, spelled once
@@ -117,9 +118,11 @@ def refresh(repo: str, card: str, card_url: str, gh=None, *, roster=None, reader
     branch = f"agent/{card}-proof-record"
     try:
         prs = json.loads(gh(["pr", "list", "--repo", repo, "--head", branch,
-                             "--state", "open", "--json", "number,headRefOid"]) or "null")
+                             "--state", "open", "--json",
+                             "number,headRefOid,isCrossRepository"]) or "null")
         if not isinstance(prs, list):
             return _fail(f"the open pull requests of {branch} could not be read")
+        prs = card_pr.our_own(prs)
         if not prs:
             print(f"proof_pr_body: no open pull request for {branch} — no body to refresh")
             return 0

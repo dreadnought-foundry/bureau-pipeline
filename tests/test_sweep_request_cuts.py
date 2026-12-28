@@ -521,7 +521,7 @@ def _open_pr(identifier: str) -> dict:
     n = int(identifier.split("-")[1])
     return {
         "number": n, "url": f"https://github.com/o/r/pull/{n}",
-        "headRefName": f"agent/{identifier}-work", "state": "OPEN",
+        "isCrossRepository": False, "headRefName": f"agent/{identifier}-work", "state": "OPEN",
         "comments": [], "headRefOid": "0" * 40, "baseRefName": "main",
     }
 
@@ -530,8 +530,8 @@ def _gh_read(*args):
     """`pr_for`'s two listings: the head-branch search answers with the
     card's own open PR; anything else is empty."""
     if "--search" in args:
-        needle = args[args.index("--search") + 1]  # head:agent/DRE-N
-        return json.dumps([_open_pr(needle.split("/")[-1])])
+        needle = args[args.index("--search") + 1]  # head:agent/DRE-N sort:…
+        return json.dumps([_open_pr(needle.split()[0].split("/")[-1])])
     return "[]"
 
 

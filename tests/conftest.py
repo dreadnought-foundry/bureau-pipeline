@@ -13,7 +13,9 @@ requirements) into a test session that has no use for it.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
+import tempfile
 
 import pytest
 
@@ -42,6 +44,46 @@ def pytest_sessionstart(session) -> None:
     path = os.environ.get("BUREAU_READ_LINES_FILE")
     if path:
         os.environ["BUREAU_READ_TEST_RUN"] = path
+    _no_live_gh()
+
+
+#: The `gh` every test finds that brings none of its own.
+_GH_REFUSES = """#!/bin/sh
+echo "tests/conftest.py refused this call, bring a stand-in for it: gh $*" >&2
+exit 1
+"""
+_GH_FOLDER: list[str] = []
+
+
+def _no_live_gh() -> None:
+    """No test uses the machine's own `gh` sign-in (DRE-13755).
+
+    `gh` with an empty `GH_TOKEN` falls back to the sign-in stored on the
+    machine, so a sweep a test stands in for only in part read live answers
+    on a person's machine and none in CI. A `gh` that refuses each call, and
+    names it, goes first on `PATH`; a test's own `gh` is put before it. The
+    empty `GH_CONFIG_DIR` is for a test that writes its own `PATH`: the `gh`
+    it finds has no stored sign-in. Set for the session, not for each test,
+    so fixtures of every scope and every subprocess have it. The live checks a
+    person asks for with `BUREAU_LIVE_CHECKS=1` keep the machine's `gh`.
+    This stops `gh` only, not direct HTTP calls."""
+    if os.environ.get("BUREAU_LIVE_CHECKS") == "1":
+        return
+    home = tempfile.mkdtemp(prefix="no-live-gh-")
+    _GH_FOLDER.append(home)
+    for name in ("bin", "config"):
+        os.mkdir(os.path.join(home, name))
+    gh = os.path.join(home, "bin", "gh")
+    with open(gh, "w", encoding="utf-8") as f:
+        f.write(_GH_REFUSES)
+    os.chmod(gh, 0o755)  # nosec B103 — a test stub on PATH
+    os.environ["PATH"] = os.path.dirname(gh) + os.pathsep + os.environ.get("PATH", "")
+    os.environ["GH_CONFIG_DIR"] = os.path.join(home, "config")
+
+
+def pytest_unconfigure(config) -> None:
+    while _GH_FOLDER:
+        shutil.rmtree(_GH_FOLDER.pop(), ignore_errors=True)
 
 
 def _reset_sweep_board() -> None:

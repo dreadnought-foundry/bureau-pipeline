@@ -612,7 +612,7 @@ class TestAProofWithAnOpenPullRequest:
 
     def test_a_merged_pull_request_is_not_an_open_one(self):
         doc = fixture()
-        key = next(k for k in doc["gh"] if k.endswith("head:agent/DRE-4431"))
+        key = next(k for k in doc["gh"] if k.endswith("head:agent/DRE-4431 sort:created-desc"))
         doc["gh"][key] = doc["gh"][key].replace('"OPEN"', '"MERGED"')
         items, _ctx, _gh, _linear = plan(doc)
         assert actions(items, "DRE-4431") == []
@@ -1633,7 +1633,7 @@ class TestWhatItMayWrite:
 class TestAReadThatFails:
     def test_a_failed_gh_read_skips_that_card_and_no_other(self, capsys):
         doc = fixture()
-        key = next(k for k in doc["gh"] if k.endswith("head:agent/DRE-4431"))
+        key = next(k for k in doc["gh"] if k.endswith("head:agent/DRE-4431 sort:created-desc"))
         ctx, gh, _linear = context(doc)
 
         def failing(argv):

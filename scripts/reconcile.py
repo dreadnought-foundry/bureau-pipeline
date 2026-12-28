@@ -264,6 +264,7 @@ import planner_allowance  # noqa: E402
 # DRE-5152: the repo that starts waiting epics, named once there; its two
 # phases read the epic line and the count of epics in motion through it.
 import epic_cap  # noqa: E402
+import private_fix  # noqa: E402 — DRE-13620: a private fix gets no fixer
 # DRE-9951: the automatic epic start in shadow — the decision, the admission
 # count, an epic's initiative and its mandate, each read and printed, never acted on.
 import admission  # noqa: E402
@@ -357,6 +358,7 @@ import stranded_fix  # noqa: E402
 import structural_repair  # noqa: E402
 import unfixable_checks  # noqa: E402 — DRE-6532: ONE reader of a check-runs payload, every page
 import validate_card  # noqa: E402 — VALID_SLUGS, the canonical routing snapshot
+from verdict_cause import verdict_serious  # noqa: E402
 import verdict_content  # noqa: E402 — the content-binding algorithm
 
 REPO = os.environ["REPO"]
@@ -4684,7 +4686,9 @@ def repair_frozen_planning_holds() -> set[str]:
             f"{len(planning)} card(s) in Planning"
         )
         return repaired
-    prs = _open_pr_listing()
+    # EVERY open one: this step acts on finding none, so a list cut at the
+    # newest would park a card that is being built.
+    prs = _every_open_pr("planning-repair", whole_threads=False)
     if prs is None:
         print(
             f"planning-repair: {len(candidates)} frozen card(s) found and none "
@@ -5314,15 +5318,14 @@ def _open_pr_for(run, owner: str, identifier: str, token: str,
     `owner/repo#number`, or None. Two searches, on `owner`'s own token: the
     card's id in the text, and the `agent/<card>-` head branch. Each hit is
     confirmed by `groom_verify._pr_is_for` — a closing line in its
-    description, or the card's own branch, read off the pull request when
-    the search result does not carry it. Raises whatever a read raises."""
+    description, or the card's own branch — and by the pull request itself,
+    read once: only one of the repository's own counts (`_own_head`). Raises
+    whatever a read raises."""
     for query in (f'"{identifier}" is:pr is:open user:{owner}',
                   f"head:agent/{identifier}- is:pr is:open user:{owner}"):
         for item in groom_verify._search(run, query, token):
             if (item.get("state") or "open") != "open":
                 continue
-            if groom_verify._pr_is_for(identifier, item):
-                return _open_pr_name(item)
             url = item.get("html_url") or ""
             parts = groom_verify._PR_URL.match(url)
             if not parts:
@@ -5332,10 +5335,23 @@ def _open_pr_for(run, owner: str, identifier: str, token: str,
                 doc = groom_context._api(
                     run, [f"repos/{pr_owner}/{repo}/pulls/{number}"],
                     "the pull request", token=token)
-                heads[url] = ((doc.get("head") or {}).get("ref")) or ""
-            if groom_verify._pr_is_for(identifier, item, branch=heads[url]):
+                heads[url] = _own_head(doc, f"{pr_owner}/{repo}", number)
+            if heads[url] is not None and groom_verify._pr_is_for(
+                    identifier, item, branch=heads[url]):
                 return _open_pr_name(item)
     return None
+
+
+def _own_head(doc: dict, repo: str, number: str) -> str | None:
+    """The head branch of a pull request of `repo`'s own, or None when it is not
+    its own. `PrLookupError` when the record does not say."""
+    head = doc.get("head") or {}
+    home = head.get("repo", {})
+    name = "" if home is None else home.get("full_name")
+    if home is not None and not name:
+        raise card_pr.PrLookupError(
+            f"PR #{number}: GitHub did not say whether it is our own")
+    return (head.get("ref") or "") if name.lower() == repo.lower() else None
 
 
 class OpenPrReader:
@@ -6292,7 +6308,46 @@ def _pull_request_card(identifier: str) -> dict | None:
     return nodes[0] if nodes else None
 
 
-def fix_dispatch_blocked(pr: dict, *, red_checks=()) -> bool:
+def _answer_never_read(pr: dict) -> bool:
+    """`fix_context.never_read` on the whole thread, read only when the listing
+    shows that many notes. A thread that will not read lifts nothing."""
+    notes = [c for c in pr.get("comments") or [] if is_worker_bot_comment(c)
+             and fix_context.UNREAD_TAG in fix_context.first_line(c.get("body"))]
+    if len(notes) < fix_context.UNREAD_RUNS:
+        return False
+    try:
+        thread = _pr_thread(pr["number"])
+    except Exception as e:  # noqa: BLE001 — any failure is one answer: not read
+        print(f"park-gate: PR #{pr['number']}'s thread could not be read ({type(e).__name__})")
+        return True
+    return not thread or fix_context.never_read(thread, WORKER_REST_LOGIN)
+
+
+def _waits_for_a_person(pr: dict) -> bool:
+    """True when no agent may work on this pull request, and says so (DRE-13620).
+
+    It is read off the critic's newest comment, for no request. A private fix is
+    a person's to fix, and so is a red test or a conflict on it. A review that
+    couldn't read the card or the pull request holds no findings, but a red test
+    after its approval and a conflict need none. So for those two it is asked
+    now, one read, whether an agent may start. agent-fix asks `private_fix`
+    itself, so a listing without comments is safe."""
+    newest = (critic_comment_bodies(pr) or [""])[-1]
+    case = private_fix.mark_of(newest) or private_fix.ORDINARY
+    if private_fix.unread(newest) and (
+            pr.get("mergeStateStatus") == "DIRTY" or merge_gate.verdict_token(
+                merge_gate.first_line(newest), merge_gate.CRITIC_MARKER) == "APPROVE"):
+        case = private_fix.case_of(REPO, str(pr["number"]))
+    if case in (private_fix.PRIVATE, private_fix.CARD_MISSING):
+        _ask_a_person(pr)
+        print(f"park-gate: PR #{pr['number']} is a person's to fix — not dispatching agent-fix")
+    elif case != private_fix.ORDINARY:
+        print(f"park-gate: PR #{pr['number']} waits until its card and its pull request can be "
+              "read — not dispatching agent-fix")
+    return case != private_fix.ORDINARY
+
+
+def fix_dispatch_blocked(pr: dict, *, red_checks=(), refresh: bool = False) -> bool:
     """True when the PR's card is human-parked and the caller must NOT
     dispatch agent-fix for it. A ref with no card (repair/*, experiments)
     has no park state to consult and never blocks.
@@ -6304,7 +6359,10 @@ def fix_dispatch_blocked(pr: dict, *, red_checks=()) -> bool:
     passes: the checks `proof_dispatch.record_red_checks` says the record is
     red on (DRE-6571). A failed check is the fix agent's, for the check
     only, so the record refusal lifts and the human park is read as for any
-    card. Imported here, not at the top: proof_dispatch imports this module."""
+    card. Imported here, not at the top: proof_dispatch imports this module.
+
+    `refresh` is the stale-merge-ref sweep's: it brings `main` into the branch
+    and sends no agent, so a private fix gets one like any other (DRE-13652)."""
     import proof_dispatch  # noqa: PLC0415 — the import cycle above
 
     if proof_dispatch.proof_record_branch(pr.get("headRefName")):
@@ -6319,11 +6377,9 @@ def fix_dispatch_blocked(pr: dict, *, red_checks=()) -> bool:
             f"{', '.join(red_checks)} — the fix agent has it, for the check only "
             "(DRE-6571)"
         )
-    # The listing shows the note, and only the thread shows who answered since.
-    if fix_context.last_unread_note(
-            (is_worker_bot_comment(c), c.get("body")) for c in pr.get("comments") or []
-    ) is not None and not fix_context.answered_since_last_note(
-            _pr_thread(pr["number"]), WORKER_REST_LOGIN):
+    if not refresh and _waits_for_a_person(pr):
+        return True
+    if _answer_never_read(pr):
         print(
             f"park-gate: PR #{pr['number']} has an answer no fix run could read, "
             "and the card asks for it again — not dispatching agent-fix"
@@ -6364,24 +6420,30 @@ def pr_for(identifier: str) -> dict | None:
     # isDraft: the review lane nudges no draft (DRE-6423).
     # author: a draft the worker bot opened and no run owns is marked ready
     # (DRE-11613); a person's draft is left alone.
-    fields = "number,url,headRefName,state,comments,headRefOid,baseRefName,isDraft,author"
+    # isCrossRepository: only our own pull request is the card's.
+    fields = ("number,url,headRefName,state,comments,headRefOid,baseRefName,isDraft,author,"
+              "isCrossRepository")
 
     def newest_match(out: str) -> dict | None:
-        return card_pr.newest([
-            pr for pr in json.loads(out or "[]")
-            if card_pr.matches_card(pr.get("headRefName"), identifier)
-        ])
+        try:
+            return card_pr.newest([
+                pr for pr in json.loads(out or "[]")
+                if card_pr.matches_card(pr.get("headRefName"), identifier) and card_pr.ours(pr)
+            ])
+        except card_pr.PrLookupError as e:
+            raise ReconcileReadError(f"{identifier}: {e}") from e
 
-    found = newest_match(gh_read(
+    searched = gh_read(
         "pr", "list", "--repo", REPO, "--state", "all", "--limit", "30",
-        "--search", f"head:agent/{identifier}", "--json", fields,
-    ))
-    if found:
-        return found
-    return newest_match(gh_read(
+        "--search", card_pr.head_search(identifier), "--json", fields,
+    )
+    found = newest_match(searched) or newest_match(gh_read(
         "pr", "list", "--repo", REPO, "--state", "all", "--limit", "100",
         "--json", fields,
     ))
+    if found is None and card_pr.full(json.loads(searched or "[]")):
+        raise ReconcileReadError(f"{identifier}: the listing is full and holds none of ours")
+    return found
 
 
 def agent_run_alive(identifier: str) -> bool:
@@ -6815,6 +6877,23 @@ def newest_critic_verdict_approves(pr: dict) -> bool:
     """
     verdicts = critic_comment_bodies(pr)
     return bool(verdicts) and "VERDICT: APPROVE" in verdicts[-1]
+
+
+def _nothing_serious(line: str) -> bool:
+    """Does this verdict line say `serious:no`, in a repo that is prelaunch
+    now (DRE-13702)? The stage is read only when the word is there, and read
+    again each time: once a project is live its gate waits for that verdict,
+    so the fix run it never got is due."""
+    return (verdict_serious(line) == "no"
+            and release_stage.read_repo(REPO).stage == release_stage.PRELAUNCH)
+
+
+def newest_critic_verdict_not_serious(pr: dict) -> bool:
+    """Is the critic's newest word a request for changes that says
+    `serious:no`, in a repo that is prelaunch now (DRE-13702)?"""
+    verdicts = critic_comments(pr)
+    return bool(verdicts) and _nothing_serious(
+        merge_gate.first_line(verdicts[-1].get("body") or ""))
 
 
 def has_verdict(
@@ -13459,7 +13538,8 @@ def _dispatch_conflict_fix(pr: dict, lane: FixLane) -> None:
             "so not dispatching (DRE-10791)"
         )
         return
-    if fix_dispatch_blocked(pr):
+    # This round is always about a conflict, one the drawing reader named included.
+    if fix_dispatch_blocked({**pr, "mergeStateStatus": "DIRTY"}):
         return  # human-parked card (DRE-2024) — the loop is over
     reason = lane.defer_reason(pr["number"])
     if reason:
@@ -13621,11 +13701,11 @@ def unstick_conflicts() -> None:
         # statusCheckRollup since DRE-10898: a BEHIND, red one is asked the
         # drawing reader.
         "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft,comments,"
-                  "baseRefName,statusCheckRollup",
+                  "baseRefName,statusCheckRollup,isCrossRepository",
     ) or "[]")
     pending = []  # agent PRs whose mergeable GitHub hasn't computed yet
     for pr in prs:
-        if not card_branch(pr["headRefName"]):
+        if not card_branch(pr["headRefName"]) or card_pr.whose(pr) != card_pr.OURS:
             continue
         status = pr.get("mergeStateStatus")
         if status == "UNKNOWN":
@@ -14317,7 +14397,7 @@ def refresh_stale_merge_refs() -> None:
             break
         walked += 1
         try:
-            if fix_dispatch_blocked(pr):
+            if fix_dispatch_blocked(pr, refresh=True):
                 continue  # human-parked card (DRE-2024); said by the gate
             counted = _refresh_one_merge_ref(pr, decision, lane)
         except Exception as e:  # noqa: BLE001 — one PR must not cost the rest
@@ -14726,7 +14806,7 @@ def retrigger_dead_heads() -> None:
         if not card_branch(pr["headRefName"]):
             continue
         read += 1
-        if pr.get("isCrossRepository") is not False:
+        if card_pr.whose(pr) != card_pr.OURS:
             other += 1  # read only our own pull requests; unsaid is not ours
             continue
         if pr.get("mergeStateStatus") == "DIRTY":
@@ -14827,9 +14907,10 @@ def resync_desynced_heads() -> None:
     """
     try:
         prs = json.loads(_gh_as_reader(
-            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
-            "--json", "number,headRefName,headRefOid,comments",
+            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "100",
+            "--json", "number,headRefName,headRefOid,comments,isCrossRepository",
         ) or "[]")
+        prs = _newest_own(prs, "head-desync")
     except ValueError as e:
         _read_failures.append(f"head-desync: PR listing unreadable: {e}")
         print(f"ERROR: head-desync: PR listing UNKNOWN — {e}", file=sys.stderr)
@@ -14839,12 +14920,14 @@ def resync_desynced_heads() -> None:
         if not card_branch(pr.get("headRefName")):
             continue
         try:
-            _resync_one_head(pr)
+            if card_pr.ours(pr):
+                _resync_one_head(pr)
         except ReconcileRateLimited as e:
             print(f"{head_desync.TAG}: PR #{number} UNKNOWN — {e}")
             _degrade(head_desync.TAG, f"PR #{number}", e,
                      then="no resync this sweep; the next sweep reads it again")
-        except (ReconcileReadError, ValueError, KeyError, TypeError) as e:
+        except (ReconcileReadError, card_pr.PrLookupError, ValueError, KeyError,
+                TypeError) as e:
             print(f"{head_desync.TAG}: PR #{number} UNKNOWN — unreadable, "
                   f"nothing done: {e}")
             _read_failures.append(f"head-desync on PR #{number}: {e}")
@@ -15176,16 +15259,19 @@ def flag_no_checks_prs() -> None:
     """
     try:
         prs = json.loads(_gh_as_reader(
-            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
-            "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft",
+            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "100",
+            "--json", "number,headRefName,headRefOid,mergeStateStatus,isDraft,"
+                      "isCrossRepository",
         ) or "[]")
+        prs = _newest_own(prs, "no-checks watchdog")
     except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
         _write_failures.append(f"no-checks watchdog: PR listing failed: {e}")
         print(f"ERROR: no-checks watchdog: PR listing failed: {e}", file=sys.stderr)
         return
     for pr in prs:
         try:
-            _flag_one_silent_pr(pr)
+            if card_pr.ours(pr):
+                _flag_one_silent_pr(pr)
         except Exception as e:  # noqa: BLE001 — isolate the one PR, sweep the rest
             _write_failures.append(
                 f"no-checks watchdog on PR #{pr.get('number')}: {e}"
@@ -15337,7 +15423,7 @@ def pr_head_refs() -> dict[str, int | None] | None:
     try:
         raw = _gh_as_reader(
             "pr", "list", "--repo", REPO, "--state", "all",
-            "--limit", "100", "--json", "headRefName,number",
+            "--limit", "100", "--json", "headRefName,number,isCrossRepository",
         )
     except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
         _write_failures.append(f"unlanded watchdog: PR listing failed: {e}")
@@ -15351,7 +15437,11 @@ def pr_head_refs() -> dict[str, int | None] | None:
         return None
     refs: dict[str, int | None] = {}
     for pr in prs:
-        if isinstance(pr, dict):
+        if card_pr.whose(pr) == card_pr.UNSAID:
+            _write_failures.append(
+                "unlanded watchdog: GitHub did not say whose a listed PR is")
+            return None
+        if card_pr.ours(pr):
             # Newest first, as gh lists them: a ref's first PR is its newest.
             refs.setdefault(pr.get("headRefName") or "", pr.get("number"))
     return refs
@@ -16587,7 +16677,10 @@ def fix_approved_but_red() -> None:
         # qa-bot-authored comments only (DRE-1998): a forged APPROVE must
         # not spawn agent-fix dispatches, and a forged trailing non-APPROVE
         # must not mask a genuine one.
-        if not newest_critic_verdict_approves(pr):
+        # DRE-13702: a request for changes that says `serious:no` starts no
+        # fix run of its own, so failing tests beside it get theirs here.
+        if not (newest_critic_verdict_approves(pr)
+                or newest_critic_verdict_not_serious(pr)):
             continue
         sha = pr["headRefOid"]
         runs = _head_check_runs(sha)
@@ -16877,6 +16970,8 @@ def redispatch_standing_verdicts() -> None:
             line = merge_gate.first_line(newest.get("body") or "")
             if merge_gate.verdict_token(line, marker) != token:
                 continue
+            if _nothing_serious(line):
+                continue  # no fix run is due: its findings become a card (DRE-13702)
             # The CURRENT head only — no content carry. A verdict that binds
             # an older commit was written about code this PR no longer
             # proposes, and qa-review / verify own the next word on it.
@@ -17121,9 +17216,13 @@ def _regate_reason(pr: dict) -> str | None:
     if again:
         return None  # sent back twice for this head — never a third time
     verdicts = critic_comments(pr)
-    if not verdicts or merge_gate.verdict_token(
+    # DRE-13702: `serious:no` is not waited for either. Its comment wakes the
+    # gate before its check turns neutral, so on a head that already carried a
+    # red one the gate stops, and nothing wakes it again.
+    small = newest_critic_verdict_not_serious(pr)
+    if not small and (not verdicts or merge_gate.verdict_token(
             merge_gate.first_line(verdicts[-1].get("body") or ""),
-            merge_gate.CRITIC_MARKER) != "APPROVE":
+            merge_gate.CRITIC_MARKER) != "APPROVE"):
         return None
     checked = verifier_comments(pr)
     if checked and merge_gate.verdict_token(
@@ -17157,6 +17256,10 @@ def _regate_reason(pr: dict) -> str | None:
                 f"and every check on the new head finished green at {_pt(last)} "
                 "with the critic's APPROVE standing, so the gate evaluates it "
                 "again now (DRE-9123)")
+    if small:
+        return (f"reviewed with nothing serious, green and CLEAN, and still "
+                f"unmerged {idle} minutes after its last check finished at "
+                f"{_pt(last)}, so the gate evaluates it again (DRE-13702)")
     return (f"approved, verified, green and CLEAN, and still unmerged {idle} "
             f"minutes after its last check finished at {_pt(last)}, so the "
             "gate evaluates it again (DRE-9123)")
@@ -17446,7 +17549,7 @@ def _merge_sets(state: str, most: int, fields: str) -> list[dict]:
         "--limit", str(most), "--json", f"{fields},author,isCrossRepository") or "[]")
     if not isinstance(listed, list):
         raise ValueError(f"the listing is {type(listed).__name__}, not a list")
-    return [pr for pr in listed if pr["isCrossRepository"] is False
+    return [pr for pr in listed if card_pr.whose(pr) == card_pr.OURS
             and (pr["author"] or {}).get("login") == f"app/{QA_BOT_LOGIN}"]
 
 
@@ -18008,7 +18111,10 @@ def restart_answered_blockers() -> None:
         decision = fix_context.operator_decision(thread, WORKER_REST_LOGIN)
         if decision is None:
             unread = fix_context.unread_decision(thread, WORKER_REST_LOGIN)
-            if unread is None:
+            behind = fix_context.left_behind(thread, WORKER_REST_LOGIN)
+            if unread is None and behind:
+                _say_answer_not_read(pr, behind, again=True)
+            elif unread is None:
                 _report_decision_near_miss(pr, thread)
                 _report_refused_answer(pr, thread)
             elif fix_context.unread_runs_spent(thread, unread, WORKER_REST_LOGIN):
@@ -18029,6 +18135,8 @@ def restart_answered_blockers() -> None:
             if fix_context.unread_runs_spent(thread, decision, WORKER_REST_LOGIN):
                 _say_answer_not_read(pr, decision, last=True)
             continue
+        if _waits_for_a_person(pr):
+            continue  # agent-fix would stop at once, so nothing says it runs
         if pr.get("mergeStateStatus") == "DIRTY":
             print(
                 f"answered blocker: PR #{pr['number']} is DIRTY — releasing "
@@ -18189,10 +18297,52 @@ def _nothing_to_fix_before_red(comment: dict, red_since: datetime | None) -> boo
     return posted.tzinfo is not None and posted < red_since
 
 
-def dependabot_receipt_count(pr: dict) -> int:
+def dependabot_receipt_count(pr: dict, since: str = "") -> int:
     """The DEPENDABOT_RECEIPT_CAP's per-sha count (DRE-2071) — see
-    _worker_receipt_count for the counting discipline."""
-    return _worker_receipt_count(pr, DEPENDABOT_DISPATCH_TAG)
+    _worker_receipt_count for the counting discipline. Receipts posted before
+    `since` (`_marked_ready_at`) are not counted (DRE-13327); one whose time
+    is missing is."""
+    return _worker_receipt_count(
+        pr, DEPENDABOT_DISPATCH_TAG,
+        by=lambda c: is_worker_bot_comment(c)
+        and not (c.get("createdAt") and c["createdAt"] < since))
+
+
+#: When a pull request was last taken out of draft.
+_READY_TIMELINE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT], last: 1) {
+        nodes { ... on ReadyForReviewEvent { createdAt } }
+      }
+    }
+  }
+}
+"""
+
+
+def _marked_ready_at(number: int) -> str:
+    """When the pull request was last marked ready for review, or "" when it
+    never was (DRE-13327). ISO-8601 UTC, the comments' own clock, so the two
+    compare as text. Raises ReconcileReadError when the answer cannot be read:
+    "never" would charge a ready head for the receipts it earned as a draft."""
+    owner, _, name = REPO.partition("/")
+    out = gh_read("api", "graphql", "-f", f"query={_READY_TIMELINE_QUERY}",
+                  "-f", f"owner={owner}", "-f", f"name={name}",
+                  "-F", f"number={number}")
+    try:
+        data = json.loads(out or "{}")
+        if data.get("errors"):
+            raise ReconcileReadError(f"PR #{number}'s ready-mark read answered errors")
+        nodes = data["data"]["repository"]["pullRequest"]["timelineItems"]["nodes"]
+        at = nodes[-1]["createdAt"] if len(nodes) else ""
+        if not isinstance(at, str):
+            raise TypeError(f"createdAt is {type(at).__name__}, not text")
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise ReconcileReadError(
+            f"PR #{number}'s ready mark answered an unreadable shape ({e})") from e
+    return at
 
 
 def _review_dispatch_in_flight() -> bool:
@@ -18271,6 +18421,21 @@ def _post_dependabot_receipt(pr: dict) -> None:
         print(f"ERROR: {err}", file=sys.stderr)
 
 
+def _say_dependabot_review_waits(pr: dict, resend: review_resend.Decision) -> None:
+    """Say on the pull request, once for each cut-off, that its review waits
+    for a limit to clear. There is no card to say it on. Once is read off the
+    note posted after the critic's notice, by any worker-pool slot."""
+    print(review_resend.log_line(pr["number"], pr["headRefOid"], resend, _worker_receipt_count(
+        pr, review_resend.TAG, by=is_worker_pool_comment)))
+    said_at = _newest_worker_receipt_at(pr, review_resend.WAIT_KEY, by=is_worker_pool_comment)
+    if said_at > resend.notice_at:
+        return
+    reset = resend.cause.reset
+    _post_pr_note(pr["number"], review_resend.wait_note(
+        pr["headRefOid"], resend,
+        spoken_thread.pacific_label(reset.isoformat()) if reset else ""))
+
+
 def review_dependabot_prs() -> None:
     """DRE-2047: dispatch the critic for dependabot PRs — their own
     pull_request events can never produce a review (empty Dependabot secrets
@@ -18292,16 +18457,36 @@ def review_dependabot_prs() -> None:
     (verdict, or receipt with its run unresolved) consume no slot, and the
     deferred tail is reported, never silently dropped. DIRTY PRs are
     skipped: dependabot rebases its own conflicts, which re-arms the new
-    head."""
+    head. DRAFTS are skipped (DRE-13327), before their receipts are counted:
+    the reviewer skips a draft by design, so a missing verdict on one is not
+    a crash. A missing flag reads as not a draft, as in qa-review.yml. A
+    draft marked ready keeps its head, so only the receipts posted since it
+    was last marked ready count: it starts with a fresh budget. When that
+    time cannot be read the PR waits for the next sweep, and the failed read
+    is recorded.
+
+    A review a LIMIT cut off is not a crash: `review_resend` reads the
+    critic's own could-not-run notice, the pull request is told once that the
+    review waits, and it is sent again once the limit has cleared, under the
+    re-send's note and never the dispatch receipt. After REVIEW_RESEND_CAP
+    re-sends the head surfaces on the fail-loudly rail, as at the receipt
+    cap. A refused credential is never waited on: nothing resets it. A review
+    cut off because its sign-in was renewed met no limit: it is retried as a
+    crash is."""
     prs = json.loads(_gh_as_reader(
         "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
         "--json", "number,headRefName,headRefOid,baseRefName,author,"
-        "mergeStateStatus,comments",
+        "mergeStateStatus,isDraft,comments",
     ) or "[]")
     eligible = []
+    resends = {}  # PR number -> the re-send decision it answers
     in_flight = None  # lazy — fetched once, only when a receipt needs its outcome
     for pr in prs:
         if not is_dependabot_pr(pr):
+            continue
+        if pr.get("isDraft"):
+            print(f"dependabot: PR #{pr['number']} skipped as a draft — the "
+                  "reviewer reviews no draft")
             continue
         if pr.get("mergeStateStatus") == "DIRTY":
             print(f"dependabot: PR #{pr['number']} is DIRTY — dependabot's own "
@@ -18326,6 +18511,40 @@ def review_dependabot_prs() -> None:
                 "is still in flight — waiting, never double-dispatching"
             )
             continue
+        try:
+            receipts = dependabot_receipt_count(pr, _marked_ready_at(pr["number"]))
+        except ReconcileReadError as e:
+            _read_failures.append(f"dependabot: PR #{pr['number']} ready mark: {e}")
+            print(f"ERROR: {_read_failures[-1]}", file=sys.stderr)
+            continue
+        if receipts == 0:
+            print(f"dependabot: PR #{pr['number']} was marked ready after its "
+                  "dispatch receipts — they no longer count")
+            eligible.append(pr)
+            continue
+        resend = _review_resend_decision(
+            pr, _newest_repo_verdict(prs), DEPENDABOT_DISPATCH_TAG)
+        if resend.cause and resend.cause.word == review_resend.RENEWED:
+            resend = review_resend.Decision(review_resend.NO_CAUSE)
+        if resend.action == review_resend.RESEND:
+            resends[pr["number"]] = resend
+            eligible.append(pr)
+            continue
+        if (resend.action == review_resend.WAIT
+                and resend.cause.word != review_resend.REVOKED):
+            _say_dependabot_review_waits(pr, resend)
+            continue
+        if resend.action == review_resend.SPENT:
+            err = (
+                f"dependabot: PR #{pr['number']} head {pr['headRefOid'][:8]} — "
+                f"its review was sent again {review_resend.REVIEW_RESEND_CAP} "
+                f"times after a limit cut it off, and there is still no "
+                f"verdict; NOT re-dispatching. A human must look at why, then "
+                f"dispatch {review_workflow()} by hand."
+            )
+            _write_failures.append(err)
+            print(f"ERROR: {err}", file=sys.stderr)
+            continue
         if receipts >= DEPENDABOT_RECEIPT_CAP:
             err = (
                 f"dependabot: PR #{pr['number']} head {pr['headRefOid'][:8]} — "
@@ -18346,6 +18565,20 @@ def review_dependabot_prs() -> None:
         eligible.append(pr)
     eligible.sort(key=lambda p: p["number"])  # oldest first — drain in arrival order
     for pr in eligible[:DEPENDABOT_DISPATCH_CAP]:
+        resend = resends.get(pr["number"])
+        if resend is not None:
+            k = _worker_receipt_count(
+                pr, review_resend.TAG, by=is_worker_pool_comment) + 1
+            print(
+                f"dependabot: PR #{pr['number']} head {pr['headRefOid'][:8]} — a "
+                f"limit cut its review off ({resend.cause.word}) and has cleared "
+                f"({resend.signal}); sending the review again "
+                f"({k} of {review_resend.REVIEW_RESEND_CAP})"
+            )
+            if _nudge(review_workflow(), pr["number"]):
+                _post_pr_note(pr["number"], pipeline_act.receipt(
+                    review_resend.ACT, review_resend.note(pr["headRefOid"], resend, k)))
+            continue
         print(
             f"dependabot: PR #{pr['number']} head {pr['headRefOid'][:8]} has no "
             f"bound verdict — its pull_request review runs are doomed (empty "
@@ -19025,7 +19258,8 @@ OPEN_PR_LISTING_CEILING = 1000
 
 def _every_open_pr(step: str, *, whole_threads: bool = True) -> list[dict] | None:
     """EVERY open pull request, up to `OPEN_PR_LISTING_CEILING`, with the
-    seven `--json` fields `_open_pr_listing()` reads (DRE-10707).
+    `--json` fields `_open_pr_listing()` reads (DRE-10707). Only our own are
+    answered (`card_pr.ours`); one that does not say fails the listing.
 
     Origin (2026-12-14): DeltaSolv had 22 approved pull requests red on a
     failure its `main` had already fixed, and a person re-ran them one at a
@@ -19057,15 +19291,16 @@ def _every_open_pr(step: str, *, whole_threads: bool = True) -> list[dict] | Non
             "pr", "list", "--repo", REPO, "--state", "open",
             "--limit", str(OPEN_PR_LISTING_CEILING),
             "--json", "number,headRefName,headRefOid,baseRefName,"
-            "mergeStateStatus,isDraft,comments",
+            "mergeStateStatus,isDraft,comments,isCrossRepository",
         ) or "[]")
         if not isinstance(prs, list):
             raise ValueError(f"the listing is {type(prs).__name__}, not a list")
+        listed, prs = len(prs), [pr for pr in prs if card_pr.ours(pr)]
     except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
         _write_failures.append(f"{step}: PR listing failed: {e}")
         print(f"ERROR: {step}: PR listing failed: {e}", file=sys.stderr)
         return None
-    if len(prs) >= OPEN_PR_LISTING_CEILING:
+    if listed >= OPEN_PR_LISTING_CEILING:
         print(
             f"WARNING: {step}: the open pull-request listing came back at its "
             f"ceiling of {OPEN_PR_LISTING_CEILING} — gh lists newest first, "
@@ -19077,11 +19312,25 @@ def _every_open_pr(step: str, *, whole_threads: bool = True) -> list[dict] | Non
     return prs
 
 
+def _newest_own(prs: list[dict], step: str) -> list[dict]:
+    """Our own newest thirty of a listing that asked for 100, in its order.
+
+    One that does not say whose it is stays in, so that the step reading it
+    says so for that one and goes on. A full listing with fewer than thirty of
+    ours is a warning: older ones may be past its end."""
+    kept = [pr for pr in prs if card_pr.whose(pr) != card_pr.OTHER][:30]
+    if card_pr.full(prs, 100) and len(kept) < 30:
+        print(f"WARNING: {step}: the newest 100 open pull requests are not all "
+              f"our own, so only {len(kept)} were read and older ones of ours were not")
+    return kept
+
+
 def _open_pr_listing() -> list[dict] | None:
-    """The newest thirty open pull requests, read ONCE per sweep.
+    """Our own newest thirty open pull requests, read ONCE per sweep.
 
     Lifted verbatim out of `recover_crashed_reviews()` (DRE-3435): same repo,
-    same `--state open --limit 30`, the same seven `--json` fields, and the
+    same `--state open`, the same `--json` fields and `isCrossRepository`,
+    which keeps only our own (`card_pr.ours`) — so it asks for 100 — and the
     same failure path — a failed listing records the same `crashed-review
     recovery: PR listing failed: …` line on the fail-loudly rail, prints it,
     and answers **None** rather than `[]`, so no caller can mistake unreadable
@@ -19117,10 +19366,13 @@ def _open_pr_listing() -> list[dict] | None:
         return _pr_listing
     try:
         prs = json.loads(_gh_as_reader(
-            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
+            "pr", "list", "--repo", REPO, "--state", "open", "--limit", "100",
             "--json", "number,headRefName,headRefOid,baseRefName,"
-            "mergeStateStatus,isDraft,comments",
+            "mergeStateStatus,isDraft,comments,isCrossRepository",
         ) or "[]")
+        for pr in prs:
+            card_pr.ours(pr)  # one that does not say leaves this listing unread
+        prs = _newest_own(prs, "open pull requests")
     except Exception as e:  # noqa: BLE001 — record loudly, never kill the sweep
         _write_failures.append(f"crashed-review recovery: PR listing failed: {e}")
         print(f"ERROR: crashed-review recovery: PR listing failed: {e}", file=sys.stderr)
@@ -19877,7 +20129,8 @@ def _review_resend_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _review_resend_decision(pr: dict, verdict: tuple | None) -> review_resend.Decision:
+def _review_resend_decision(pr: dict, verdict: tuple | None,
+                            receipt_tag: str = "") -> review_resend.Decision:
     """Has the cause of this capped head's could-not-run review cleared
     (DRE-10708)? Read off the listing already in hand, for no request.
 
@@ -19885,9 +20138,12 @@ def _review_resend_decision(pr: dict, verdict: tuple | None) -> review_resend.De
     the head's newest crash by time: posted after its newest
     `crashed-review-redispatch` receipt and its newest re-send note, both
     sha-bound and counted from any worker-pool slot (DRE-7510).
-    `verdict` is `_newest_repo_verdict`'s answer — release signal (a)."""
+    `verdict` is `_newest_repo_verdict`'s answer — release signal (a).
+    `receipt_tag` is the dispatch receipt to read instead, for a Dependabot
+    head."""
     since = [
-        _newest_worker_receipt_at(pr, CRASHED_REVIEW_DISPATCH_TAG, by=is_worker_pool_comment),
+        _newest_worker_receipt_at(pr, receipt_tag or CRASHED_REVIEW_DISPATCH_TAG,
+                                  by=is_worker_pool_comment),
         _newest_worker_receipt_at(pr, review_resend.TAG, by=is_worker_pool_comment),
     ]
     notice = review_resend.bound_notice(
@@ -19900,6 +20156,77 @@ def _review_resend_decision(pr: dict, verdict: tuple | None) -> review_resend.De
         now=_review_resend_now(),
         sent=_worker_receipt_count(pr, review_resend.TAG, by=is_worker_pool_comment),
     )
+
+
+def _review_to_read_again(pr: dict) -> bool:
+    """Is the newest review a red one without findings, because the card or the
+    pull request couldn't be read (DRE-13620)? Its verdict binds the head, so
+    nothing else starts that review again. Once per head, by the note's count."""
+    newest = (critic_comment_bodies(pr) or [""])[-1]
+    return (private_fix.unread(newest)
+            and merge_gate.verdict_token(merge_gate.first_line(newest), merge_gate.CRITIC_MARKER)
+            == "REQUEST_CHANGES"
+            and _worker_receipt_count(pr, private_fix.REREAD_TAG, by=is_worker_pool_comment)
+            < private_fix.REREADS)
+
+
+#: What this sweep has asked a person about: two of its passes may meet one pull
+#: request, and the second one's listing is older than the first one's note.
+_asked_a_person: set = set()
+
+
+def _ask_a_person(pr: dict) -> None:
+    """One card for a person about an open pull request no agent works on
+    (DRE-13620), and one note on it for each version, which is the count. A card
+    that is still open stands for the new version too (DRE-13652). A card that
+    can't be filed is recorded, and the next sweep tries again. The count is
+    read off the whole thread, and an unread one waits."""
+    pr = dict(pr)
+    _read_whole_threads([pr], "the card for a person")
+    sha = "" if pr.get(THREAD_UNREADABLE) else pr.get("headRefOid") or ""
+    if not sha or (pr["number"], sha) in _asked_a_person or _worker_receipt_count(
+            pr, private_fix.PERSON_TAG, by=is_worker_pool_comment):
+        return
+    import review_follow_up  # noqa: PLC0415 — only this path files a card
+
+    try:
+        card = review_follow_up.card_for_an_open_one(REPO, pr, REPO_SLUG, sha)
+    except Exception as e:  # noqa: BLE001 — one card must not cost the sweep the rest
+        _write_failures.append(f"the card for a person about PR #{pr['number']}: {e}")
+        print(f"ERROR: the card for a person about PR #{pr['number']}: {e}", file=sys.stderr)
+        return
+    _asked_a_person.add((pr["number"], sha))
+    print(f"{private_fix.PERSON_TAG}: PR #{pr['number']} head {sha[:8]} — {card} asks a person")
+    _post_pr_note(pr["number"], private_fix.person_note(sha, card))
+
+
+def _hand_to_a_person(pr: dict) -> None:
+    """Ask a person when an open pull request's red verdict is one no agent can
+    work from. A critic's verdict that couldn't be read waits for its second try,
+    and for `REREAD_HOURS` at most, and so does a tester's that couldn't be read
+    while the critic's is on its way. A red test or a conflict is
+    `fix_dispatch_blocked`'s to hand over."""
+    sha = pr.get("headRefOid") or ""
+    waits = False
+    critic, tester = ((found or [{}])[-1] for found in (critic_comments(pr), verifier_comments(pr)))
+    for said, marker, red in ((critic, merge_gate.CRITIC_MARKER, "REQUEST_CHANGES"),
+                              (tester, merge_gate.VERIFIER_MARKER, "FAIL")):
+        body = said.get("body") or ""
+        line = merge_gate.first_line(body)
+        if not private_fix.is_short(body) or merge_gate.verdict_token(line, marker) != red \
+                or not sha or merge_gate.verdict_sha(line) != sha:
+            continue
+        if waits and private_fix.unread(body):
+            continue
+        if said is critic and private_fix.unread(body):
+            asked = _newest_worker_receipt_at(pr, private_fix.REREAD_TAG, by=is_worker_pool_comment)
+            overdue = asked and _review_resend_now() - datetime.fromisoformat(
+                asked.replace("Z", "+00:00")) > timedelta(hours=private_fix.REREAD_HOURS)
+            if not asked or ((said.get("createdAt") or "") <= asked and not overdue):
+                waits = True
+                continue
+        _ask_a_person(pr)
+        return
 
 
 def recover_crashed_reviews() -> None:
@@ -19959,6 +20286,12 @@ def recover_crashed_reviews() -> None:
         spend the crash budget. A second hold on the same head moves the card
         to Triage with one line naming the pull request, both runs and the
         held finding, and nothing more is dispatched.
+      * a red verdict at the head that shows no findings, because the card or
+        the pull request couldn't be read (DRE-13620) → the review is asked
+        for ONCE more per head, under its own note. The crash budget is not
+        spent by it.
+      * a red verdict at the head that no agent can work from, a private fix's
+        above all → one card for a person per head (`_hand_to_a_person`).
       * a failed check that is the critic's SIZE REFUSAL (DRE-9328) — the
         head-bound check says the head was too large to review, and the
         critic's newest comment says so too (`review_too_large`) → not a
@@ -20007,6 +20340,7 @@ def recover_crashed_reviews() -> None:
     standing = any(h.held_at and not h.release for h in holds.values())
     released = []  # held heads whose signal arrived — they join `eligible`
     reasks = {}  # PR number -> the evidence hold its re-ask answers (DRE-9230)
+    rereads = set()  # PRs whose red review couldn't read the card (DRE-13620)
     capped = []  # heads that reached `_report_reviewer_down` (DRE-8690)
     unread = set()  # PRs this pass holds only part of — their alert stays open
     refused = set()  # PRs whose head the critic refused for size (DRE-9328)
@@ -20030,6 +20364,7 @@ def recover_crashed_reviews() -> None:
                     "thread could not be read; nothing dispatched, nothing posted"
                 )
                 continue
+            _hand_to_a_person(pr)
             if pr.get("mergeStateStatus") == "DIRTY":
                 continue  # unstick_conflicts owns conflicted PRs; the fix re-arms
             sha = pr.get("headRefOid") or ""
@@ -20042,7 +20377,7 @@ def recover_crashed_reviews() -> None:
                 _write_failures.append(f"stale-verdict lift on PR #{pr.get('number')}: {e}")
                 print(f"ERROR: stale-verdict lift on PR #{pr.get('number')}: {e}",
                       file=sys.stderr)
-            if bound:
+            if bound and not _review_to_read_again(pr):
                 continue  # a verdict still binding this head settles the PR
             checks = _review_checks_at_head(sha)
             if checks is None:
@@ -20062,6 +20397,13 @@ def recover_crashed_reviews() -> None:
                     "review still running — leaving alone (dispatching would "
                     "cancel it)"
                 )
+                continue
+            if bound:  # DRE-13620: `_review_to_read_again` said yes
+                if in_flight is None:
+                    in_flight = _review_dispatch_in_flight()
+                if not in_flight:
+                    rereads.add(pr["number"])
+                    eligible.append(pr)
                 continue
             if any(c in _REVIEW_CRASH_CONCLUSIONS for _, c, *_rest in checks):
                 if in_flight is None:
@@ -20170,6 +20512,12 @@ def recover_crashed_reviews() -> None:
     from_a_hold = {pr["number"] for pr, _ in released}
     eligible.sort(key=lambda p: p["number"])  # oldest first — drain in arrival order
     for pr in eligible[:CRASHED_REVIEW_SWEEP_CAP]:
+        if pr["number"] in rereads:
+            print(f"{private_fix.REREAD_TAG}: PR #{pr['number']} head {pr['headRefOid'][:8]} — "
+                  "the review couldn't read the card or the pull request; asking for it once more")
+            if _nudge(review_workflow(), pr["number"]):
+                _post_pr_note(pr["number"], private_fix.reread_note(pr["headRefOid"]))
+            continue
         hold = reasks.get(pr["number"])
         if hold is not None:
             # DRE-9230: worded as a hold, never as a crash.
@@ -22655,17 +23003,16 @@ class _RepairSettleOps:
         try:
             raw = gh_read(
                 "pr", "list", "--repo", REPO, "--state", "open",
-                "--limit", "100", "--json", "headRefName",
+                "--limit", "100", "--json", "number,headRefName,isCrossRepository",
             )
             listing = json.loads(raw or "[]")
         except Exception as e:  # noqa: BLE001 — an unreadable answer is UNKNOWN
             _degrade("repair settle", "the open pull requests", e,
                      then=_SETTLE_DEGRADE_THEN)
             return None
-        if not isinstance(listing, list):
-            return None
-        self._refs = [pr.get("headRefName") or "" for pr in listing
-                      if isinstance(pr, dict)]
+        own = self._own("the open pull requests", listing,
+                        lambda prs: card_pr.every_own(prs, 100))
+        self._refs = None if own is None else [pr.get("headRefName") or "" for pr in own]
         return self._refs
 
     def workflow_runs(self, workflow_name: str):
@@ -22705,6 +23052,19 @@ class _RepairSettleOps:
         self._runs[workflow_name] = runs
         return runs
 
+    def _own(self, what: str, listing, keep=card_pr.our_own):
+        """The pull requests of a listing that are our own, or None. A listing
+        that answered and still does not say turns the sweep red: it does not
+        clear by itself the way a failed read does."""
+        if not isinstance(listing, list):
+            return None
+        try:
+            return keep([pr for pr in listing if isinstance(pr, dict)])
+        except card_pr.PrLookupError as e:
+            _read_failures.append(f"repair settle: {what}: {e}")
+            print(f"ERROR: repair settle: {what}: {e}", file=sys.stderr)
+            return None
+
     def _settle_json(self, what: str, *args: str):
         """One `gh_read` parsed, or None with a `DEGRADED:` line saying so."""
         try:
@@ -22737,10 +23097,10 @@ class _RepairSettleOps:
             listing = self._settle_json(
                 f"the pull requests on {branch!r}",
                 "pr", "list", "--repo", REPO, "--head", branch,
-                "--state", "all", "--json", "state")
+                "--state", "all", "--json", "number,state,isCrossRepository")
+            own = self._own(f"the pull requests on {branch!r}", listing)
             self._pulls[branch] = (
-                [pr.get("state") or "" for pr in listing if isinstance(pr, dict)]
-                if isinstance(listing, list) else None)
+                None if own is None else [pr.get("state") or "" for pr in own])
         return self._pulls[branch]
 
     def compare(self, base: str, head: str):

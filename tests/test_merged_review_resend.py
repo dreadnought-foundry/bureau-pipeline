@@ -69,7 +69,7 @@ def _pr(number: int, *, merged_minutes_ago: float = 90, branch: str | None = Non
     merged = state == "MERGED"
     return {
         "number": number,
-        "headRefName": branch if branch is not None else f"agent/DRE-{number}-the-work",
+        "isCrossRepository": False, "headRefName": branch if branch is not None else f"agent/DRE-{number}-the-work",
         "headRefOid": _head(number),
         "mergedAt": _ago(merged_minutes_ago) if merged else None,
         "state": state,
@@ -265,7 +265,7 @@ def test_a_verdict_on_another_merged_pull_request_since_the_crash_re_runs_before
 
 def test_a_verdict_on_an_open_pull_request_since_the_crash_re_runs_before_the_hour(
         world_of, capsys):
-    open_pr = {"number": 4200, "headRefName": "agent/DRE-4200-x", "headRefOid": "f" * 40,
+    open_pr = {"number": 4200, "isCrossRepository": False, "headRefName": "agent/DRE-4200-x", "headRefOid": "f" * 40,
                "baseRefName": "main", "mergeStateStatus": "CLEAN", "isDraft": False,
                "comments": [{"author": {"login": "agent-bureau-qa-bot"},
                              "body": f"🔎 QA Critic — VERDICT: APPROVE @{'f' * 40}",

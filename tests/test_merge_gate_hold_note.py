@@ -137,6 +137,7 @@ if args[:2] == ["pr", "view"] and not opt("--jq"):
     # gh's own rendering of a bot (`app/<slug>`).
     record = {"headRefName": os.environ["BRANCH"], "state": "OPEN",
               "mergeStateStatus": "CLEAN", "isDraft": False,
+              "isCrossRepository": False,
               "headRefOid": os.environ["HEAD_SHA"], "baseRefName": "main",
               "url": "https://github.com/x/y/pull/1",
               "author": {"is_bot": True, "login": "app/agent-bureau-bot"}}
@@ -273,6 +274,8 @@ class Thread:
             scripts.mkdir(parents=True)
             for name in STUBBED:
                 (scripts / name).write_text(RECORD_STUB)
+            # The real one: the step asks it whose pull request this is.
+            (scripts / "card_pr.py").write_bytes((SCRIPTS / "card_pr.py").read_bytes())
             (scripts / "merge_gate.py").write_text(DECISION_STUB)
             (scripts / "gate_note.py").write_text(GATE_NOTE_STUB)
             for log in ("gh.log", "scripts.log", "notes.log"):

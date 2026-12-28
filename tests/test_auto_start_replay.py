@@ -147,7 +147,7 @@ class Board:
             "parent": None, "children": {"nodes": []}, "comments": list(comments)}
         return self.cards[ident]
 
-    def child(self, parent, ident, *, title, description="", labels=(), state="Queued"):
+    def child(self, parent, ident, *, title, description="Ordinary work.", labels=(), state="Queued"):
         self.children.setdefault(parent, []).append({
             "id": f"uuid-{ident}", "identifier": ident, "title": title,
             "description": description, "createdAt": "2026-10-20T00:00:00.000Z",

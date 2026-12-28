@@ -234,9 +234,9 @@ jobs:
         run: |
           set -euo pipefail
           # The one leg that reaches this job (DRE-4279) is a workflow_run
-          # that named no PR: look the open one up by head branch. No
+          # that named no PR: look our own open one up by head branch. No
           # checkout here, so the repo is named explicitly.
-          PR=$(gh pr list --repo "${{ github.repository }}" --head "$WR_BRANCH" --state open --json number --jq '.[0].number' || true)
+          PR=$(gh pr list --repo "${{ github.repository }}" --head "$WR_BRANCH" --state open --limit 100 --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].number' || true)
           if [ -z "${PR:-}" ] || [ "$PR" = "null" ]; then
             echo "no open PR — nothing to do"
             PR=""
@@ -298,8 +298,9 @@ jobs:
     # card parked in Green Light, where the sweep dispatches nothing, so the
     # owner's approval is what re-wakes the gate. Not a bot's review —
     # sync_review_state.py files a formal APPROVE beside every APPROVE verdict
-    # comment, which already woke the gate — and not a fork's, which gets no
-    # secrets to mint the token with and is never gated anyway.
+    # comment, which already woke the gate — and only on our own pull request.
+    # Every leg ends in scripts/evaluate_and_merge.sh, which asks that again
+    # and goes on only for our own, whatever woke it.
     #
     # The critic's own completion is NOT a wake (Stage 2 #20). Its verdict
     # comment is: the comment leg above runs the gate on it, and the run
@@ -317,8 +318,9 @@ jobs:
     # `disabled_manually` on 2026-10-02) nothing automatic recovers a silent
     # crash, with or without this wake: the medic skips a crashed critic on
     # purpose (DRE-1921), and the head waits for a person to dispatch the
-    # review or push a commit. Every stub listing it names it `QA Review`
-    # (the scaffold's, agent-bureau's, and this repo's own pr-review.yml).
+    # review or push a commit. A stub names it `QA Review`, and GitHub
+    # gives a run that its stub titles for its pull request, as this repo's
+    # own pr-review.yml does, the name `QA Review #<n>`. Both are read here.
     # Nothing requires an approving review on any mapped repo's main, so the
     # comment's wake never reads BLOCKED waiting for the critic's formal
     # review (tests/test_merge_gate_review_requirement.py reads them live).
@@ -357,6 +359,7 @@ jobs:
        (github.event_name == 'workflow_run' &&
         github.event.workflow_run.event == 'pull_request' &&
         github.event.workflow_run.name != 'QA Review' &&
+        !startsWith(github.event.workflow_run.name, 'QA Review #') &&
         (startsWith(github.event.workflow_run.head_branch, 'agent/') ||
          startsWith(github.event.workflow_run.head_branch, 'repair/') ||
          startsWith(github.event.workflow_run.head_branch, 'dependabot/') ||

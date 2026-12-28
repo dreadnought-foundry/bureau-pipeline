@@ -107,6 +107,8 @@ PRE_CHANGE_STEPS = [
     ('Take the GitHub-calls before points', None),
     ('Resolve PR', "steps.decide.outputs.review == 'true'"),
     ('Read the card once (read door, else one Linear read)', "steps.decide.outputs.review == 'true'"),
+    # DRE-13620: asked in every review, before anything shows a finding.
+    ('Is this a private fix?', "steps.decide.outputs.review == 'true'"),
     ('Size the diff and pick the review strategy', "steps.decide.outputs.review == 'true'"),
     ('Assemble critic context', "steps.decide.outputs.review == 'true'"),
     ('Plan visual QA', "steps.decide.outputs.review == 'true' && steps.size.outputs.strategy != 'oversized'"),
@@ -899,7 +901,8 @@ class ShadowPostsNothingTest(unittest.TestCase):
 
 class ReviewedHeadTest(unittest.TestCase):
     def test_the_workspace_checkout_is_at_replay_sha(self):
-        checkout = _steps()[_index(_step(id="shadow_shape")) + 2]
+        # The step before it reads only our own pull requests.
+        checkout = _steps()[_index(_step(id="shadow_shape")) + 3]
         self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
         self.assertNotIn("repository", checkout.get("with") or {})
         self.assertEqual(_render(checkout["with"]["ref"], _shadow()), REPLAY_SHA)
@@ -1052,6 +1055,7 @@ class ShadowVerdictFileTest(unittest.TestCase):
         known = dict(_shadow("claude-opus-5"), **{
             "steps.gate1.outputs.real": gate1,
             "steps.gate2.outputs.real": gate2,
+            "steps.private.outputs.case": "no",
             "github.server_url": "https://github.com",
             "github.repository": REPO,
             "github.run_id": "4242",

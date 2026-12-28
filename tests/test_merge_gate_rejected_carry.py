@@ -725,6 +725,7 @@ def run_shipped_script(threads, nodes) -> tuple:
     fixture = {
         "pr": {"headRefName": "agent/pr-349", "state": "OPEN",
                "mergeStateStatus": "CLEAN", "isDraft": False,
+               "isCrossRepository": False,
                "headRefOid": H349, "baseRefName": "main",
                "url": f"https://github.com/{REPO}/pull/349"},
         "check_runs": green_checks(),

@@ -98,6 +98,7 @@ def _pr(number=2240, sha=HEAD, branch="agent/DRE-2962-console", comments=(),
         mstate="BLOCKED", draft=False, base="main"):
     return {
         "number": number,
+        "isCrossRepository": False,
         "headRefName": branch,
         "headRefOid": sha,
         "baseRefName": base,
@@ -602,6 +603,18 @@ def test_a_human_parked_card_is_never_refreshed():
     assert state["pr_comments"] == [] and state["card_comments"] == []
     assert state["park_reads"] == ["DRE-2962"]
     assert len(_compare_reads(state)) == 1, "the price of reading the gate late"
+
+
+@pytest.mark.parametrize("case", ["private", "card-unread"])
+def test_a_private_fix_red_on_mains_fault_is_refreshed_like_any_other(case):
+    """DRE-13652: no agent works on it, and a refresh sends none."""
+    import private_fix
+
+    full = f"🔎 QA Critic — VERDICT: APPROVE @{HEAD}\n\nfine"
+    pr = _pr(comments=[{"author": {"login": "agent-bureau-qa-bot"}, "createdAt": "2026-09-01T00:00:00Z",
+                        "body": private_fix.shorten(full, case, "")}])
+    with patch.object(reconcile, "_ask_a_person", side_effect=AssertionError("nobody is asked")):
+        assert len(_sweep(_state([pr]))["puts"]) == 1
 
 
 def test_an_unreadable_compare_is_unevaluated_never_refreshed():
@@ -1209,8 +1222,8 @@ def test_a_long_thread_on_a_pull_request_the_refresh_never_acts_on_costs_no_read
 # --------------------------------------------------------------------------
 # 11. DRE-10707 — `_every_open_pr`, the listing shared with DRE-10708
 # --------------------------------------------------------------------------
-SEVEN_FIELDS = ["number", "headRefName", "headRefOid", "baseRefName",
-                "mergeStateStatus", "isDraft", "comments"]
+EIGHT_FIELDS = ["number", "headRefName", "headRefOid", "baseRefName",
+                "mergeStateStatus", "isDraft", "comments", "isCrossRepository"]
 
 
 def _list_with(listing, threads=None):
@@ -1241,7 +1254,7 @@ def _list_with(listing, threads=None):
     return result, seen, printed
 
 
-def test_every_open_pr_asks_for_the_ceiling_and_the_seven_fields():
+def test_every_open_pr_asks_for_the_ceiling_and_the_eight_fields():
     result, seen, printed = _list_with([_pr()])
     assert result == [_pr()]
     assert len(seen) == 1
@@ -1250,7 +1263,7 @@ def test_every_open_pr_asks_for_the_ceiling_and_the_seven_fields():
     assert args[args.index("--state") + 1] == "open"
     assert reconcile.OPEN_PR_LISTING_CEILING == 1000
     assert args[args.index("--limit") + 1] == "1000"
-    assert args[args.index("--json") + 1].split(",") == SEVEN_FIELDS
+    assert args[args.index("--json") + 1].split(",") == EIGHT_FIELDS
     assert not any("WARNING" in line for line in printed)
 
 
@@ -1279,7 +1292,7 @@ def test_every_open_pr_answers_none_on_a_failed_listing():
 
 
 def test_every_open_pr_warns_when_the_listing_is_at_the_ceiling():
-    listing = [{"number": n, "comments": []}
+    listing = [{"number": n, "comments": [], "isCrossRepository": False}
                for n in range(reconcile.OPEN_PR_LISTING_CEILING, 0, -1)]
     result, _, printed = _list_with(listing)
     assert len(result) == reconcile.OPEN_PR_LISTING_CEILING
@@ -1313,7 +1326,7 @@ def test_read_whole_threads_keeps_todays_line_without_a_step():
     ]
 
 
-def test_the_open_pr_listing_still_asks_for_thirty():
+def test_the_open_pr_listing_asks_for_a_hundred():
     seen: list = []
 
     def fake_gh(*args):
@@ -1323,7 +1336,7 @@ def test_the_open_pr_listing_still_asks_for_thirty():
     reconcile.reset_sweep_cards()
     with patch.object(reconcile, "_gh_as_reader", side_effect=fake_gh):
         reconcile._open_pr_listing()
-    assert seen[0][seen[0].index("--limit") + 1] == "30"
+    assert seen[0][seen[0].index("--limit") + 1] == "100"
     reconcile.reset_sweep_cards()
 
 

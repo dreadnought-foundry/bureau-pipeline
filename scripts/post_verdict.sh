@@ -87,14 +87,18 @@ set -e
 #
 # The verdict line. On a real verdict the comment's first line is
 #
-#   🔎 QA Critic — VERDICT: <X>[ cause:<tag>] @<reviewed-sha>[ content:<id>]
+#   🔎 QA Critic — VERDICT: <X>[ cause:<tag>[ serious:<yes|no>]] @<reviewed-sha>[ content:<id>]
 #
 # `head -1` of this comment is what merge_gate's `VERDICT:` match,
 # verdict_content.py's end-anchored `content:` read and the cause tag's
 # readers all parse, so nothing is ever appended to it. `cause:` comes on a
 # REQUEST_CHANGES line from the critic's own first line, and sits before the
 # sha. `content:` is there when the reviewed commit's three-dot diff could be
-# hashed, and stays last. Every footer goes below the body.
+# hashed, and stays last. Every footer goes below the body. `serious:` stays
+# only in a prelaunch repo, on an ordinary agent/ branch: serious_word.py takes
+# it off the verdict file anywhere else, before the line is composed
+# (DRE-13702). A word that was posted is written to the step's outputs as
+# `serious=<word>` for publish_review_check.py.
 #
 # Inputs. Every one arrives in the environment and is read as data: an env
 # var expands to its value and is never re-parsed, so a value holding
@@ -152,6 +156,10 @@ set -e
 #                     when not measured
 #   BACKOFF_OUTCOME   the back-off sleep's outcome; `failure` means the
 #                     machine was ending new processes
+#   PRIVATE_CASE      what `private_fix.py settle` said of this pull request;
+#                     empty when it could not say; not set by a workflow from
+#                     before the rule, which posts as it always did
+#   RUN_URL           this run, named in a private fix's comment
 #   NAME_GUARD_LIVE   `true` turns the name guard on; anything else is off
 #   OWNER             the GitHub organization whose roster the guard reads;
 #                     when empty, the owner half of REPO
@@ -298,6 +306,10 @@ set -e
 #   carried a person's surname. Every composed comment now goes through the
 #   redaction seam and the name guard DRE-8166 built before it posts, under
 #   "The name guard" above; a comment the guard refuses is held.
+#
+# 2026-12-26 · DRE-13620. A private fix keeps its reason in chat, and this
+#   comment is public. So on a private fix it holds the verdict and one fixed
+#   sentence, and so it does when that can't be told.
 # Is the pipeline checkout still there? It decides branch 2 (DRE-3226).
 if [ -n "${PIPELINE_DIR:-}" ] \
    && [ -r "${PIPELINE_DIR}/scripts/check_critic_result.py" ]; then
@@ -354,6 +366,13 @@ if [ "${A2_OUTCOME:-}" = "unknown" ] && [ -n "$A2_SECS" ] && [ "$A2_SECS" -gt 60
 fi
 if [ "$REAL" = "true" ]; then
   # Branch 3, a real verdict, bound to its head (the verdict line).
+  SERIOUS=$(python3 "$PIPELINE_DIR"/scripts/serious_word.py settle \
+    --repo "$REPO" --pr "$PR" --verdict-file /tmp/qa-verdict.md | awk -F= '/^serious=/ { print $2 }') || SERIOUS=""
+  # No word confirmed, the script not starting included: none is posted.
+  if [ -z "$SERIOUS" ] && grep -qE '^[[:blank:]]*VERDICT:.*serious:' /tmp/qa-verdict.md; then
+    sed -E '/^[[:blank:]]*VERDICT:/s/[[:blank:]]*serious:[^[:space:]]*//g' /tmp/qa-verdict.md > /tmp/qa-verdict.bare \
+      && cat /tmp/qa-verdict.bare > /tmp/qa-verdict.md
+  fi
   { echo "🔎 QA Critic — $(head -1 /tmp/qa-verdict.md) @${REVIEWED_SHA}${CONTENT_ID:+ content:$CONTENT_ID}"; echo; tail -n +2 /tmp/qa-verdict.md; } > /tmp/qa-comment.md
   # The description footer, below the body, never on the parsed line.
   BODY_EDITED=$(gh api graphql -f query='query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){lastEditedAt}}}' \
@@ -537,13 +556,40 @@ if [ "${NAME_GUARD_LIVE:-}" = "true" ]; then
       > /tmp/qa-comment.md
   fi
 fi
+# A private fix (DRE-13620): the comment keeps its verdict and one fixed
+# sentence, and the card gets no copy. A status composed above without a
+# reviewer's words stays whole. If the script can't say, nothing the reviewer
+# wrote is posted. PRIVATE_CASE is not set by a workflow from before the rule.
+PRIVATE=no
+if [ -n "${PRIVATE_CASE+set}" ]; then
+  WHOLE=--whole
+  if [ -z "$HELD" ] && { [ "$REAL" = "true" ] || [ -n "${EVIDENCE_HOLD:-}" ]; }; then WHOLE=""; fi
+  PRIVATE=$(python3 "${PIPELINE_DIR:-.}"/scripts/private_fix.py shorten --settled "$PRIVATE_CASE" \
+    --repo "$REPO" --pr "$PR" --card "${CARD:-}" --file /tmp/qa-comment.md --run-url "${RUN_URL:-}" $WHOLE) \
+    || PRIVATE=failed
+  PRIVATE=${PRIVATE#private=}
+  if [ "$PRIVATE" = failed ] && [ -z "$WHOLE" ]; then
+    printf '%s\n\n%s\n' \
+      "🔎 QA Critic could not run (infra error) — re-review needed, this is NOT a code rejection." \
+      "The review ran, but the pipeline couldn't tell whether its findings may be shown here, so none are. Run the review again." \
+      > /tmp/qa-comment.md
+    HELD=true
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "held=true" >> "$GITHUB_OUTPUT"; fi
+  fi
+fi
 # Tried four times: the merge gate reads this comment.
+POSTED=""
 for i in 1 2 3 4; do
-  gh pr comment "$PR" --body-file /tmp/qa-comment.md && break
+  gh pr comment "$PR" --body-file /tmp/qa-comment.md && { POSTED=true; break; }
   echo "comment attempt $i failed; retrying in $((i*10))s"; sleep $((i*10))
 done
+# The word that was posted, for the review check (DRE-13702): never one from a
+# comment that was held or did not go up.
+if [ -n "${SERIOUS:-}" ] && [ -z "$HELD" ] && [ -n "$POSTED" ] && [ -n "${GITHUB_OUTPUT:-}" ]; then
+  echo "serious=$SERIOUS" >> "$GITHUB_OUTPUT"
+fi
 # The card's copy names the model; the pull request's stays byte-identical.
-if [ -n "$CARD" ]; then
+if [ -n "$CARD" ] && [ "$PRIVATE" = no ]; then
   { cat /tmp/qa-comment.md
     printf '\n\n🧠 model: %s — %s\n' "$MODEL_ID" "$MODEL_WHY"
   } > /tmp/qa-linear.md

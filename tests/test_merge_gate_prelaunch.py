@@ -86,7 +86,10 @@ GREEN = [check("unit"), check("lint")]
 # The three inputs the prelaunch rule stops waiting on, each with every check green.
 NO_VERDICT = []
 STALE_VERDICT = [critic("APPROVE", STALE)]
-REQUEST_CHANGES = [critic("REQUEST_CHANGES")]
+# DRE-13702: under prelaunch only a request for changes that says `serious:no`
+# is not waited for; tests/test_serious_fault.py pins every other one.
+SMALL = "REQUEST_CHANGES cause:defect serious:no"
+REQUEST_CHANGES = [critic(SMALL)]
 VERIFIER_FAIL = [critic("APPROVE"), verifier("FAIL")]
 THREE = {
     "no verdict": NO_VERDICT,
@@ -165,7 +168,7 @@ class WithNoVerdictAtAllTest(unittest.TestCase):
     def test_a_standing_verdict_is_named_by_its_first_line_with_no_marker(self):
         d = decide(REQUEST_CHANGES, stage=PRELAUNCH)
         self.assertIn(SKIPPED, d.reason)
-        self.assertIn(f"(critic: 🔎 — REQUEST_CHANGES @{HEAD})", d.reason)
+        self.assertIn(f"(critic: 🔎 — {SMALL} @{HEAD})", d.reason)
         for marker in merge_gate.VERDICT_MARKERS:
             self.assertNotIn(marker.lower(), d.reason.lower())
         self.assertTrue(d.skipped_review)
@@ -212,7 +215,7 @@ class AVerifierFailIsNeverMergedPastTest(unittest.TestCase):
         self.assertFalse(pre.skipped_review)
 
     def test_a_bound_fail_with_no_approve_holds_too(self):
-        for comments in ([verifier("FAIL")], [critic("REQUEST_CHANGES"), verifier("FAIL")],
+        for comments in ([verifier("FAIL")], [critic(SMALL), verifier("FAIL")],
                          [critic("APPROVE", STALE), verifier("FAIL")]):
             with self.subTest(comments=[c["body"].splitlines()[0] for c in comments]):
                 d = decide(comments, stage=PRELAUNCH)
@@ -494,6 +497,12 @@ STUB = GH_STUB.replace(
     '        emit({"encoding": "base64", "content": base64.b64encode(text.encode()).decode()})\n'
     '    if "/contents/architecture/" in path and "record" in fx:\n',
 )
+STUB = STUB.replace(  # DRE-13702: the thread the gate judges, unreadable
+    '    if "/comments" in path:\n',
+    '    if "/comments" in path:\n'
+    '        if fx.get("comments_fail") and "--slurp" in args:\n'
+    '            fail("HTTP 502: Bad Gateway")\n')
+assert STUB.count("comments_fail") == 1
 assert STUB.count("verdict_before_merge") == 2 and "release_fails" in STUB
 
 # The follow-up filer and the card writer, as loggers. The filer writes its
@@ -573,7 +582,7 @@ if __name__ == "__main__":
 '''
 
 APPROVE_HEAD = "🔎 QA Critic — VERDICT: APPROVE @" + "1f" * 20
-RC_HEAD = "🔎 QA Critic — VERDICT: REQUEST_CHANGES @" + "1f" * 20 + "\n\n## For the fixing agent\n- y"
+RC_HEAD = "🔎 QA Critic — VERDICT: " + SMALL + " @" + "1f" * 20 + "\n\n## For the fixing agent\n- y"
 GATE_HEAD = "1f" * 20
 CARD_BRANCH = "agent/DRE-10719-prelaunch-wiring"
 

@@ -84,14 +84,15 @@ single one of the numbers.
 | live | `release-live` | `release-live-observed` | `null` | nothing follows a landed release |
 
 **Nothing in this repository emits any of them, and nothing will** — every row
-declares `adopted: false`. The train relays the surface script's output *after*
-the script has exited: `scripts/release_train.py`, `run_surface`, runs it with
-`capture_output=True` and prints the captured lines once the process is done, so
-the run's own log carries no per-stage timestamps at all. The stages are
-recorded instead by the caller's surface script, as a GitHub deployment status
-per stage (agent-bureau DRE-3519), and the console reads them from there. The
-rows exist so that the console has a declared bound to compare the age of each
-of those marks against, rather than a number typed into a component.
+declares `adopted: false`. The train relays the surface script's lines as they
+come: `scripts/release_train.py`, `run_surface`, shows each one while the
+script runs (DRE-13770). They are the script's own words, and none of them says
+which stage began or ended, so the run's own log carries no per-stage
+timestamps at all. The stages are recorded instead by the caller's surface
+script, as a GitHub deployment status per stage (agent-bureau DRE-3519), and
+the console reads them from there. The rows exist so that the console has a
+declared bound to compare the age of each of those marks against, rather than a
+number typed into a component.
 
 Their `emits` anchors follow from the same fact. `CI green` and `cut` are what
 the train itself decides, so they anchor in `.github/workflows/release-train.yml`;
@@ -1279,6 +1280,17 @@ followed by the act's trailer and nothing else.
 The same card has the sweep read every open pull request (`_every_open_pr`),
 oldest first, rather than the newest 30, so an older pull request gets its
 retry and its re-send too. The console learned this act first (DRE-10736).
+
+**On a Dependabot pull request** the same rule is asked by
+`reconcile.review_dependabot_prs`, as soon as a dispatched review ends with no
+verdict. There is no card, no limit recovery and no immediate retry before it,
+and the notice is bound to the head's newest `dependabot-review-dispatch`
+receipt. While the limit stands, the pull request gets one plain comment for
+each cut-off, opening `⏳ review-waits-for-limit @<head sha>:`, and the sweep
+does not go red. It is no act and carries no trailer. After two re-sends with
+no verdict the sweep goes red. A `revoked` head never waits: it goes the way a
+crashed review goes, until a verdict shows the reviewer works again. A
+`renewed` one met no limit, so it is retried as a crashed review is.
 
 ## Why this exists
 

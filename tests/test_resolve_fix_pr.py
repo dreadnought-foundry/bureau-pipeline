@@ -90,7 +90,8 @@ class TheStepDelegatesTest(unittest.TestCase):
     def test_it_keeps_its_id_and_condition(self):
         step = _step()
         self.assertEqual(step.get("id"), "pr")
-        self.assertEqual(step.get("if"), "steps.decision.outputs.start != 'skip'")
+        self.assertEqual(step.get("if"), "steps.decision.outputs.start != 'skip' && "
+                         "steps.private.outputs.case == 'no'")  # DRE-13620
 
 
 class TheScriptFileTest(unittest.TestCase):

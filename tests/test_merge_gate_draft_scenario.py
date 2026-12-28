@@ -209,6 +209,7 @@ def run_shipped_step(is_draft: bool, body=None) -> ShippedStepResult:
             "state": "OPEN",
             "mergeStateStatus": "DRAFT" if is_draft else "CLEAN",
             "isDraft": is_draft,
+            "isCrossRepository": False,
             "headRefOid": HEAD,
             "baseRefName": "main",
         },

@@ -129,7 +129,8 @@ class UnstickConflictsParkGateTest(unittest.TestCase):
     """The DIRTY-PR backstop — the exact loop that hit DeltaSolv PR #120."""
 
     def _pr(self, branch="agent/DRE-2009-mobile-capture"):
-        return {"number": 120, "headRefName": branch, "mergeStateStatus": "DIRTY"}
+        return {"number": 120, "headRefName": branch,
+                "isCrossRepository": False, "mergeStateStatus": "DIRTY"}
 
     def test_parked_card_is_not_dispatched(self):
         calls = _run_backstop(
@@ -164,6 +165,7 @@ class FixApprovedButRedParkGateTest(unittest.TestCase):
             "number": 120,
             "headRefName": "agent/DRE-2009-mobile-capture",
             "headRefOid": SHA,
+            "isCrossRepository": False,
             "mergeStateStatus": "BLOCKED",
             "comments": [
                 {
@@ -200,6 +202,7 @@ class RetryDeadFixRunsParkGateTest(unittest.TestCase):
         return {
             "number": 120,
             "headRefName": "agent/DRE-2009-mobile-capture",
+            "isCrossRepository": False,
             "mergeStateStatus": "BLOCKED",
             "comments": [
                 {

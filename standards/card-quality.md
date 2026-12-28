@@ -1169,7 +1169,8 @@ Bookkeeping is the exception (Stage 2 #23, DRE-5620/5622): a held card's
 Linear Sync run, and its Merge Gate run, are retried by the medic, and limit
 recovery re-runs a held card's `sync` stage. Linear Sync starts no agent. The
 gate merges only on critic APPROVE and green CI (in a `prelaunch` repo on
-green CI alone, reviewed after: `standards/release-stage.md`), and the CEO decided on
+green CI unless the review found a serious fault, often reviewed after:
+`standards/release-stage.md`), and the CEO decided on
 2026-10-02 that `needs-human` does not block merging (the gate never read
 that label). **One path does start agent work on a held card:** on a
 conflicted pull request the gate's conflict arm dispatches Agent Fix in

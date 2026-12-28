@@ -407,7 +407,7 @@ jobs:
             git push --quiet origin "HEAD:refs/heads/$BRANCH"
           fi
           EXISTING=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open \
-            --json number --jq '.[0].number // ""')
+            --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)][0].number // ""')
           if [ -n "$EXISTING" ]; then
             gh pr edit "$EXISTING" --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file "$BODY_FILE"
             echo "already open as #$EXISTING — updated, not duplicated"

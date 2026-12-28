@@ -322,6 +322,9 @@ jobs:
           DEPLOY_SHA: ${{ inputs.sha }}
           DEPLOY_BASE: ${{ steps.gate.outputs.base }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          # Releases install their packages fresh (DRE-13610), as release-train.yml's do.
+          PIP_CACHE_DIR: ${{ runner.temp }}/release-cache/pip
+          npm_config_cache: ${{ runner.temp }}/release-cache/npm
         run: |
           python3 .bureau-pipeline/scripts/infra_deploy.py \
             --repo "$GITHUB_REPOSITORY" deploy \

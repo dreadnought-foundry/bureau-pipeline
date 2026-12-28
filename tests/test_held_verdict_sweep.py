@@ -75,7 +75,7 @@ def _product_repo(monkeypatch):
 
 
 def _pr(number=141, sha=SHA, branch="agent/DRE-2290-widget", comments=()):
-    return {"number": number, "headRefName": branch, "headRefOid": sha,
+    return {"number": number, "isCrossRepository": False, "headRefName": branch, "headRefOid": sha,
             "mergeStateStatus": "BLOCKED", "isDraft": False,
             "comments": list(comments)}
 

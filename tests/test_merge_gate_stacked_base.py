@@ -340,6 +340,7 @@ class Shipped:
                 "pr": {"headRefName": "agent/DRE-8299-plan-panel-s3",
                        "state": "OPEN", "mergeStateStatus": "CLEAN",
                        "isDraft": False, "headRefOid": head,
+                       "isCrossRepository": False,
                        "baseRefName": self.base, "body": "What's new: none",
                        "createdAt": "2026-10-30T22:00:00Z", "files": []},
                 "default_branch": DEFAULT,

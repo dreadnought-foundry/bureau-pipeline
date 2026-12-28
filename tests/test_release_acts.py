@@ -30,10 +30,9 @@ two different things and both matter:
      are.
 
 WHY THESE ACTS EXIST AT ALL, and why nothing emits them. The train relays the
-surface script's output AFTER the script has exited — `scripts/release_train.py`,
-`run_surface`, runs it with `capture_output=True` and prints the captured lines
-once the process is done — so the run's own log carries no per-stage
-timestamps. The stages are recorded instead by the caller's surface script, as
+surface script's lines as they come (`release_train._run_shown`, DRE-13770), in
+the script's own words: nothing in them says which stage began or ended. The
+stages are recorded instead by the caller's surface script, as
 GitHub deployment statuses (agent-bureau DRE-3519), and the console reads them
 from there. Every row is therefore `adopted: false`: nothing in this tree posts
 a receipt carrying the tag, and nothing will.
@@ -173,8 +172,8 @@ class TestTheSixReleaseActs(unittest.TestCase):
 
     def test_none_of_them_is_a_live_idempotency_key(self):
         """Nothing in this tree posts a receipt carrying these tags: the train
-        relays the surface script's output after it exits, so it has no stage
-        to announce, and the stages are recorded as GitHub deployment statuses
+        relays the surface script's lines as they come, and none of them names
+        a stage, so it has no stage to announce, and the stages are recorded as GitHub deployment statuses
         by the caller's own script (DRE-3519). `problems()` proves the absence,
         which is what keeps `adopted: false` honest."""
         for act in ACT_NAMES:
@@ -208,6 +207,22 @@ class TestTheSixReleaseActs(unittest.TestCase):
             why = pipeline_act.record(act)["why"]
             for fragment in RELAY_FINDING:
                 self.assertIn(fragment, why, f"{act}: {fragment!r} is missing")
+
+    def test_no_description_says_the_train_waits_for_the_script_to_end(self):
+        """The train shows a script's lines while it runs (DRE-13770). The
+        registry's header, all six rows and the page's section said the
+        opposite, and each has to say what the train does now."""
+        page = _read(DOC)
+        start = page.index("**Nothing in this repository emits any of them")
+        told = {act: pipeline_act.record(act)["why"] for act in ACT_NAMES}
+        told["_readme"] = " ".join(_doc()["_readme"])
+        told["docs/pipeline-acts.md"] = page[start:page.index("Their `emits` anchors", start)]
+        for where, text in told.items():
+            text = " ".join(text.split())
+            self.assertIn("lines as they come", text, where)
+            self.assertIn("DRE-13770", text, where)
+            for old in ("capture_output", "AFTER the script", "*after* the script"):
+                self.assertNotIn(old, text, where)
 
     def test_each_one_is_anchored_in_this_repos_own_tree(self):
         """`emits` names a file and an anchor HERE — the train workflow for the

@@ -20,7 +20,7 @@
      "--limit",
      "1000",
      "--json",
-     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments"
+     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments,isCrossRepository"
     ],
     [
      "gh",
@@ -76,7 +76,7 @@
      "--limit",
      "1000",
      "--json",
-     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments"
+     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments,isCrossRepository"
     ],
     [
      "gh",
@@ -132,7 +132,7 @@
      "--limit",
      "1000",
      "--json",
-     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments"
+     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments,isCrossRepository"
     ],
     [
      "gh",
@@ -188,7 +188,7 @@
      "--limit",
      "1000",
      "--json",
-     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments"
+     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments,isCrossRepository"
     ]
    ],
    "said": [
@@ -435,7 +435,7 @@
      "--limit",
      "1000",
      "--json",
-     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments"
+     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments,isCrossRepository"
     ],
     [
      "gh",
@@ -491,7 +491,7 @@
      "--limit",
      "1000",
      "--json",
-     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments"
+     "number,headRefName,headRefOid,baseRefName,mergeStateStatus,isDraft,comments,isCrossRepository"
     ]
    ],
    "said": [

@@ -121,7 +121,7 @@ def _pr(number, head, branch=None, comments=(), draft=False, mstate="CLEAN",
         state="OPEN"):
     return {
         "number": number,
-        "headRefName": branch or f"agent/DRE-{number}-work",
+        "isCrossRepository": False, "headRefName": branch or f"agent/DRE-{number}-work",
         "headRefOid": head,
         "baseRefName": "main",
         "mergeStateStatus": mstate,

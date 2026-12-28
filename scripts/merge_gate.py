@@ -517,6 +517,7 @@ from zoneinfo import ZoneInfo
 # The verdict↔content binding lives in ONE module (DRE-2340, trap 4):
 # should_review_pr and reconcile read it from here too, so the gate, the
 # review-skip and the sweep can never drift about what a verdict binds.
+from verdict_cause import verdict_serious
 from verdict_content import content_id, verdict_content_id  # noqa: F401
 
 # Condition F's record (DRE-4486). The lane parse, the refusal wording and the
@@ -2095,6 +2096,35 @@ def evaluate_critic(
     return None
 
 
+def evaluate_serious(comments, qa_login: str) -> Optional[Decision]:
+    """Condition 2 under `prelaunch` (DRE-13702): None = nothing serious
+    stands, proceed.
+
+    The newest verdict the critic really gave decides, whichever commit it
+    names: a commit pushed after it is not an answer to it, and neither is a
+    note that a review could not run. It holds unless it is an APPROVE, or a
+    request for changes that says `serious:no` in its one place on the line
+    (`verdict_cause.verdict_serious`). No verdict yet is not waited for, and a
+    crashed or oversized review holds at condition 1, by its red check."""
+    line = ""
+    for c in comments:
+        if (c.get("user") or {}).get("login") != qa_login:
+            continue
+        if not opens_with_marker(c.get("body"), CRITIC_MARKER):
+            continue
+        opening = first_line(c.get("body"))
+        if verdict_token(opening, CRITIC_MARKER):
+            line = opening
+    if (not line or verdict_token(line, CRITIC_MARKER) == "APPROVE"
+            or verdict_serious(line) == "no"):
+        return None
+    return Decision(
+        "hold",
+        "the review asks for changes and does not say `serious:no`, so the "
+        "merge waits for a newer review (DRE-13702)",
+    )
+
+
 def evaluate_verifier(
     line: str,
     head_sha: str,
@@ -2421,6 +2451,7 @@ def _decide(
     stage_decision=None,
     stage_decision_reason: str = "",
     stage_unread: bool = False,
+    comments_unread: bool = False,
     main=MAIN_GREEN,
     main_sha: str = "",
     main_check: str = "",
@@ -2521,9 +2552,12 @@ def _decide(
 
     `stage` is the repo's effective release stage (DRE-10719), as
     `release_stage.py read` prints it from the default branch. `prelaunch`
-    makes condition 2 not required — the critic verdict's absence,
-    staleness or a standing rejection neither waits nor holds — and leaves
-    every other condition as it is, in its place. Condition 3 decides as
+    makes condition 2 not required — the critic verdict's absence or
+    staleness, or a standing rejection that says `serious:no`, neither waits
+    nor holds; any other rejection holds until a newer verdict replaces it
+    (`evaluate_serious`, DRE-13702), and `comments_unread`, a thread that
+    could not be read, waits — and leaves every other condition as it is, in
+    its place. Condition 3 decides as
     under `live` once the critic's APPROVE is bound; with none, only a
     Verifier verdict bound to the head is read, and one that does not pass
     holds. `gated_as_prelaunch` names the pull requests always gated as
@@ -2609,6 +2643,15 @@ def _decide(
     reviewed = blocked is None
     if blocked and not prelaunch:
         return _unread_stage(blocked)
+    if blocked:
+        # DRE-13702: what is not required is an APPROVE. A serious fault still
+        # holds, and a thread nobody could read may carry one.
+        blocked = (Decision("wait", "the pull request's comments could not be "
+                            "read, so whether a serious fault stands is "
+                            "unknown — wait (DRE-13702)")
+                   if comments_unread else evaluate_serious(comments, qa_login))
+        if blocked:
+            return _noted(blocked)
     verifier_line = first_line(
         latest_verdict_comment(comments, qa_login, VERIFIER_MARKER)
     )
@@ -2786,6 +2829,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="raw REST payload of GET actions/runs?head_sha=<sha> "
                              "— the verified-origin record for the review-run "
                              "exclusion (DRE-1994)")
+    parser.add_argument("--comments-unread", action="store_true",
+                        help="the comments read failed, so --comments-file is "
+                             "a substitute: a prelaunch merge waits (DRE-13702)")
     parser.add_argument("--compare-file", required=True,
                         help="raw REST payload of GET "
                              "compare/{base}...{head_sha} — the head's "
@@ -3295,6 +3341,7 @@ def main(argv=None) -> int:
         stage_decision=args.stage_decision,
         stage_decision_reason=args.stage_decision_reason,
         stage_unread=args.stage_unread,
+        comments_unread=args.comments_unread,
         main=args.main, main_sha=args.main_sha, main_check=args.main_check,
     )
     if body_note:

@@ -261,7 +261,7 @@ class _Board:
         with patch.object(
             reconcile, "active_cards", side_effect=self.active_cards
         ), patch.object(
-            reconcile, "_open_pr_listing", side_effect=lambda: []
+            reconcile, "_every_open_pr", side_effect=lambda *_, **__: []
         ), patch.object(
             planning_escalation, "escalate", side_effect=no_question
         ), patch.object(

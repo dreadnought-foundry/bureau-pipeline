@@ -200,7 +200,7 @@ class GitHub:
                 if head == f"agent/{ident}-proof-record":
                     return json.dumps([{
                         "number": 77, "url": "u", "state": "OPEN",
-                        "createdAt": "2026-10-15T00:00:00Z", "headRefName": head,
+                        "createdAt": "2026-10-15T00:00:00Z", "isCrossRepository": False, "headRefName": head,
                         "headRefOid": "4a61f7c57640d31ec526966fc41b2b45540ffd18",
                         "files": [{"path": "architecture/proofs/logs.md",
                                    "changeType": "ADDED"}]}])

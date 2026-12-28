@@ -59,6 +59,7 @@ def _fake_run_factory(dispatch_rc: int, calls: list):
                 stdout=(
                     '[{"number": 48, '
                     '"headRefName": "agent/DRE-1254-uncertainty-disclosure", '
+                    '"isCrossRepository": false, '
                     '"mergeStateStatus": "DIRTY"}]'
                 ),
                 stderr="",

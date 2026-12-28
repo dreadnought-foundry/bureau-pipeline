@@ -1098,14 +1098,26 @@ def card_from_log(log_text: str) -> str | None:
     return match.group(1).upper() if match else None
 
 
-def card_for_run(branch: str, log_text: str = "") -> str | None:
+def own_run(event: str, head_repository: str, repository: str) -> bool:
+    """Is the failed run one of our own? Its head repository is this one. A
+    pull-request run that does not say is not; any other run that does not say
+    is, because only a pull request brings a head from elsewhere."""
+    if not head_repository:
+        return not (event or "").startswith("pull_request")
+    return head_repository.casefold() == (repository or "").casefold()
+
+
+def card_for_run(branch: str, log_text: str = "", *, own: bool = True) -> str | None:
     """THE card resolution for a failed run — one function, two sources.
 
     The head branch first, exactly as before (`agent/DRE-n-…` is the card for
     every build, fix, review and sync run); then the run's own log, for a
     planner run whose head is the default branch. The branch wins when both
-    speak: a build run's log can quote any card, its branch names one.
+    speak: a build run's log can quote any card, its branch names one. A run
+    that is not our own (`own_run`) names no card.
     """
+    if not own:
+        return None
     return card_from_branch(branch) or card_from_log(log_text)
 
 
@@ -1246,7 +1258,7 @@ def open_repair_card(branch: str, workflow: str, head_sha: str,
 
 def diagnosis_target(branch: str, workflow: str, snapshot_path: str = "", *,
                      head_sha: str = "", default_branch: str = "",
-                     log_text: str = "") -> dict:
+                     log_text: str = "", own: bool = True) -> dict:
     """Which card the diagnosis goes to, and that card as the agent will see it.
 
     Before Stage 2 fix #23 the diagnosis agent held the fleet's Linear key and
@@ -1282,7 +1294,7 @@ def diagnosis_target(branch: str, workflow: str, snapshot_path: str = "", *,
     Never raises — no answer here must not cost the diagnosis.
     """
     title = failure_card_title(workflow)
-    card = card_for_run(branch, log_text)
+    card = card_for_run(branch, log_text, own=own)
     snapshot: dict = {"failure_title": title}
     if card:
         kind, target = TARGET_CARD, card
@@ -1534,7 +1546,8 @@ def write_snapshot(path: str, card: str, facts: dict | None) -> None:
 
 def _decide_cli(args) -> int:
     log_text = _read(args.log)
-    card = card_for_run(args.branch, log_text)
+    card = card_for_run(args.branch, log_text, own=own_run(
+        args.event, args.head_repository, args.repository))
     stall = stream_watchdog.stall_from_log(log_text)
     # DRE-9487: the one reader of the rotation line the receipt step prints.
     rotation = credential_rotation.in_log(log_text)
@@ -1783,6 +1796,10 @@ def main(argv=None) -> int:
     # epic the way the retry gate does (`card_for_run`). A missing or empty
     # file is a log that names no card.
     target.add_argument("--log", default="")
+    # Whose run it is (`own_run`): one that is not our own names no card.
+    target.add_argument("--event", default="")
+    target.add_argument("--head-repository", default="")
+    target.add_argument("--repository", default="")
 
     # DRE-9487: is the failed attempt still the run's newest?
     current = sub.add_parser("attempt-current")
@@ -1838,7 +1855,9 @@ def main(argv=None) -> int:
         found = diagnosis_target(args.branch, args.workflow, args.snapshot,
                                  head_sha=args.head_sha,
                                  default_branch=args.default_branch,
-                                 log_text=_read(args.log) if args.log else "")
+                                 log_text=_read(args.log) if args.log else "",
+                                 own=own_run(args.event, args.head_repository,
+                                             args.repository))
         # Three `key=value` lines for $GITHUB_OUTPUT, each one line.
         print(f"kind={found['kind']}")
         print(f"target={found['target']}")

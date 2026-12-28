@@ -116,6 +116,7 @@ def pr_payload(comments, *, merge_state: str = "BLOCKED",
         "number": PR,
         "headRefName": branch,
         "headRefOid": head,
+        "isCrossRepository": False,
         "mergeStateStatus": merge_state,
         "comments": list(comments),
     }
@@ -595,6 +596,7 @@ def _absent_pr(comments, sha=ABSENT_SHA, **extra) -> dict:
         "number": ABSENT_PR,
         "headRefName": ABSENT_BRANCH,
         "headRefOid": sha,
+        "isCrossRepository": False,
         "mergeStateStatus": "BLOCKED",
         "comments": list(comments),
     }
