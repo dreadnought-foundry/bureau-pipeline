@@ -4659,8 +4659,7 @@ def vouch(records: list[dict], *, card: str,
         honoured.add(signed)
         row["vouched_by"] = VOUCHED_BY_CONSOLE
         print(f"groomer: `{console_receipt.marker_line(body)}` on {card} is "
-              f"honoured on a console receipt — console user {receipt.user}, "
-              f"signed {receipt.at}", file=sys.stderr)
+              f"honoured on a console receipt, signed {receipt.at}", file=sys.stderr)
     return out
 
 
