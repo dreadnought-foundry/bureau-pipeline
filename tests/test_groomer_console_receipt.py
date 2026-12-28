@@ -144,6 +144,28 @@ def test_the_line_for_an_honored_receipt_names_the_card_and_the_time(capsys):
     assert USER not in out + err
 
 
+@pytest.mark.parametrize("sign_card, said", [
+    (None, "is honoured"), ("DRE-4242", "was not honoured")])
+def test_the_line_for_a_mark_says_its_kind_and_batch_only(capsys, sign_card, said):
+    pid = groomer.proposal_id(_proposal())
+    mark = groomer.decision_comment(groomer.DECLINE_TAG, pid,
+                                    reason="Robin Example said wait")
+    groomer.vouch([receipted(mark, proposal=pid, sign_card=sign_card)],
+                  card=PROPOSAL_CARD)
+    err = capsys.readouterr().err
+    assert f"`{groomer.DECLINE_TAG}: {pid}` on {PROPOSAL_CARD} {said}" in err
+    assert "Robin Example" not in err and "wait" not in err
+
+
+def test_the_line_for_a_repo_switch_says_its_kind_only(capsys):
+    groomer.vouch([receipted(
+        f"{groomer.MARK} {groomer.REPO_HOLD_TAG}: atlas until Robin Example is back",
+        proposal=console_receipt.NO_PROPOSAL)], card=PROPOSAL_CARD)
+    err = capsys.readouterr().err
+    assert f"`{groomer.REPO_HOLD_TAG}` on {PROPOSAL_CARD} is honoured" in err
+    assert "Robin Example" not in err
+
+
 def test_a_receipted_decline_on_the_fleet_identity_refuses_with_the_ceos_reason():
     proposal = _proposal()
     pid = groomer.proposal_id(proposal)
