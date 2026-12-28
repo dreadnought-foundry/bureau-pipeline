@@ -52,6 +52,13 @@ POOL_SLOTS = [2, 3, 4]
 # (see BACKOFF_SECONDS in the workflow comment).
 MIN_BACKOFF_SECONDS = 60
 
+# The login each verifier try uses, first and second (DRE-13828): the selected
+# app's, and for the retry the same one minted afresh, since it lasts an hour.
+WORKER_TOKENS = [
+    "${{ steps.worker.outputs.token }}",
+    "${{ steps.worker_retry.outputs.token || steps.worker.outputs.token }}",
+]
+
 _SLEEP_RE = re.compile(r"\bsleep\s+(\d+)\b")
 _MAX_TURNS_RE = re.compile(r"--max-turns\s+(\d+)")
 
@@ -234,10 +241,10 @@ class VerifyIsPoolAwareTest(unittest.TestCase):
             "verify.yml should have exactly two claude-code-action steps "
             f"(attempt + retry); found {[s.get('id') for s in agent_steps]}",
         )
-        for s in agent_steps:
+        for s, token in zip(agent_steps, WORKER_TOKENS):
             self.assertEqual(
                 (s.get("with") or {}).get("github_token"),
-                "${{ steps.worker.outputs.token }}",
+                token,
                 f"verify.yml step {s.get('id')!r} still mints its agent token "
                 "from the single primary bucket (installation 123249480)",
             )
@@ -363,10 +370,10 @@ class VerifyReadsTheChangedFilesOnTheReadPoolTest(unittest.TestCase):
         self.assertEqual(pool.get("if"), IN_SCOPE)
         self.assertEqual(worker.get("if"), IN_SCOPE)
         self.assertNotIn("BUREAU_POOL_READ_ONLY", pool.get("env") or {})
-        for s in steps(self.WF, self.JOB):
-            if "claude-code-action" in (s.get("uses") or ""):
-                self.assertEqual((s.get("with") or {}).get("github_token"),
-                                 "${{ steps.worker.outputs.token }}", s.get("id"))
+        agents = [s for s in steps(self.WF, self.JOB) if "claude-code-action" in (s.get("uses") or "")]
+        self.assertEqual([(s.get("with") or {}).get("github_token") for s in agents], WORKER_TOKENS)
+        # The retry's login comes from the same pick, for the same App (DRE-13828).
+        self.assertEqual(self.by_id("worker_retry")[1]["with"], worker["with"])
 
     def test_the_comments_say_what_every_run_now_spends(self):
         with open(os.path.join(WORKFLOWS_DIR, self.WF)) as f:

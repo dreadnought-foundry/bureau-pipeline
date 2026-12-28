@@ -641,14 +641,15 @@ class TheNineSitesTest(unittest.TestCase):
 
     def test_verifys_read_pick_is_flagged_and_its_worker_pick_is_not(self):
         # DRE-9545: Verify's changed-files read has its own pick, feeding the
-        # `reader` mint alone; the worker pick feeds `worker` and keeps
-        # slot 1 an ordinary candidate.
+        # `reader` mint alone; the worker pick feeds `worker`, and the same
+        # login afresh for the retry (DRE-13828), and keeps slot 1 an ordinary
+        # candidate.
         picks = {str(p.get("id")): p for p in selectors("verify.yml")}
         self.assertEqual(sorted(picks), ["pool", "read_pool"])
         self.assertTrue(is_flagged(picks["read_pool"]))
         self.assertEqual(sorted(pool_fed_mints("verify.yml", "read_pool")), ["reader"])
         self.assertFalse(is_flagged(picks["pool"]))
-        self.assertEqual(sorted(pool_fed_mints("verify.yml", "pool")), ["worker"])
+        self.assertEqual(sorted(pool_fed_mints("verify.yml", "pool")), ["worker", "worker_retry"])
 
     def test_each_flagged_site_feeds_a_read_mint_and_only_a_read_mint(self):
         expected = {"harness.yml": ["reader"], "qa-review.yml": ["reader"],
@@ -663,9 +664,9 @@ class TheNineSitesTest(unittest.TestCase):
         # verify's and red-main-repair's worker pick IS the worker token.
         # verify's separate read pick is covered by
         # test_verifys_read_pick_is_flagged_and_its_worker_pick_is_not.
-        for name in ("verify.yml", "red-main-repair.yml"):
+        for name, mints in (("verify.yml", ["worker", "worker_retry"]), ("red-main-repair.yml", ["worker"])):
             with self.subTest(workflow=name):
-                self.assertEqual(sorted(pool_fed_mints(name)), ["worker"])
+                self.assertEqual(sorted(pool_fed_mints(name)), mints)
         # agent-fix and plan reuse the reading pick for a write.
         for name in ("agent-fix.yml", "plan.yml"):
             with self.subTest(workflow=name):

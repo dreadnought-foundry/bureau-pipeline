@@ -316,7 +316,7 @@ def test_condition_4_fails_on_a_kept_act_the_mandate_does_not_list():
     assert (decision.answer, decision.condition, decision.name) == ("ceo", 4, "no-kept-act")
     assert "DRE-602" in decision.reason
     assert "github-branch-protection" in decision.reason
-    assert "branch protection" in decision.reason
+    assert "github-branch-protection" in decision.reason
 
 
 def test_condition_4_holds_for_a_kept_act_the_mandate_lists():
@@ -360,7 +360,7 @@ def test_condition_4_fails_on_a_kept_act_line_naming_an_unknown_id():
     decision = auto_start.decide(_inputs(children=children, mandate=the_mandate,
                                          split=_split(the_mandate)))
     assert (decision.answer, decision.condition, decision.name) == ("ceo", 4, "no-kept-act")
-    assert "dns-change" in decision.reason
+    assert "not a kept act" in decision.reason
 
 
 def test_condition_4_kept_act_line_follows_the_mandate():

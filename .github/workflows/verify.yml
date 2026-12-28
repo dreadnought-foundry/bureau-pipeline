@@ -148,22 +148,27 @@ jobs:
       (!github.event.pull_request ||
       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=4cpu-linux-arm64/spot=false"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-4vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-heavy"]') }}
-    # 60, raised from 45 WITH the turn budgets (DRE-2429, again DRE-2539). This
-    # job runs a 120-turn attempt, a 120s backoff and a 160-turn retry; leaving
-    # the clock behind would just convert an error_max_turns crash into a job
-    # TIMEOUT, which is strictly worse — a timeout cancels every remaining
-    # step including the `if: always()` neutral-status post and the loud
-    # failure the medic reads, so the PR would strand with no verdict and no
-    # explanation at all. Still well inside house norms (agent-task: 120).
+    # 105, worked out from the two tries (DRE-13828; 60 before, DRE-2539). On
+    # 2026-12-27 a first try stopped at 120 steps and the 60 minutes cut off the
+    # second. The job's limit cancels every step after it, the comment
+    # included, so each try now has a time limit of its own and the job
+    # outlives both.
     #
-    # The arithmetic, from measurement rather than guesswork: PR #2064's
-    # 81-turn attempt took 14.1 minutes — about 10s/turn. 120 + 160 turns is
-    # ~47 minutes plus the 2-minute backoff, so 45 would have been breached by
-    # the raise itself. Raising turns without the clock is the exact defect the
-    # fix agent caught on DRE-2533 overnight (150 turns behind a 45-minute
-    # wall); here the test caught it before the change landed.
+    # PACE: 15 seconds a step
+    #
+    #   first try    160 steps x 15 s = 40 minutes, its step cut at 42
+    #   wait         120 seconds      =  2
+    #   second try   200 steps x 15 s = 50 minutes, its step cut at 52
+    #   around them  checkout, logins, the product's setup, comment, uploads: 8,
+    #                and 1 to spare
+    #
+    # The pace is measured: recent runs took 7 to 26 seconds a step, most of
+    # them 12 to 18 (the 10 written here before came from one run). A slower run
+    # is stopped by its time limit and says so. The number is a ceiling as well:
+    # a run that hangs holds a machine this long at most, and one that says
+    # nothing for five minutes is stopped long before (stream_watchdog.py).
     # Pinned by tests/test_verify_turn_budget.py.
-    timeout-minutes: 60
+    timeout-minutes: 105
     # Whose Linear hour the verifier spends (DRE-3321), and WHICH BUCKET of
     # that user's (DRE-5589) — plan.yml's pattern, Stage 2 fixes #11 and #12.
     # Job level, so no step has to carry it, including the next one added.
@@ -1007,6 +1012,9 @@ jobs:
       - name: Verifier run
         id: verifier
         if: steps.scope.outputs.in_scope == 'true'
+        # Behind the try's own time limit (BUREAU_CLAUDE_TIME_LIMIT_SECONDS below),
+        # for a try that does not answer even that. It fails this step, not the job.
+        timeout-minutes: 42
         uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         # A crash here (is_error / no verdict) must NOT fail-close into a false
         # FAIL — that would churn good PRs into the fix loop. The gate below
@@ -1035,6 +1043,9 @@ jobs:
           BUREAU_READ_TOKEN_BROKER: ${{ steps.read_broker.outputs.url }}
           BUREAU_READ_TOKEN_BROKER_SECRET: ${{ steps.read_broker.outputs.secret }}
           BUREAU_READ_LINES_FILE: ${{ runner.temp }}/agent-read-lines.log
+          # This try's own time limit, and the record it keeps (DRE-13828).
+          BUREAU_CLAUDE_TIME_LIMIT_SECONDS: 2400
+          BUREAU_CLAUDE_RECORD_FILE: ${{ runner.temp }}/verifier-try-1.json
         with:
           # DRE-3414: the launcher the shared install step above PROVED
           # runs. Without it the vendor action installs a second copy of
@@ -1075,20 +1086,15 @@ jobs:
           # #2064 took 48m22s from APPROVE to merge, ~47 of it verify across two
           # GitHub job attempts. CI was 3m55s and never the problem.
           #
-          # 120 clears the observed maximum by ~40%. A ceiling is free when
-          # unused: the run that finished in 7 turns costs 7 whatever sits here,
-          # and the bill only moves for runs that currently produce nothing.
-          # The retry stays STRICTLY higher (DRE-2429) and the job's wall clock
-          # was raised with both — a turn ceiling the clock cannot reach is a
-          # raise on paper only, and a TIMEOUT is strictly worse than
-          # error_max_turns here because it cancels the `if: always()`
-          # neutral-status post. Pinned by tests/test_verify_turn_budget.py.
-          #
-          # Fourth ceiling found too tight this week: the critic (DRE-2422,
-          # 40 -> 80/120), the fix agent (DRE-2533, 60 -> 150), that job's wall
-          # clock (caught by the pipeline itself overnight), and this one.
+          # 160 since DRE-13828. 120 cleared the maximum of that August by 40%,
+          # and by December the work had grown into it: of 22 longer runs, nine
+          # took 105 steps or more and two reached the limit. A ceiling is free
+          # when unused: a run that finishes in 7 steps costs 7. The second try
+          # stays STRICTLY higher (DRE-2429), and the time for both is worked
+          # out beside the job's `timeout-minutes`. Pinned by
+          # tests/test_verify_turn_budget.py.
           claude_args: |
-            --max-turns 120
+            --max-turns 160
             --model ${{ inputs.shadow && steps.shadow_model.outputs.model || steps.model.outputs.model }}
             ${{ inputs.shadow && steps.shadow_model.outputs.effort_arg || !inputs.shadow && steps.model.outputs.effort_arg || '' }}
             --allowedTools "Bash,Edit,Write,Read,Glob,Grep,WebSearch,WebFetch"
@@ -1174,10 +1180,15 @@ jobs:
         env:
           # Keeps the review's own words out of this log on a private fix (DRE-13620).
           PRIVATE_CASE: ${{ steps.private.outputs.case }}
+          TRY_RECORD: ${{ runner.temp }}/verifier-try-1.json
+          TRY_OUTCOME: ${{ steps.verifier.outcome }}
         run: |
           EXEC_FILE="${{ steps.verifier.outputs.execution_file }}"
           [ -n "$EXEC_FILE" ] || EXEC_FILE="${RUNNER_TEMP:-/tmp}/claude-execution-output.json"
-          if python3 .bureau-pipeline/scripts/check_critic_result.py "$EXEC_FILE" /tmp/verify-verdict.md; then
+          # A try has an answer only when it reported its own successful end
+          # (DRE-13828). The check runs first: it prints why a try failed.
+          if python3 .bureau-pipeline/scripts/check_critic_result.py "$EXEC_FILE" /tmp/verify-verdict.md \
+            && python3 .bureau-pipeline/scripts/verifier_limits.py answered --record "$TRY_RECORD" --outcome "$TRY_OUTCOME"; then
             echo "real=true" >> "$GITHUB_OUTPUT"
           else
             echo "real=false" >> "$GITHUB_OUTPUT"
@@ -1225,6 +1236,36 @@ jobs:
           echo "verifier attempt 1 produced no verdict — waiting 120s before the retry"
           sleep 120
 
+      # A login of its own for the second try (DRE-13828). GitHub gives an App
+      # token 60 minutes, and the worker's was minted before the first try,
+      # which can use 40 of them: the second would lose its login part-way
+      # (DRE-3940's incident, on this job). Same App, same slot, same
+      # permissions, and the `if` of the try it serves. A mint that fails leaves
+      # the first login, as before.
+      - name: Mint worker token for the retry
+        id: worker_retry
+        if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_ID_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_ID_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_ID_4
+             || secrets.BUREAU_APP_ID }}
+          private-key: >-
+            ${{ steps.pool.outputs.n == '2' && secrets.BUREAU_APP_PRIVATE_KEY_2
+             || steps.pool.outputs.n == '3' && secrets.BUREAU_APP_PRIVATE_KEY_3
+             || steps.pool.outputs.n == '4' && secrets.BUREAU_APP_PRIVATE_KEY_4
+             || secrets.BUREAU_APP_PRIVATE_KEY }}
+          # A shadow replay's agent (DRE-7194) reads the repository and the
+          # pull request and writes neither. create-github-app-token skips a
+          # permission input whose value is empty, and with none set the
+          # token inherits the App's installation — so a live run's token is
+          # exactly today's.
+          permission-contents: ${{ inputs.shadow && 'read' || '' }}
+          permission-pull-requests: ${{ inputs.shadow && 'read' || '' }}
+
       # NOTE: the prompt is held once (DRE-9629) — the attempt-1 "Verifier
       # run" step writes it out as `prompt: &verifier_prompt |` and this step
       # says `prompt: *verifier_prompt`. GitHub Actions accepts YAML anchors
@@ -1239,6 +1280,9 @@ jobs:
         # would start against an executable the install step never produced,
         # and buy a second identical death for the price of a first.
         if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'
+        # Behind the try's own time limit (BUREAU_CLAUDE_TIME_LIMIT_SECONDS below),
+        # for a try that does not answer even that. It fails this step, not the job.
+        timeout-minutes: 52
         uses: anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9 # v1.0.270
         continue-on-error: true
         # A shadow replay's agent (DRE-7194) holds no Linear key: it posts
@@ -1264,6 +1308,9 @@ jobs:
           BUREAU_READ_TOKEN_BROKER: ${{ steps.read_broker.outputs.url }}
           BUREAU_READ_TOKEN_BROKER_SECRET: ${{ steps.read_broker.outputs.secret }}
           BUREAU_READ_LINES_FILE: ${{ runner.temp }}/agent-read-lines.log
+          # This try's own time limit, and the record it keeps (DRE-13828).
+          BUREAU_CLAUDE_TIME_LIMIT_SECONDS: 3000
+          BUREAU_CLAUDE_RECORD_FILE: ${{ runner.temp }}/verifier-try-2.json
         with:
           # DRE-3414: the launcher the shared install step above PROVED
           # runs. Without it the vendor action installs a second copy of
@@ -1272,7 +1319,7 @@ jobs:
           path_to_claude_code_executable: ${{ steps.install_claude.outputs.executable }}
           anthropic_api_key: ${{ vars.CLAUDE_AUTH_MODE != 'subscription' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ vars.CLAUDE_AUTH_MODE == 'subscription' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
-          github_token: ${{ steps.worker.outputs.token }}
+          github_token: ${{ steps.worker_retry.outputs.token || steps.worker.outputs.token }}
           # qa-bot retained from the DRE-1924 skew-guard: merge-gate's
           # update-branch push fired synchronize as agent-bureau-qa-bot
           # (DRE-2037). DRE-2416 removed that push; since DRE-4912 the entry
@@ -1282,9 +1329,9 @@ jobs:
           # reconcile's workflow_dispatch runs initiate as the workflow token's
           # actor (DRE-2053 — dependabot review dispatches, DRE-2047).
           allowed_bots: agent-bureau-bot,agent-bureau-bot-2,agent-bureau-bot-3,agent-bureau-bot-4,agent-bureau-qa-bot,dependabot,github-actions
-          # STRICTLY LARGER than attempt 1's 120 (DRE-2429, raised with it by
-          # DRE-2539 — attempt 1 was 80 and that sat inside the distribution of
-          # real work; see the block above). The invariant is what matters, not
+          # STRICTLY LARGER than attempt 1's 160 (DRE-2429, raised with it by
+          # DRE-2539 and DRE-13828 — attempt 1 was once 80, and that sat inside
+          # the distribution of real work; see the block above). The invariant is what matters, not
           # either number: a retry that exists to recover from exhausting a
           # resource must come back with MORE of it. Attempt 1 dying of
           # error_max_turns is proof that 80 was too low for THIS card; a
@@ -1295,7 +1342,7 @@ jobs:
           # This is the ONE knob that differs between the two attempts; the
           # rest of the block is still kept in sync with attempt 1.
           claude_args: |
-            --max-turns 160
+            --max-turns 200
             --model ${{ inputs.shadow && steps.shadow_model.outputs.model || steps.model.outputs.model }}
             ${{ inputs.shadow && steps.shadow_model.outputs.effort_arg || !inputs.shadow && steps.model.outputs.effort_arg || '' }}
             --allowedTools "Bash,Edit,Write,Read,Glob,Grep,WebSearch,WebFetch"
@@ -1331,10 +1378,15 @@ jobs:
         env:
           # Keeps the review's own words out of this log on a private fix (DRE-13620).
           PRIVATE_CASE: ${{ steps.private.outputs.case }}
+          TRY_RECORD: ${{ runner.temp }}/verifier-try-2.json
+          TRY_OUTCOME: ${{ steps.verifier_retry.outcome }}
         run: |
           EXEC_FILE="${{ steps.verifier_retry.outputs.execution_file }}"
           [ -n "$EXEC_FILE" ] || EXEC_FILE="${RUNNER_TEMP:-/tmp}/claude-execution-output.json"
-          if python3 .bureau-pipeline/scripts/check_critic_result.py "$EXEC_FILE" /tmp/verify-verdict.md; then
+          # A try has an answer only when it reported its own successful end
+          # (DRE-13828). The check runs first: it prints why a try failed.
+          if python3 .bureau-pipeline/scripts/check_critic_result.py "$EXEC_FILE" /tmp/verify-verdict.md \
+            && python3 .bureau-pipeline/scripts/verifier_limits.py answered --record "$TRY_RECORD" --outcome "$TRY_OUTCOME"; then
             echo "real=true" >> "$GITHUB_OUTPUT"
           else
             echo "real=false" >> "$GITHUB_OUTPUT"
@@ -1345,6 +1397,28 @@ jobs:
             fi
             echo "verifier retry also did not produce a real verdict — neutral + fail"
           fi
+
+      # HOW FAR EACH TRY CAME (DRE-13828). The watchdog writes the record while
+      # the try works, so it is there however the run ends; `always()` without
+      # `!cancelled()` keeps it on a job that was cut off too. Counts, limits
+      # and the name of the last tool, never a word of the run: the download is
+      # public wherever the repository is.
+      - name: Say how far each try came
+        if: always() && steps.verifier.outcome != '' && steps.verifier.outcome != 'skipped'
+        continue-on-error: true
+        run: |
+          python3 .bureau-pipeline/scripts/verifier_limits.py summary --keep "$RUNNER_TEMP/verifier-tries" "$RUNNER_TEMP"/verifier-try-*.json | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the tries' records
+        id: try_records
+        if: always() && steps.verifier.outcome != '' && steps.verifier.outcome != 'skipped'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verifier-tries-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verifier-tries/*.json
+          if-no-files-found: warn
+          retention-days: 90
 
       # DRE-1987: the verdict must be AUTHORED by the qa-bot App — merge-gate
       # only honors qa-bot-authored "QA Verifier" comments (verdict-authorship
@@ -1412,6 +1486,11 @@ jobs:
             # line is byte-identical to today's. The `:+` form is safe
             # under `set -u` when CONTENT_ID is unset.
             { echo "🧪 QA Verifier — $(head -1 /tmp/verify-verdict.md) @${REVIEWED_SHA}${CONTENT_ID:+ content:$CONTENT_ID}"; echo; tail -n +2 /tmp/verify-verdict.md; } > /tmp/verify-comment.md
+          elif python3 .bureau-pipeline/scripts/verifier_limits.py comment --first "$RUNNER_TEMP/verifier-try-1.json" \
+              --second "$RUNNER_TEMP/verifier-try-2.json" --out /tmp/verify-comment.md; then
+            # A try reached a limit (DRE-13828): the comment names which, and is
+            # no verdict. Nothing else to write.
+            :
           else
             # The Verifier CRASHED on both attempts (is_error / no verdict). Do
             # NOT post FAIL — a false reject churns good PRs into the fix loop.
