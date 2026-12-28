@@ -148,24 +148,73 @@ def test_the_retry_stays_strictly_higher_than_the_first_attempt():
     )
 
 
-def test_the_job_has_the_wall_clock_to_spend_both_budgets():
-    """A turn ceiling the clock cannot reach is a raise on paper only.
+# DRE-13828. On 2026-12-27 a verify of an approved change got no verdict: the
+# first try stopped at 120 steps and the job's 60 minutes cut off the second.
+# First tries that day and the days before reached 105, 115 and 121 steps.
+OBSERVED_MAX_DECEMBER = 121
 
-    The job dies at whichever cap comes first. #2064 measured 14.1m for an
-    81-turn attempt — roughly 10s/turn — so attempt 1 + a 120s backoff + the
-    retry must all fit inside the timeout, or the fix converts
-    error_max_turns into a job TIMEOUT. That is strictly worse: a timeout
-    cancels the `if: always()` neutral-status post, so the PR strands with no
-    verdict AND no explanation (verify.yml's own comment says so).
-    """
+# The pace is written once, in verify.yml, beside the numbers worked out from it.
+_PACE_RE = re.compile(r"^\s*# PACE: (\d+) seconds a step$", re.M)
+#: The pace recent runs took, 12 to 18 seconds a step for most of them.
+MEASURED_PACE = 15
+#: Checkout, logins, the product's own setup, the verdict and the last uploads.
+AROUND_THE_TRIES_MINUTES = 8
+#: A run that hangs may not hold a machine for hours.
+CEILING_MINUTES = 110
+
+
+def _pace() -> int:
+    found = _PACE_RE.findall((WORKFLOWS / "verify.yml").read_text())
+    assert len(found) == 1, f"verify.yml states its pace {len(found)} times, not once"
+    return int(found[0])
+
+
+def _time_limit_minutes(step_id: str) -> float:
+    return int(_step("verify.yml", "verify", step_id)["env"]["BUREAU_CLAUDE_TIME_LIMIT_SECONDS"]) / 60
+
+
+def _backoff_minutes() -> float:
+    doc = yaml.safe_load((WORKFLOWS / "verify.yml").read_text())
+    [step] = [s for s in doc["jobs"]["verify"]["steps"]
+              if s.get("name") == "Back off before the verifier retry"]
+    return int(re.search(r"^\s*sleep (\d+)$", step["run"], re.M).group(1)) / 60
+
+
+def test_a_normal_long_run_finishes_the_first_time():
     first = _max_turns("verify.yml", "verify", "verifier")
-    retry = _max_turns("verify.yml", "verify", "verifier_retry")
+    assert first >= OBSERVED_MAX_DECEMBER * 1.3
+
+
+def test_the_pace_is_the_measured_one():
+    assert _pace() >= MEASURED_PACE
+
+
+def test_each_try_has_the_time_to_spend_its_steps():
+    """A step limit the clock cannot reach is a raise on paper only."""
+    for step_id in ("verifier", "verifier_retry"):
+        steps = _max_turns("verify.yml", "verify", step_id)
+        assert _time_limit_minutes(step_id) >= steps * _pace() / 60
+
+
+def test_each_try_ends_before_the_step_does_and_the_step_before_the_job():
+    """The try's own limit ends it in order, with a record. The step's limit is
+    behind it, for a try that does not answer even that. Neither ends the job."""
+    for step_id in ("verifier", "verifier_retry"):
+        step = _step("verify.yml", "verify", step_id)
+        assert _time_limit_minutes(step_id) < step["timeout-minutes"] <= _time_limit_minutes(step_id) + 2
+
+
+def test_the_job_has_the_wall_clock_to_spend_both_budgets():
+    """The job's limit cancels every step after it, the comment included, so it
+    has to be longer than both tries at their longest, the wait between them and
+    the work around them."""
+    needed = (sum(_step("verify.yml", "verify", s)["timeout-minutes"] for s in ("verifier", "verifier_retry"))
+              + _backoff_minutes() + AROUND_THE_TRIES_MINUTES)
+    steps = sum(_max_turns("verify.yml", "verify", s) for s in ("verifier", "verifier_retry"))
+    needed = max(needed, steps * _pace() / 60 + _backoff_minutes() + AROUND_THE_TRIES_MINUTES)
     wall = _timeout_minutes("verify.yml", "verify")
-    # ~10s/turn measured (14.1 min / 81 turns), plus the 2-minute backoff.
-    needed = (first + retry) * 10 / 60 + 2
-    assert wall >= needed, (
-        f"verify's job dies at {wall} minutes but budgets {first}+{retry} "
-        f"turns, which at the measured ~10s/turn needs about {needed:.0f} "
-        f"minutes including the 120s backoff. Raise the clock with the turns "
-        f"or the crash just changes its name."
-    )
+    assert wall >= needed, f"verify's job dies at {wall} minutes and needs {needed:.0f}"
+
+
+def test_a_run_that_hangs_does_not_hold_a_machine_for_hours():
+    assert _timeout_minutes("verify.yml", "verify") <= CEILING_MINUTES

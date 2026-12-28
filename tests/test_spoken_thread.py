@@ -120,6 +120,13 @@ def test_a_valid_answer_on_the_fleet_key_is_read_as_the_ceo():
     assert voice.body == V.ANSWER_COMMENT
 
 
+def test_the_line_for_a_valid_answer_names_the_card_and_the_time(capsys):
+    read([node(V.ANSWER_COMMENT)])
+    out, err = capsys.readouterr()
+    assert f"on {CARD} " in err and f"signed {V.ANSWER_AT}" in err
+    assert V.ANSWER_USER not in out + err
+
+
 def test_a_body_edited_after_signing_is_refused_withheld_and_recorded(capsys):
     edited = V.ANSWER_COMMENT.replace("option B", "option A", 1)
     [voice] = read([node(edited)])

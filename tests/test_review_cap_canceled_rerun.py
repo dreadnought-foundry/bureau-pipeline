@@ -610,9 +610,44 @@ class TestTheGuards:
 
     def test_a_fresh_held_receipt_writes_nothing(self):
         board, github = _Board(), _GitHub()
-        posted = board.sweep(_pr(self._held(1)), github)
+        posted = board.sweep(_pr(self._held(0.1)), github)
         assert posted == [] and github.dispatched == []
         assert board.moves == [] and board.pr_notes == []
+
+    def _retried(self, attempt, hours_ago):
+        at = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+              ).isoformat().replace("+00:00", "Z")
+        return _worker(canceled_check.rerun_receipt(
+            NUMBER, HEAD, CI_RUN, ["Console backend shard 3"], None,
+            attempt=attempt), at=at)
+
+    def _ci_at(self, attempt, status="completed"):
+        runs = _runs()
+        runs[CI_RUN] = _run(CI_RUN, status=status, attempt=attempt)
+        return _GitHub(runs=runs)
+
+    @pytest.mark.parametrize("hours", [0.3, 2, 5.5])
+    def test_nobody_is_asked_while_the_held_retry_is_owed(self, hours):
+        """DRE-12430: the approved-but-red sweep may still re-run it, so the
+        question is not due yet."""
+        board, github = _Board(), self._ci_at(1)
+        posted = board.sweep(_pr(self._held(hours)), github)
+        assert posted == [] and github.dispatched == []
+        assert board.moves == [] and board.pr_notes == []
+
+    def test_nobody_is_asked_while_the_held_retry_is_starting_or_going(self):
+        for github in (self._ci_at(1), self._ci_at(2, status="in_progress")):
+            board = _Board()
+            posted = board.sweep(_pr(self._held(1), self._retried(1, 0.5)), github)
+            assert posted == [] and github.dispatched == []
+            assert board.moves == [] and board.pr_notes == []
+
+    def test_the_question_goes_once_the_held_retry_was_canceled_too(self):
+        """Asked at once, not six hours after the hold, and never re-run a
+        second time."""
+        board, github = _Board(), self._ci_at(2)
+        posted = board.sweep(_pr(self._held(1), self._retried(1, 0.7)), github)
+        _asked(board, github, posted)
 
     def test_an_expired_held_receipt_asks(self):
         board, github = _Board(), _GitHub()

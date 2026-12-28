@@ -234,8 +234,7 @@ def voices(nodes: list[dict], viewer: str | None, *, card: str,
                 out.append(Voice(CEO_VIA_CONSOLE, ceo_label(receipt.at),
                                  created, body))
                 print(f"spoken-thread: the comment on {card} posted {when} is "
-                      f"the CEO's answer, via the console — console user "
-                      f"{receipt.user}, signed {receipt.at}", file=sys.stderr)
+                      f"the CEO's answer, via the console, signed {receipt.at}", file=sys.stderr)
                 continue
             # An unreadable key means the check never RAN, and that is not the
             # same fact as a receipt that was checked and failed (DRE-4153).

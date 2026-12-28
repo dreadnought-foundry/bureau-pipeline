@@ -231,6 +231,37 @@ class _NoneFound:
         return None
 
 
+def _closed_by_nobody(monkeypatch) -> None:
+    """The sweep asks GitHub who closed an In Review card's pull request before
+    it calls the card a dead run (DRE-13094). For the suites that drive that
+    arm with a closed pull request and are not about who closed it, no person
+    did, at no request.
+    `tests/test_review_lane_closed_on_purpose.py` puts back the real read."""
+    reconcile = sys.modules.get("reconcile")
+    record = getattr(reconcile, "CloseRecord", None)
+    if record is not None:
+        monkeypatch.setattr(reconcile, "_close_record",
+                            lambda _number: record(branch_kept=True, base_deleted=False,
+                                                   by_person=False))
+
+
+def _joined_by_none(monkeypatch) -> None:
+    """The sweep asks GitHub whether another card's pull request delivers a card
+    before it builds or requeues it (DRE-13580). For the suites that are not
+    about it, none does, at no request.
+    `tests/test_joined_pull.py` puts back the real read."""
+    reconcile = sys.modules.get("reconcile")
+    if getattr(reconcile, "_joined_pulls", None) is not None:
+        monkeypatch.setattr(reconcile, "_joined_pulls", _NoneCarried)
+
+
+class _NoneCarried:
+    """`joined_pull.JoinedPulls` with every read made and nothing found."""
+
+    def carrying(self, identifier, bodies):
+        return None
+
+
 def _no_ambient_event(monkeypatch) -> None:
     """The read door's client refuses to ask from a `pull_request` run (the
     door refuses those tokens by design, S7) except for the three reads of the
@@ -478,6 +509,8 @@ def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files, request):
     _no_medic_stops(monkeypatch)
     _no_archived_claims(monkeypatch)
     _no_open_pr_read(monkeypatch)
+    _closed_by_nobody(monkeypatch)
+    _joined_by_none(monkeypatch)
     _auto_start_switch_off(monkeypatch, tmp_path_factory)
     _the_cap_of_fifteen(monkeypatch, tmp_path_factory, request)
     _reset_sweep_board()

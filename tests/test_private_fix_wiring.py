@@ -370,6 +370,8 @@ PUBLIC = {
         "Upload the death-cause receipt": ASKS},
     "verify.yml": {
         "Select model": FIXED,
+        "Say how far each try came": FIXED,
+        "Keep the tries' records": FIXED,
         "Write the shadow verdict": ASKS,
         "Upload the shadow verdict": ASKS,
         "Keep the run's Claude usage reading": NUMBERS,

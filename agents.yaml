@@ -275,8 +275,9 @@ agents:
     # change in front of it rather than to check claims about the outside
     # world — the least search-hungry of the advisory roles. If that reading
     # is wrong it shows up as `error_max_turns` on a verify run, which is
-    # loud, and the number moves then.
-    maxTurns: 120
+    # loud, and the number moves then. It moved to 160 on 2026-12-27
+    # (DRE-13828): two of 22 longer runs had reached 120.
+    maxTurns: 160
     maxBudget: 5
     tools: [Bash, Edit, Write, Read, Glob, Grep, WebSearch, WebFetch]
     credentials: [ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, LINEAR_API_KEY, LINEAR_PLANNER_KEY,
