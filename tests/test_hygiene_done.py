@@ -585,8 +585,10 @@ def records_doc():
 
 
 #: Each record's git blob id at 2e5aefaf (`git rev-parse 2e5aefaf:docs/<name>`).
+#: `groomer-two-lists-proof.md` is the exception: its quoted log lines stand in
+#: their short form here and in `docs/`, so its id is this copy's own.
 BLOBS = {
-    "groomer-two-lists-proof.md": "f7b30591f566e2ed4b2655c75811baede4c56e41",
+    "groomer-two-lists-proof.md": "ed89c77bf909e02d4173cf40b8abbcad6608be50",
     "linear-identities-proof-2026-09.md": "a9fdc9a93bdba4e65b7f298a5c9df19ccfb00a53",
     "model-adoption-proof-2026-09.md": "0777461e406525588d7f32a8cc3ae0dabc4ee4aa",
     "planner-queue-proof-2026-10.md": "461c09e8d2e173a444fa7a7c801ae5ea2d0c228a",

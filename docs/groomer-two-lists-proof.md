@@ -159,7 +159,7 @@ GitHub's scheduler and not this workflow.
 ## 3. The decision
 
 Every decision was made in the console and posted to DRE-4541 with a signed
-console receipt. The user id `88c1b3e0-7031-70df-dae2-99dc7efea1ec` is the
+console receipt. The user id `[id]` is the
 CEO's console login. Signatures are trimmed here; the full text is on the card.
 
 **The approval**, comment `99997f50-4d98-4d07-bcf8-ee5a0e5ae0c4`, 08:38:34 PT:
@@ -168,7 +168,7 @@ CEO's console login. Signatures are trimmed here; the full text is on the card.
 🧺 groom-approved: b9eecae64787
 
 Decided in the console by Sid Conklin (tenant owner) at 2026-09-26 08:38 PT.
-🔏 console-receipt: v1 card=DRE-4541 proposal=b9eecae64787 user=88c1b3e0-7031-70df-dae2-99dc7efea1ec at=2026-09-26T15:38:33Z kid=7d1f6e507b7bc4ad sig=-1jshNw_…
+🔏 console-receipt: v1 card=DRE-4541 proposal=b9eecae64787 user=[id] at=2026-09-26T15:38:33Z kid=7d1f6e507b7bc4ad sig=-1jshNw_…
 ```
 
 **Ten exclusions**, not one. All ten were on the Planning list. None was on the
@@ -193,11 +193,11 @@ The first one, as posted:
 🧺 groom-excluded: b9eecae64787 DRE-2348
 
 Decided in the console by Sid Conklin (tenant owner) at 2026-09-26 07:40 PT.
-🔏 console-receipt: v1 card=DRE-4541 proposal=b9eecae64787 user=88c1b3e0-7031-70df-dae2-99dc7efea1ec at=2026-09-26T14:40:58Z kid=7d1f6e507b7bc4ad sig=iBTzJv_d…
+🔏 console-receipt: v1 card=DRE-4541 proposal=b9eecae64787 user=[id] at=2026-09-26T14:40:58Z kid=7d1f6e507b7bc4ad sig=iBTzJv_d…
 ```
 
 **Each exclusion was followed, 1 to 5 seconds later, by a move to Backlog.**
-Each moved card carries `Moved to Backlog by Sid Conklin (88c1b3e0-…) via the
+Each moved card carries `Moved to Backlog by Sid Conklin ([id]-…) via the
 console`. That is the console's "Don't do this card" button. `drop()` in
 agent-bureau's `console/web/src/components/oneriver/GroomProposalRow.tsx`
 (DRE-3757) posts the exclusion first, then moves the card to Backlog. The
@@ -217,7 +217,7 @@ leaves the card in Intake. This morning the CEO pressed "Don't do" ten times.
 The drain checked the approval's receipt before it moved anything:
 
 ```
-drain / groom  2026-09-26T15:38:47.2261213Z groomer: `🧺 groom-approved: b9eecae64787` on DRE-4541 is honoured on a console receipt — console user 88c1b3e0-7031-70df-dae2-99dc7efea1ec, signed 2026-09-26T15:38:33Z
+drain / groom  2026-09-26T15:38:47.2261213Z groomer: `🧺 groom-approved: b9eecae64787` on DRE-4541 is honoured on a console receipt — console user [id], signed 2026-09-26T15:38:33Z
 drain / groom  2026-09-26T15:38:51.8112678Z DRE-2459 → Planning
 drain / groom  2026-09-26T15:38:51.8113071Z DRE-2462 → Planning
 drain / groom  2026-09-26T15:38:51.8113367Z DRE-2463 → Planning
