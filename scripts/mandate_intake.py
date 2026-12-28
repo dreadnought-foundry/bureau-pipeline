@@ -439,17 +439,14 @@ def _decided_by(records: list[dict], k: int, pid: str, closes: datetime) -> list
 
 
 def window_proposals(lops, cards, window: Window) -> list[Posted]:
-    """Every proposal whose lane is `Intake` the pipeline posted inside the
-    window on any of `cards`, oldest card first and in thread order; each
-    card's thread is read once. A re-post of a proposal already read is not
-    read twice."""
+    """Every proposal whose lane is `Intake` posted inside the window on any
+    of `cards`, oldest card first and in thread order; each card's thread is
+    read once. A re-post of a proposal already read is not read twice."""
     out: list[Posted] = []
     seen: set[str] = set()
     for card in cards:
         records = groomer.decision_records(lops, card, whole_thread=True)
         for k, record in enumerate(records):
-            if not record.get("authored_by_pipeline"):
-                continue
             parsed = groomer.parse_proposal_comment(record.get("body"))
             if not parsed or parsed["lane"] != INTAKE or parsed["id"] in seen:
                 continue
