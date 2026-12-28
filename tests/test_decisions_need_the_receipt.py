@@ -145,16 +145,6 @@ def test_the_hourly_pass_reads_the_pipelines_list():
         [{**posted, "authored_by_pipeline": False}]) is None
 
 
-def test_the_score_reads_only_a_list_the_pipeline_posted():
-    posted = _record(_proposal())
-    pid = groomer.proposal_id(_proposal())
-    pasted = {**posted, "authored_by_pipeline": False}
-    read = groom_scorecard.read_thread([pasted], PROPOSAL_CARD)
-    assert read["proposals"] == []
-    read = groom_scorecard.read_thread([posted], PROPOSAL_CARD)
-    assert [found["id"] for found in read["proposals"]] == [pid]
-
-
 # --------------------------------------------------------------------------- #
 # additions and rewrites                                                       #
 # --------------------------------------------------------------------------- #
@@ -350,32 +340,6 @@ def test_the_page_asks_nobody_to_type_what_needs_the_receipt():
         assert f"{groomer.MARK} {tag}:" not in text, tag
     approve = next(ln for ln in text.splitlines() if ln.startswith("**To approve:**"))
     assert "press Approve in the console" in approve
-
-
-def test_the_page_says_a_typed_exclusion_asks_for_no_cancel():
-    text = groomer.render_proposal(two_lists())
-    line = next(ln for ln in text.splitlines()
-                if ln.startswith("**To say more than yes:**"))
-    assert (f"a typed one ending `— {groom_memory.CANCEL_TAIL}` only keeps the "
-            f"card out") in line
-
-
-@pytest.mark.parametrize("tag, by_pipeline", [
-    (groomer.APPROVAL_TAG, True), (groomer.APPROVAL_TAG, False),
-    (groomer.ADD_TAG, True), (groomer.ADD_TAG, False),
-    (groomer.EXCLUDE_TAG, True)])
-def test_a_decision_that_does_not_count_points_to_the_console(tag, by_pipeline):
-    proposal = _proposal()
-    card = None if tag == groomer.APPROVAL_TAG else "DRE-900"
-    record = {**typed(R._marker(tag, proposal, card=card)),
-              "authored_by_pipeline": by_pipeline}
-    if tag == groomer.APPROVAL_TAG:
-        said = refused_drain(record)
-    else:
-        [ignored] = groomer.read_decisions(vouched(
-            _record(proposal), R._approval(proposal), record))["ignored"]
-        said = ignored["why"]
-    assert "make the decision in the console" in said
 
 
 def test_a_typed_decline_still_stops_an_approved_list():

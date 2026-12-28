@@ -6,7 +6,7 @@ Ranked by the rules only (judgement off) — priority, creation date, file colli
 
 **To approve:** press Approve in the console. Approval moves the Planning list to Planning and the Cancel list to Canceled. Anything else — a comment typed on this card included — leaves both lists where they are.
 
-**To say more than yes:** `🧺 groom-declined: 4958b42802b5 — <reason>` declines the batch (the reason is required); `🧺 groom-excluded: 4958b42802b5 DRE-N` keeps a card on either list in Intake and out of every later proposal (don't do), and a typed one ending `— move to Cancel` only keeps the card out; `🧺 groom-held: 4958b42802b5 DRE-N` keeps it in Intake and ranks it last next time (hold). One comment each, and the newest one about a card wins. Pulling a card in after the batch (`groom-added`) and accepting a draft (`groom-rewrite-accepted`) count only with the console's receipt.
+**To say more than yes:** `🧺 groom-declined: 4958b42802b5 — <reason>` declines the batch (the reason is required); `🧺 groom-excluded: 4958b42802b5 DRE-N` keeps a card on either list in Intake and out of every later proposal (don't do); `🧺 groom-held: 4958b42802b5 DRE-N` keeps it in Intake and ranks it last next time (hold). One comment each, and the newest one about a card wins. Pulling a card in after the batch (`groom-added`) and accepting a draft (`groom-rewrite-accepted`) count only with the console's receipt.
 
 ## The population
 
