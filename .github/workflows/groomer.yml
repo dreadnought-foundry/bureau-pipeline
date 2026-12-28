@@ -481,7 +481,7 @@ jobs:
               --proposal proposal.json --out verify-targets.json \
               --matrix-out matrix.json
             # One line, because a job output is one `key=value` line.
-            echo "verify_matrix=$(python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1])), separators=(",", ":")))' matrix.json)" >> "$GITHUB_OUTPUT"
+            echo "verify_matrix=$(python3 -I -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1])), separators=(",", ":")))' matrix.json)" >> "$GITHUB_OUTPUT"
           fi
           {
             echo "### Groomer — $MODE"
@@ -1231,7 +1231,7 @@ jobs:
               --card "$CARD" --proposal proposal-verified.json "${DRY[@]}" \
               | tee proposal-verified.txt
           else
-            python3 -c 'import json, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import groomer; print(groomer.render_proposal(json.load(open("proposal-verified.json"))))' \
+            python3 -I -c 'import json, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import groomer; print(groomer.render_proposal(json.load(open("proposal-verified.json"))))' \
               | tee proposal-verified.txt
           fi
           {

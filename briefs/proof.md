@@ -748,7 +748,7 @@ criterion but a closing one — the record has no closing row — every Result
 opening with one of the three words, and the table read the way the hygiene
 sweep reads it —
 
-    python3 -c "import sys; sys.path.insert(0, '.bureau-pipeline/scripts'); \
+    python3 -I -c "import sys; sys.path.insert(0, '.bureau-pipeline/scripts'); \
       import hygiene_done as h; r = h.reading(open('<record path>').read()); \
       print(len(r.rows), len(r.met), len(r.unmet))"
 

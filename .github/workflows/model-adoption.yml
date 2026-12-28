@@ -230,7 +230,7 @@ jobs:
       - name: Summarize every candidate and pick what to act on
         id: pick
         run: |
-          python3 <<'PY'
+          python3 -I - <<'PY'
           import json
           import os
           import pathlib
@@ -307,7 +307,7 @@ jobs:
           gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 200 \
             --json title,headRefName,isCrossRepository > "$RUNNER_TEMP/open-prs.json"
           export TITLE
-          python3 <<'PY'
+          python3 -I - <<'PY'
           import fnmatch
           import json
           import os
@@ -494,7 +494,7 @@ jobs:
           TRIAL_RUN_URL: ${{ needs.pin-trial-results.outputs.candidate_job_url || needs.trial.outputs.run_url }}
           ON_RAISED_PIN: ${{ needs.pin-trial-results.outputs.candidate_outcome != '' && 'true' || 'false' }}
         run: |
-          python3 <<'PY'
+          python3 -I - <<'PY'
           import os
           import pathlib
 
@@ -599,7 +599,7 @@ jobs:
           TRIAL_RUN_URL: ${{ needs.trial.outputs.run_url }}
           TRIAL_SUMMARY: ${{ needs.trial.outputs.summary }}
         run: |
-          python3 <<'PY'
+          python3 -I - <<'PY'
           import json
           import os
 
@@ -752,7 +752,7 @@ jobs:
         run: |
           gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 200 \
             --json title,headRefName,isCrossRepository > "$RUNNER_TEMP/open-prs.json"
-          python3 <<'PY'
+          python3 -I - <<'PY'
           import json
           import os
           import sys
@@ -786,7 +786,7 @@ jobs:
           BUREAU_MODEL_HOME_TOKEN: ${{ steps.model_home.outputs.token }}
         run: |
           python3 scripts/claude_code_pin.py latest-supporting "$CANDIDATE" > "$RUNNER_TEMP/pin.json"
-          python3 <<'PY'
+          python3 -I - <<'PY'
           import json
           import os
 
@@ -964,7 +964,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           TRIALS_RESULT: ${{ needs.pin-trial.result }}
         run: |
-          python3 <<'PY'
+          python3 -I - <<'PY'
           import json
           import os
           import pathlib
@@ -1078,7 +1078,7 @@ jobs:
         env:
           TRIALS: ${{ needs.pin-trial-results.outputs.trials }}
         run: |
-          python3 <<'PY'
+          python3 -I - <<'PY'
           import json
           import os
 
@@ -1131,7 +1131,7 @@ jobs:
           # The candidate passed to get here, so any trial that did not pass is
           # a top rung's: the pull request opens as a draft, and its body
           # names that model above the trial list (DRE-9462).
-          DRAFT=$(python3 -c 'import json, sys; print("true" if any(t.get("outcome") != "passed" for t in json.load(open(sys.argv[1]))) else "")' "$RUNNER_TEMP/trials.json")
+          DRAFT=$(python3 -I -c 'import json, sys; print("true" if any(t.get("outcome") != "passed" for t in json.load(open(sys.argv[1]))) else "")' "$RUNNER_TEMP/trials.json")
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
             --title "$(python3 scripts/claude_code_pin.py render pr-title --pin "$RUNNER_TEMP/pin.json")" \
             --body-file "$RUNNER_TEMP/pin-pr-body.md" ${DRAFT:+--draft}

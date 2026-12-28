@@ -503,11 +503,11 @@ INFO=$(gh pr view "$PR" --repo ${REPO} --json state,headRefName,headRefOid,merge
 # not ours, a blank included. A read that failed has already stopped the step.
 OWN=$(echo "$INFO" | python3 .bureau-pipeline/scripts/card_pr.py whose)
 [ "$OWN" = "ours" ] || { echo "not our own pull request"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
-STATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['state'])")
-BRANCH=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['headRefName'])")
-MSTATE=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['mergeStateStatus'])")
+STATE=$(echo "$INFO" | python3 -I -c "import json,sys; print(json.load(sys.stdin)['state'])")
+BRANCH=$(echo "$INFO" | python3 -I -c "import json,sys; print(json.load(sys.stdin)['headRefName'])")
+MSTATE=$(echo "$INFO" | python3 -I -c "import json,sys; print(json.load(sys.stdin)['mergeStateStatus'])")
 # Read by the Report step: did the fix push a new commit (step 1).
-HEAD_SHA=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin)['headRefOid'])")
+HEAD_SHA=$(echo "$INFO" | python3 -I -c "import json,sys; print(json.load(sys.stdin)['headRefOid'])")
 echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
 # GitHub's merge state, off the same read, for the thread step: a conflict
 # hold a push answered is read as answered only when it says no conflict
@@ -516,12 +516,12 @@ echo "merge_state=$MSTATE" >> "$GITHUB_OUTPUT"
 # The base branch, off the same read (Stage 2 fix #21): the inherited-failure
 # step used to read the pull request again for it. Empty when absent, and the
 # step then reads it itself.
-BASE_REF=$(echo "$INFO" | python3 -c "import json,sys; print(json.load(sys.stdin).get('baseRefName') or '')")
+BASE_REF=$(echo "$INFO" | python3 -I -c "import json,sys; print(json.load(sys.stdin).get('baseRefName') or '')")
 echo "base_ref=$BASE_REF" >> "$GITHUB_OUTPUT"
 # A proof record is the proof run's to re-observe, never the fix agent's to
 # patch (step 1b, DRE-5927). The head ref reaches the predicate as argv, and
 # a predicate that cannot run stops the step (bash -e) rather than read as no.
-IS_RECORD=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import proof_dispatch; print(str(proof_dispatch.proof_record_branch(sys.argv[1])).lower())' "$BRANCH")
+IS_RECORD=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import proof_dispatch; print(str(proof_dispatch.proof_record_branch(sys.argv[1])).lower())' "$BRANCH")
 # The thread's one read, every page (step 4, DRE-4157): step 1b's admitted
 # record reads it here, and step 4 keeps that read rather than read twice.
 TMPD="${RUNNER_TEMP:-/tmp}"
@@ -544,7 +544,7 @@ if [ "$IS_RECORD" = "true" ]; then
       gh api --paginate --slurp \
       "repos/${REPO}/commits/$HEAD_SHA/check-runs?per_page=100"
     read_thread
-    RECORD_NOTE=$(echo "$INFO" | python3 -c 'import json, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import proof_dispatch; red = proof_dispatch.record_red_checks_read(*sys.argv[1:5]); print(proof_dispatch.admit_record_fix(red, json.load(sys.stdin).get("files"), sys.argv[5]) if red else "")' \
+    RECORD_NOTE=$(echo "$INFO" | python3 -I -c 'import json, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import proof_dispatch; red = proof_dispatch.record_red_checks_read(*sys.argv[1:5]); print(proof_dispatch.admit_record_fix(red, json.load(sys.stdin).get("files"), sys.argv[5]) if red else "")' \
       "$BRANCH" "$HEAD_SHA" "${RUNNER_TEMP:-/tmp}/record-checks.json" \
       "$TMPD/thread.json" "${RUNNER_TEMP:-/tmp}/proof-record-fix.txt")
   fi
@@ -655,7 +655,7 @@ echo "mode=$MODE" >> "$GITHUB_OUTPUT"
 # A draft gets no run in either mode, before the budgets can post a hold
 # (step 6b): no fix-mode run (DRE-5801), and no conflict round either
 # (DRE-10791), because a person is still writing to the branch.
-IS_DRAFT=$(echo "$INFO" | python3 -c "import json,sys; print(str(json.load(sys.stdin).get('isDraft') is True).lower())")
+IS_DRAFT=$(echo "$INFO" | python3 -I -c "import json,sys; print(str(json.load(sys.stdin).get('isDraft') is True).lower())")
 if [ "$IS_DRAFT" = "true" ]; then
   echo "go=false" >> "$GITHUB_OUTPUT"
   echo "no_work=true" >> "$GITHUB_OUTPUT"
@@ -675,7 +675,7 @@ if [ "$IS_DRAFT" = "true" ]; then
   DRAFT_BASE=${BASE_REF:-its base branch}
   echo "NO WORK DONE: PR #$PR is a draft, a person's work in progress — its conflict round was not started and spends no round; the conflict with $DRAFT_BASE waits until it is marked ready for review (DRE-10791)." \
     > "$TMPD/fix-no-work.txt"
-  STANDING=$(python3 -c 'import json, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import fix_budget, fix_context as fc
+  STANDING=$(python3 -I -c 'import json, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import fix_budget, fix_context as fc
 comments = fc.flatten_pages(json.load(open(sys.argv[1], encoding="utf-8")))
 print(str(fix_budget.draft_conflict_note_standing(comments, lambda c: (c.get("user") or {}).get("type") == "Bot")).lower())' \
     "$TMPD/thread.json")
@@ -711,7 +711,7 @@ if [ "$MODE" = "conflict" ]; then
   if [ "$STOP_HERE" != "0" ]; then
     python3 .bureau-pipeline/scripts/gh_read_retry.py --out "$TMPD/base-tip.json" \
       gh api "repos/${REPO}/git/ref/heads/${BASE_REF}"
-    BASE_SHA=$(python3 -c 'import json, re, sys
+    BASE_SHA=$(python3 -I -c 'import json, re, sys
 sha = ((json.load(open(sys.argv[1], encoding="utf-8")) or {}).get("object") or {}).get("sha")
 if not re.fullmatch(r"[0-9a-f]{40}", str(sha or "")):
     sys.exit("the base tip answer carries no object.sha")
@@ -819,7 +819,7 @@ if [ "$MODE" = "conflict" ] && [ "$ACTION" = "run" ]; then
     # is newer. A draft note (DRE-10791) shares the prefix but is not of this
     # kind and is read past, so a draft stretch never displaces the stacked
     # note's own record at this head.
-    STANDING=$(python3 -c 'import json, re, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import fix_budget, fix_context as fc
+    STANDING=$(python3 -I -c 'import json, re, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import fix_budget, fix_context as fc
 comments = fc.flatten_pages(json.load(open(sys.argv[1], encoding="utf-8")))
 prefix = fix_budget.CONFLICT_NOT_STARTED
 notes = [i for i, c in enumerate(comments) if (c.get("user") or {}).get("type") == "Bot" and fc.first_line(c.get("body")).startswith(prefix) and not fix_budget.is_draft_conflict_note(c.get("body"))]
@@ -894,7 +894,7 @@ elif [ "$MODE" = "conflict" ]; then
 else
   HOLD_WORDS="Fix budget exhausted"
 fi
-STANDING=$(python3 -c 'import json, re, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import fix_context as fc
+STANDING=$(python3 -I -c 'import json, re, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import fix_context as fc
 comments = fc.flatten_pages(json.load(open(sys.argv[1], encoding="utf-8")))
 prefix = fc.BLOCKER_PREFIX + " " + sys.argv[2]
 holds = [i for i, c in enumerate(comments) if (c.get("user") or {}).get("type") == "Bot" and fc.first_line(c.get("body")).startswith(prefix)]

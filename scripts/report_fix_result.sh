@@ -460,11 +460,11 @@ if [ "$REASON_RC" -eq 4 ]; then refuse "the no-push reason is not this run's"; f
 # The answer format, from its one source (DRE-2409).
 FORMAT=$(python3 .bureau-pipeline/scripts/fix_context.py --answer-format)
 # The lane a person drops the card in, from its one source (DRE-6745).
-QUEUE_LANE=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import lane_contract; print(lane_contract.QUEUE_LANE)')
+QUEUE_LANE=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import lane_contract; print(lane_contract.QUEUE_LANE)')
 # The start lanes a card may sit in once its build started, and the one a
 # person's retry writes, read the same way (DRE-7111).
-START_LANES=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import lane_contract; print(",".join(lane_contract.START_LANES))')
-START_LANE=$(python3 -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import lane_contract; print(lane_contract.START_LANE)')
+START_LANES=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import lane_contract; print(",".join(lane_contract.START_LANES))')
+START_LANE=$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import lane_contract; print(lane_contract.START_LANE)')
 
 # Broken card: Triage plus needs-human. A judgement call is Green Light (DRE-2722, DRE-2776).
 # Never a draft's card (DRE-5801): read live, at the park, since it can go back to draft mid-run.
@@ -491,7 +491,7 @@ park_for_human() {
 # one each, in order. Sets DQ_PART, DQ_PATH and DQ_LINES (the three lines as
 # console_escalation renders them); anything else leaves DQ_PART empty.
 read_design_question() {
-  DQ_OUT=$(python3 -c '
+  DQ_OUT=$(python3 -I -c '
 import re, sys
 sys.path.insert(0, ".bureau-pipeline/scripts")
 import console_escalation as ce
