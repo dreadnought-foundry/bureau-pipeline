@@ -140,7 +140,7 @@ RECORD_ENV = "BUREAU_CLAUDE_RECORD_FILE"
 #: The tools a record names. Anything else is `other`.
 TOOLS = frozenset((
     "Bash", "Edit", "Write", "Read", "Glob", "Grep", "WebSearch", "WebFetch",
-    "Task", "Agent", "TodoWrite", "NotebookEdit", "Skill",
+    "Task", "Agent", "NotebookEdit", "Skill",
 ))
 #: The endings Claude Code gives a run, in its own words.
 RESULTS = frozenset((
