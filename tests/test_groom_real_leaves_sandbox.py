@@ -39,6 +39,7 @@ os.environ.setdefault("LINEAR_API_KEY", "test-key")
 os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
 import groom_sandbox  # noqa: E402
+from signed_decisions import signed  # noqa: E402
 import groom_verify  # noqa: E402
 import groom_verify_agent as gva  # noqa: E402
 import groomer  # noqa: E402
@@ -570,8 +571,8 @@ def test_the_drain_plan_takes_the_sandbox_cards_beside_gone_and_drafts():
     proposal = rewrite_proposal()
     records = [{"body": groomer.proposal_comment(proposal),
                 "authored_by_pipeline": True},
-               {"body": groomer.approval_comment(groomer.proposal_id(proposal)),
-                "authored_by_pipeline": False}]
+               signed({"body": groomer.approval_comment(groomer.proposal_id(proposal)),
+                "authored_by_pipeline": False})]
     record = groomer.proposal_record(groomer.proposal_id(proposal), records)
     decisions = groomer.read_decisions(records)
     demo = _first_planning(proposal)

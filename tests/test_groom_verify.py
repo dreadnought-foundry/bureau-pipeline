@@ -49,6 +49,7 @@ os.environ.setdefault("LINEAR_API_KEY", "test-key")
 os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
 import groom_context  # noqa: E402
+from signed_decisions import from_the_console, signed  # noqa: E402
 import groom_verify  # noqa: E402
 import groomer  # noqa: E402
 import lane_contract  # noqa: E402
@@ -915,9 +916,9 @@ def _posted(proposal):
 
 
 def _marker(tag, proposal, identifier=None, *, by_pipeline=False):
-    return {"body": groomer.decision_comment(tag, proposal["id"],
+    return signed({"body": groomer.decision_comment(tag, proposal["id"],
                                              card=identifier),
-            "authored_by_pipeline": by_pipeline}
+            "authored_by_pipeline": by_pipeline})
 
 
 def _everywhere(proposal):
@@ -962,7 +963,7 @@ def test_the_standing_reading_takes_the_newest_marker_per_card():
                _marker(groomer.HOLD_TAG, p, "DRE-2"),
                _marker(groomer.ADD_TAG, p, "DRE-1"),
                _marker(groomer.EXCLUDE_TAG, p, "DRE-3"),
-               _marker(groomer.HOLD_TAG, p, "DRE-3")]
+               from_the_console(_marker(groomer.HOLD_TAG, p, "DRE-3"))]
     # DRE-1 was excluded and then added back; DRE-3 was excluded and then
     # held, which is the CEO's newer word.
     assert groomer.standing_decisions(records) == {
@@ -991,8 +992,8 @@ def test_a_held_card_is_left_in_intake_and_ranked_last_next_time(monkeypatch):
     assert planning(first) == ["DRE-101", "DRE-102", "DRE-103"]
 
     thread = [_posted(first),
-              {"body": groomer.approval_comment(first["id"]),
-               "authored_by_pipeline": False},
+              signed({"body": groomer.approval_comment(first["id"]),
+               "authored_by_pipeline": False}),
               _marker(groomer.HOLD_TAG, first, "DRE-101")]
     ops = GateOps(thread)
     drained = groomer.drain(ops, card=PROPOSAL_CARD)
@@ -1051,8 +1052,8 @@ def test_the_drain_treats_held_exactly_as_excluded(on_list):
 
     def run(tag):
         ops = GateOps([_posted(proposal),
-                       {"body": groomer.approval_comment(proposal["id"]),
-                        "authored_by_pipeline": False},
+                       signed({"body": groomer.approval_comment(proposal["id"]),
+                        "authored_by_pipeline": False}),
                        _marker(tag, proposal, target)])
         result = groomer.drain(ops, card=PROPOSAL_CARD)
         return ops, result
@@ -1073,8 +1074,8 @@ def test_the_drain_treats_held_exactly_as_excluded(on_list):
 def test_a_hold_naming_another_batch_holds_nothing_back_at_drain():
     proposal = groomer.propose(LANE, cycles=CYCLES, capacity=3, now=NOW)
     ops = GateOps([_posted(proposal),
-                   {"body": groomer.approval_comment(proposal["id"]),
-                    "authored_by_pipeline": False},
+                   signed({"body": groomer.approval_comment(proposal["id"]),
+                    "authored_by_pipeline": False}),
                    _marker(groomer.HOLD_TAG, {"id": "fedcba987654"}, "DRE-101")])
     result = groomer.drain(ops, card=PROPOSAL_CARD)
     assert "DRE-101" in result["moved"]

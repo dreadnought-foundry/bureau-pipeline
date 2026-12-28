@@ -53,6 +53,7 @@ os.environ.setdefault("LINEAR_API_KEY", "test-key")
 import auto_start_replay  # noqa: E402
 import console_escalation as ce  # noqa: E402
 import delegated_acts  # noqa: E402
+from signed_decisions import signed  # noqa: E402
 import epic_initiative  # noqa: E402
 import green_light_reply  # noqa: E402
 import groomer  # noqa: E402
@@ -631,7 +632,7 @@ OTHER = "f0e1d2c3"
 
 
 def _decider(body: str, at: str) -> dict:
-    return {"body": body, "authored_by_pipeline": False, "created_at": at}
+    return signed({"body": body, "authored_by_pipeline": False, "created_at": at})
 
 
 def _fleet(body: str, at: str, *, vouched: bool = False) -> dict:

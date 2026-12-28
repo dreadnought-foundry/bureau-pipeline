@@ -44,6 +44,7 @@ import check_act_receipts  # noqa: E402
 import console_receipt  # noqa: E402
 import console_receipt_vectors as V  # noqa: E402
 import groomer  # noqa: E402
+from signed_decisions import signed  # noqa: E402
 import pipeline_act  # noqa: E402
 import ready_lane_writers  # noqa: E402
 
@@ -98,9 +99,9 @@ def _record(proposal):
 
 
 def _decision(tag, proposal, *, card=None, reason=None, by_pipeline=False):
-    return {"body": groomer.decision_comment(tag, _pid(proposal), card=card,
+    return signed({"body": groomer.decision_comment(tag, _pid(proposal), card=card,
                                              reason=reason),
-            "authored_by_pipeline": by_pipeline}
+            "authored_by_pipeline": by_pipeline})
 
 
 def _accept(proposal, card, **kw):
@@ -577,7 +578,7 @@ def test_the_receipt_guard_passes_and_fails_naming_the_site_without_the_row():
 
 
 # --------------------------------------------------------------------------
-# criterion 10 — the page says what to type
+# criterion 10 — the page says what an acceptance is
 # --------------------------------------------------------------------------
 def _say_more(text):
     return next(ln for ln in text.splitlines()
@@ -587,9 +588,8 @@ def _say_more(text):
 def test_the_say_more_line_carries_the_acceptance_clause():
     proposal = rewrite_proposal()
     line = _say_more(groomer.render_proposal(proposal))
-    assert (f"`🧺 groom-rewrite-accepted: {proposal['id']} DRE-N` accepts the "
-            f"draft posted on card DRE-N and sends it to Planning with the new "
-            f"body") in line
+    assert "`groom-rewrite-accepted`" in line
+    assert "only with the console's receipt" in line
 
 
 def test_the_rewrite_first_table_carries_the_accept_line_under_it():
@@ -598,10 +598,9 @@ def test_the_rewrite_first_table_carries_the_accept_line_under_it():
     section = groomer._section(text, groomer.REWRITE_HEADING)
     accept = [ln for ln in section if ln.startswith("To accept a draft:")]
     assert accept == [
-        f"To accept a draft: comment `🧺 groom-rewrite-accepted: "
-        f"{proposal['id']} DRE-N` on this card, with the card's number in "
-        f"place of DRE-N; the draft is the newest `🧺 groom-rewrite-draft` "
-        f"comment on that card."]
+        "To accept a draft: `groom-rewrite-accepted` counts only with the "
+        "console's receipt, and the console has no control for it yet. The "
+        "draft is the newest `🧺 groom-rewrite-draft` comment on the card."]
     last_row = max(n for n, ln in enumerate(section) if ln.startswith("| "))
     assert section.index(accept[0]) > last_row
 
@@ -620,7 +619,7 @@ def test_the_doc_states_the_marker_the_gate_and_the_three_writes():
     flat = " ".join(DOC.read_text(encoding="utf-8").split())
     assert "`🧺 groom-rewrite-accepted: <id> DRE-N`" in flat
     assert "`🧺 groom-rewritten: <id> from draft <draft id>`" in flat
-    assert "types it by hand on the standing card" in flat
+    assert "a typed one accepts nothing" in flat
     assert "the console offers no control for it" in flat
     assert "`authored_by_pipeline`" in flat
     assert "equals the digest of the card's current description" in flat

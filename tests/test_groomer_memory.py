@@ -40,6 +40,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
 import bureau_read  # noqa: E402
 import groom_memory  # noqa: E402
+from signed_decisions import from_the_console, signed  # noqa: E402
 import groomer  # noqa: E402
 
 from test_groomer import CYCLES, NOW, card  # noqa: E402
@@ -72,15 +73,16 @@ def said(tag, card_id, tail=None, *, at="2026-10-20T16:00:00Z", pid=PID,
          by_pipeline=False):
     """A per-card marker typed on a thread, as `comment_records` returns it."""
     rest = f" — {tail}" if tail else ""
-    return {"body": f"{groomer.MARK} {tag}: {pid} {card_id}{rest}",
-            "authored_by_pipeline": by_pipeline, "created_at": at}
+    return signed({"body": f"{groomer.MARK} {tag}: {pid} {card_id}{rest}",
+            "authored_by_pipeline": by_pipeline, "created_at": at})
 
 
 def records_from(markers):
     """A thread rebuilt from the fixture's markers — each one's first line as
     the console writes it, in the order the thread carries them."""
-    return [said(TAGS[m["kind"]], m["card"], m["tail"], at=m["created_at"],
-                 pid=m["proposal_id"]) for m in markers]
+    return [from_the_console(
+        said(TAGS[m["kind"]], m["card"], m["tail"], at=m["created_at"],
+             pid=m["proposal_id"])) for m in markers]
 
 
 def row(card_id, decision="not-doing", *, at="2026-09-22T02:49:23Z",
@@ -195,10 +197,10 @@ def test_a_marker_with_no_stamp_keeps_its_place_in_the_thread():
     """Linear names a comment's time; a fixture may not. A marker with none is
     never dropped — it takes the stamp before it, so the newer word still
     wins."""
-    records = [{"body": f"{groomer.MARK} {groomer.EXCLUDE_TAG}: {PID} DRE-7",
-                "authored_by_pipeline": False},
-               {"body": f"{groomer.MARK} {groomer.ADD_TAG}: {PID} DRE-7",
-                "authored_by_pipeline": False}]
+    records = [signed({"body": f"{groomer.MARK} {groomer.EXCLUDE_TAG}: {PID} DRE-7",
+                "authored_by_pipeline": False}),
+               signed({"body": f"{groomer.MARK} {groomer.ADD_TAG}: {PID} DRE-7",
+                "authored_by_pipeline": False})]
     markers = groomer.per_card_markers(records, CURRENT)
     assert [m["kind"] for m in markers] == ["excluded", "added"]
     got = groom_memory.remembered([], markers, reasons=None,
@@ -222,12 +224,11 @@ def test_a_not_doing_row_from_an_earlier_card_keeps_the_card_off_both_lists(
         "reason_label": "Already done", "recorded_at": "2026-09-22T02:49:23Z",
         "source": "record"}}
     earlier = section(groomer.render_proposal(after))
-    line = [ln for ln in earlier.splitlines() if "DRE-102" in ln
-            and "groom-added" not in ln]
+    line = [ln for ln in earlier.splitlines() if "DRE-102" in ln]
     assert line, earlier
     # 02:49 UTC on 2026-09-22 is the evening of 2026-09-21 in Pacific time.
     assert "Already done" in line[0] and "2026-09-21" in line[0], line[0]
-    assert f"{groomer.ADD_TAG}: {after['id']} DRE-N" in earlier
+    assert "Adding one in the console brings it back" in earlier
 
 
 def test_a_cancel_is_on_the_cancel_list_not_off_the_offer(monkeypatch):

@@ -36,6 +36,7 @@ os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 os.environ.setdefault("REPO_SLUG", "bureau-pipeline")
 
 import groom_verify_agent as gva  # noqa: E402
+from signed_decisions import signed  # noqa: E402
 import groomer  # noqa: E402
 
 from test_groomer import CYCLES, GOLDEN, NOW, card  # noqa: E402
@@ -90,9 +91,9 @@ def _posted(proposal):
 
 
 def _ceo(tag, pid, *, card_id=None, reason=None):
-    return {"body": groomer.decision_comment(tag, pid, card=card_id,
+    return signed({"body": groomer.decision_comment(tag, pid, card=card_id,
                                              reason=reason),
-            "authored_by_pipeline": False}
+            "authored_by_pipeline": False})
 
 
 PROPOSE = ["propose", "--lane", "Intake", "--capacity", "3",

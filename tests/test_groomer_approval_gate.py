@@ -51,6 +51,7 @@ os.environ.setdefault("LINEAR_API_KEY", "test-key")
 os.environ.setdefault("REPO", "dreadnought-foundry/bureau-pipeline")
 
 import groomer  # noqa: E402
+from signed_decisions import signed  # noqa: E402
 
 from test_groomer_population import CYCLES, card  # noqa: E402
 
@@ -115,8 +116,8 @@ def _record(proposal):
 
 
 def _approval(proposal, *, by_pipeline=False):
-    return {"body": groomer.approval_comment(groomer.proposal_id(proposal)),
-            "authored_by_pipeline": by_pipeline}
+    return signed({"body": groomer.approval_comment(groomer.proposal_id(proposal)),
+            "authored_by_pipeline": by_pipeline})
 
 
 def _thread(proposal, **kwargs):
@@ -199,8 +200,8 @@ def test_the_drain_refuses_an_approval_whose_batch_has_no_record():
     approval naming a batch this card carries no proposal for is an approval
     the drain cannot read a list out of, and it refuses rather than guessing."""
     proposal = _proposal()
-    stale = {"body": groomer.approval_comment("0" * 12),
-             "authored_by_pipeline": False}
+    stale = signed({"body": groomer.approval_comment("0" * 12),
+             "authored_by_pipeline": False})
     ops = FakeOps(comments=[_record(proposal), stale])
     with pytest.raises(groomer.NoProposalRecord) as exc:
         groomer.drain(ops, card=PROPOSAL_CARD)

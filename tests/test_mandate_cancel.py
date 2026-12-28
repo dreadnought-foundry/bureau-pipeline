@@ -49,6 +49,7 @@ import console_receipt  # noqa: E402
 import console_receipt_vectors as V  # noqa: E402
 import decided_for_you  # noqa: E402
 import delegated_acts  # noqa: E402
+from signed_decisions import signed  # noqa: E402
 import epic_initiative  # noqa: E402
 import groom_memory  # noqa: E402
 import groomer  # noqa: E402
@@ -126,7 +127,7 @@ def proposal_body(pid: str, cancel, *, lane: str = "Intake", verify=None) -> str
 
 def rec(body: str, at: datetime, *, by_pipeline: bool = True) -> dict:
     """One record in `linear_ops.comment_records`' shape."""
-    return {"body": body, "authored_by_pipeline": by_pipeline, "created_at": _iso(at)}
+    return signed({"body": body, "authored_by_pipeline": by_pipeline, "created_at": _iso(at)})
 
 
 def proposal(pid=PID, cancel=(("DRE-101", "shipped already under DRE-90"),), *,
@@ -529,6 +530,19 @@ def test_a_row_the_ceo_added_is_refused_and_neither_canceled_nor_moved(monkeypat
     assert asked in ([], [[]])
 
 
+@pytest.mark.parametrize("before", [None, groomer.EXCLUDE_TAG])
+def test_a_typed_addition_keeps_a_row_and_moves_it_nowhere(monkeypatch, before):
+    mandates(monkeypatch, {"DRE-101": a_mandate()})
+    typed = [{"body": groomer.decision_comment(tag, PID, card="DRE-101"),
+              "authored_by_pipeline": False,
+              "created_at": _iso(NOW - timedelta(minutes=60 - n))}
+             for n, tag in enumerate(t for t in (before, groomer.ADD_TAG) if t)]
+    ops = FakeOps({PROPOSAL_CARD: [proposal(), *typed]}, {"DRE-101": issue("DRE-101")})
+    assert line_for(run_sweep(ops), "DRE-101") == (
+        "mandate-cancel: DRE-101 refused — a typed `groom-added` keeps it")
+    assert ops.posted == [] and ops.moves == []
+
+
 # the CEO's decline
 
 
@@ -924,6 +938,8 @@ def linear(monkeypatch):
     monkeypatch.setattr(console_receipt, "_OPENSSL", None, raising=False)
     monkeypatch.setattr(spoken_thread, "_VERIFIER", console_receipt.Verifier(
         key_loader=lambda: console_receipt.PublicKey.from_b64(V.PUBLIC_KEY_B64)))
+    monkeypatch.setattr(groomer, "_VERIFIER", console_receipt.Verifier(
+        key_loader=lambda: console_receipt.PublicKey.from_b64(V.PUBLIC_KEY_B64)))
     monkeypatch.setattr(spoken_thread, "read", _REAL_READ)
     monkeypatch.setenv("LINEAR_API_KEY", "test-key")
     linear_ops._card_memo.clear()
@@ -1056,6 +1072,17 @@ def console_answer(card: str, text: str, at: datetime, *, edit: bool = False) ->
     return {"body": body, "createdAt": _iso(at), "user": {"id": PIPELINE}}
 
 
+def console_decision(marker: str, at: datetime, *, pid: str = PID) -> dict:
+    """A decision on the proposal card from the console, signed five seconds
+    before Linear stamps it."""
+    signed_at = (at - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    sig = V.b64url(V.sign(console_receipt.signed_bytes(
+        marker, PROPOSAL_CARD, pid, V.USER, signed_at), openssl=OPENSSL))
+    body = f"{marker}\n\n" + console_receipt.trailer(
+        card=PROPOSAL_CARD, proposal=pid, user=V.USER, at=signed_at, kid=V.KID, sig=sig)
+    return {"body": body, "createdAt": _iso(at), "user": {"id": PIPELINE}}
+
+
 def _linear_comment(record: dict, *, by=PIPELINE) -> dict:
     return {"body": record["body"], "createdAt": record["created_at"], "user": {"id": by}}
 
@@ -1151,12 +1178,12 @@ def test_a_card_canceled_31_days_ago_is_not_restored_by_the_sweep(linear):
 
 def test_the_ceos_addition_after_the_cancellation_restores_the_card(linear):
     at = canceled(linear)
-    added = rec(groomer.decision_comment(groomer.ADD_TAG, PID, card="DRE-4242"),
-                at + timedelta(days=3), by_pipeline=False)
+    added = console_decision(groomer.decision_comment(
+        groomer.ADD_TAG, PID, card="DRE-4242"), at + timedelta(days=3))
     tallied(linear, extra=[
         _linear_comment(proposal(cancel=[("DRE-4242", "done")],
                                  at=at - timedelta(hours=1))),
-        _linear_comment(added, by=PERSON)])
+        added])
     # The pass reads the proposal first, in time order.
     comments = linear.cards[PROPOSAL_CARD]["comments"]
     comments.sort(key=lambda c: c["createdAt"])
@@ -1167,6 +1194,15 @@ def test_the_ceos_addition_after_the_cancellation_restores_the_card(linear):
     assert linear.updates == [("DRE-4242", "st-intake")]
     assert [b.split("\n")[0] for c, b in linear.created if c == "DRE-4242"] == [
         "↩️ mandate-cancel-restored: DRE-4242 — back to Intake"]
+
+
+def test_an_addition_typed_by_a_person_restores_nothing(linear):
+    at = canceled(linear)
+    added = rec(groomer.decision_comment(groomer.ADD_TAG, PID, card="DRE-4242"),
+                at + timedelta(days=3), by_pipeline=False)
+    tallied(linear, extra=[_linear_comment(added, by=PERSON)])
+    sweep_live()
+    assert linear.updates == []
 
 
 def test_an_addition_the_pipeline_wrote_restores_nothing(linear):
