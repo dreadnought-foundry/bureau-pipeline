@@ -1072,11 +1072,12 @@ MAIN_REPAIR=
 # The stage look (DRE-10719): only on a stop at the critic or a merge
 # (`stage=ask`), the places a prelaunch stage changes the answer, the repo's
 # stage is read ONCE, from its default branch, and the decision runs again
-# with it. A read that fails, or prints anything but prelaunch, is live. The
+# with it. A read that prints anything but prelaunch is live. One that fails is
+# live too, and handed over as `unread`: a merge then waits (DRE-13710). The
 # first pass is never printed, so a run still prints ONE decision before its
 # second looks (tests/test_fix_lane_recheck_scenario.py): the look costs one
 # contents read and one local evaluation, on a stop at the critic or a merge
-# only — a stop at any other condition, and a repair's merge, reads no stage.
+# only — a stop at any other condition reads no stage.
 # DRE-10733 added the merge: condition R holds an approved pull request while
 # main is red, so an approval that lands before any hold still meets it.
 # DRE-10733: and on any evaluation of a head the gate holds while main is
@@ -1100,6 +1101,7 @@ stage_look() {
   [ "$STAGE" = prelaunch ] || STAGE=live
   echo "release stage: $STAGE — ${STAGE_WHY:-the stage reader printed no answer}"
   STAGE_ARGS=(--stage "$STAGE")
+  if [ "$STAGE_SAID" = unread ]; then STAGE_ARGS=(--stage unread); fi
   # The red-main read (DRE-10733), under prelaunch only: `main`'s head read
   # once, its Actions half as the workflow token (the qa-bot App has no
   # Actions access). A read that fails, or prints no answer, is unknown, which

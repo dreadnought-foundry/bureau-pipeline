@@ -746,6 +746,8 @@ class Decision:
 #: `release_stage.py read` prints them. Anything but `prelaunch` is `live`.
 STAGE_PRELAUNCH = "prelaunch"
 STAGE_LIVE = "live"
+#: No stage could be read: gated as `live`, and a merge waits (DRE-13710).
+STAGE_UNREAD = "unread"
 #: The one decision-check answer a stage change merges on.
 STAGE_DECISION_VERIFIED = "verified"
 STAGE_DECISION_UNVERIFIED = "unverified"
@@ -2599,8 +2601,9 @@ def _decide(
     is `live` too, and a decision then asks for the stage (`ask_stage`) in
     the two places a `prelaunch` reading changes the answer: a stop at
     condition 2, and — since DRE-10733's condition R holds a merge while
-    `main` is red — a merge, except a repair's. Every stop between them
-    decides alike in both stages.
+    `main` is red, and condition A decides there too — a merge. Every stop
+    between them decides alike in both stages. `unread` is a stage nobody
+    could read: gated as `live`, and a merge waits (DRE-13710).
 
     `stage_change` / `stage_decision` / `stage_decision_reason` are condition
     G's record: whether the pull request changes `stage` or
@@ -2819,6 +2822,11 @@ def _decide(
         return _decided(blocked)
 
     # Condition A (DRE-13710), last: every other condition would merge.
+    if (stage == STAGE_UNREAD
+            and gated_as_prelaunch(STAGE_PRELAUNCH, stage_change, head_branch)):
+        return _decided(evaluate_owner_answer(
+            OWNER_WAIT, "the project's stage could not be read, so whether the "
+                        "owner has to say yes is unknown"))
     if owner_decides and owner_answer is not None:
         blocked = evaluate_owner_answer(owner_answer, owner_answer_reason)
         if blocked:
@@ -2845,11 +2853,10 @@ def _decide(
     decision.ask_owner_answer = owner_decides and owner_answer is None
     # DRE-10733: with no stage read, the merge path asks for it too, because
     # condition R decides here — an approval that landed before any hold was
-    # posted would otherwise merge past a red main. Never for a repair, which
-    # R never holds, nor a pull request always gated as `live`.
+    # posted would otherwise merge past a red main — and so does condition A
+    # (DRE-13710). Never for a pull request always gated as `live`.
     if (stage is None
-            and gated_as_prelaunch(STAGE_PRELAUNCH, stage_change, head_branch)
-            and not (head_branch or "").startswith(REPAIR_BRANCH_PREFIX)):
+            and gated_as_prelaunch(STAGE_PRELAUNCH, stage_change, head_branch)):
         decision.ask_stage = True
     if note:
         decision.notes.append(note)
@@ -2997,7 +3004,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="the repo's effective stage as `release_stage.py "
                              "read --repo` prints it from the default branch: "
                              "prelaunch does not wait for the critic; "
-                             "anything else is live")
+                             "anything else is live, and under `unread`, a "
+                             "stage that could not be read, a merge waits")
     parser.add_argument("--stage-change", action="store_true",
                         help="the pull request changes `stage` or "
                              "`stage_decisions` in its release.json "

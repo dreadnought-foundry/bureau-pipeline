@@ -309,13 +309,21 @@ def _gh(args: list[str]) -> str:
 
 def read_repo(repo: str) -> Reading:
     """The stage of `repo`, read from its DEFAULT branch's head — never a pull
-    request's. Any read error is `live`, with the error in the reason."""
+    request's. A 404 for the file, once the default branch has been read, is a
+    repo with no release.json. Any other error is `live`, and the reason says
+    the file could not be read, with the error."""
     try:
         branch = _gh(["api", f"repos/{repo}", "--jq", ".default_branch"]).strip()
         if not branch:
             raise RuntimeError("GitHub named no default branch")
         ref = urllib.parse.quote(branch, safe="")
-        doc = json.loads(_gh(["api", f"repos/{repo}/contents/{DATA_PATH}?ref={ref}"]))
+        try:
+            answer = _gh(["api", f"repos/{repo}/contents/{DATA_PATH}?ref={ref}"])
+        except RuntimeError as exc:
+            if "HTTP 404" not in str(exc):
+                raise
+            return read(None)
+        doc = json.loads(answer)
         text = base64.b64decode(doc["content"]).decode("utf-8")
     except Exception as exc:  # noqa: BLE001 — every failed read is the full gate
         error = " ".join(f"{type(exc).__name__}: {exc}".split())
