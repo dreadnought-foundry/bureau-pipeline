@@ -94,9 +94,8 @@ MAIN_UNKNOWN = merge_gate.MAIN_UNKNOWN
 REPAIR_REUSABLE_SUFFIX = "/.github/workflows/red-main-repair.yml"
 NO_REPAIR = "none"
 
-#: The lifted note's stage when the stage read failed (DRE-10733): gated as
-#: `live`, said as unread. The shell passes it; the gate never sees it.
-STAGE_UNREAD = "unread"
+#: The lifted note's stage when the stage read failed (DRE-10733).
+STAGE_UNREAD = merge_gate.STAGE_UNREAD
 
 HELD = "Merge gate: held while main is red"
 LIFTED = "Merge gate: red-main hold lifted"
@@ -276,10 +275,9 @@ def lifted_why(stage: str, main: str, main_sha: str) -> Optional[str]:
     or None when the reading still holds it, or nothing was read.
 
     `stage` is `prelaunch`, `live`, or `unread` (STAGE_UNREAD): a stage read
-    that failed, which the shell gates as live but which is never said to
-    read live (console-honesty rule 2: unknown is shown as unknown)."""
+    that failed. A merge waits for that one (DRE-13710), so it lifts nothing."""
     if stage == STAGE_UNREAD:
-        return "the repo's stage could not be read, so this evaluation gated it as live"
+        return None
     if stage == merge_gate.STAGE_LIVE:
         return "the repo's stage reads live"
     if stage != merge_gate.STAGE_PRELAUNCH or main == MAIN_RED:

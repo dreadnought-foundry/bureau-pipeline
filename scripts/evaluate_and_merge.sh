@@ -102,8 +102,8 @@ set -e
 #               there after step 3's re-reads, or an unfinished CI run on the
 #               head, is a wait.
 #     Anything but merge exits 0 there. Where the current-main rule is on,
-#     a hold, human, conflict or red-main wait gives the merge slot back
-#     first, and a merge claims it and reads the compare record again.
+#     a hold, human, conflict, red-main wait or wait for the owner's answer
+#     gives the merge slot back first, and a merge claims it and reads the compare record again.
 #  6. Asks scripts/order_sensitive_refresh.py whether merging now could fork
 #     the base, or, where the repo switched the new-test rule on, whether a
 #     test one side added names a file the other changed since the last test
@@ -1277,6 +1277,23 @@ elif [ -n "$STANDING_HOLD" ]; then
   else
     echo "red-main hold on $STANDING_HOLD still stands: main reads ${MAIN:-unread}"
   fi
+fi
+
+# A merge that waits only for the stage to be read (DRE-13710) leaves one note per
+# evaluation. The sweep answers it once the stage reads again; nothing else would.
+if [ "$DECISION" = wait ] \
+    && grep -q "^reason=owner answer: the project's stage could not be read" /tmp/gate-decision; then
+  UNREAD_MARK="⏳ Merge gate: stage unread @$SHA at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '%s\n\n%s\n' "$UNREAD_MARK" \
+    "The project's stage could not be read just now, so this merge waits. It goes back to the gate by itself once the stage can be read. Nothing is needed from you." \
+    > /tmp/stage-unread-note.md
+  python3 .bureau-pipeline/scripts/gate_note.py \
+    --repo "$REPO_FULL" \
+    --pr "$PR" \
+    --author "$QA_LOGIN" \
+    --marker "$UNREAD_MARK" \
+    --body-file /tmp/stage-unread-note.md \
+    || echo "the stage note did not post — the merge waits all the same"
 fi
 
 # The slot given back on a stop (DRE-10712), before any arm runs: a hold, a

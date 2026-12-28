@@ -1003,12 +1003,15 @@ def shortfall(record: Record, verdict=None, others=()) -> str | None:
 
 def gather(view, repo: str, sha: str, gh=None) -> dict:
     """The record the merge gate is handed with `--proof-record-file`. Off a
-    proof-record branch the rule does not apply and nothing is read."""
+    proof-record branch the rule does not apply and nothing is read. `alone`
+    says that the record is the one file the pull request changes (DRE-13710)."""
     branch = view.get("headRefName") if isinstance(view, dict) else None
     if not proof_record_branch(branch):
         return {"applies": False, "branch": branch}
-    found = fetch(repo, view.get("files"), sha, gh)
-    return {"applies": True, "path": found.path, "text": found.text, "detail": found.detail}
+    files = view.get("files")
+    found = fetch(repo, files, sha, gh)
+    return {"applies": True, "path": found.path, "text": found.text, "detail": found.detail,
+            "alone": found.path is not None and len(files) == 1}
 
 
 def read_payload(payload) -> Record | None:

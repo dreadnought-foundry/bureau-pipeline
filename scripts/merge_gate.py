@@ -775,6 +775,12 @@ OWNER_HOLD = "hold"
 OWNER_ANSWERS = (OWNER_CLEAR, OWNER_WAIT, OWNER_HOLD)
 #: How condition A's reason opens. The merge slot reads it.
 OWNER_ANSWER_OPENER = "owner answer: "
+#: Condition A's reason while the stage is unread. evaluate_and_merge.sh reads its
+#: first words, and leaves the note below, which the sweep answers
+#: (`reconcile.regate_unread_stage`).
+STAGE_UNREAD_WHY = ("the project's stage could not be read, so whether the "
+                    "owner has to say yes is unknown")
+STAGE_UNREAD_NOTE = "⏳ " + GATE_NOTE_MARK + "stage unread"
 
 
 @dataclass(frozen=True)
@@ -2360,16 +2366,24 @@ def evaluate_proof_record(head_branch, proof, verdict=None, others=()) -> Option
 def gated_as_prelaunch(stage, stage_change: bool, head_branch) -> bool:
     """Does the prelaunch rule apply to this pull request (DRE-10719)?
 
-    Only when the stage reads exactly `prelaunch`, and never for the three
-    pull requests always gated as `live`: one that changes the stage mark,
-    which can never loosen its own gate; a proof-record branch, because a
-    proof closes on an approved record (DRE-5919); and one whose stage could
-    not be read, which the reader itself reads as `live`."""
+    Only when the stage reads exactly `prelaunch`. Some pull requests are
+    gated as `live` all the same, so no review is skipped for them. Whether the
+    owner is asked is a question of its own (`owner_has_a_say`)."""
     import proof_record  # lazy: the leaf the PROOF close reads too
 
     if stage != STAGE_PRELAUNCH or stage_change:
         return False
     return not proof_record.proof_record_branch(head_branch)
+
+
+def owner_has_a_say(head_branch, proof) -> bool:
+    """Does condition A apply to this pull request (DRE-13710)? To every one
+    but a proof record that changes its record file and nothing else, which
+    `proof_record.py gather` says with `alone`."""
+    import proof_record  # lazy: the leaf the PROOF close reads too
+
+    return not (proof_record.proof_record_branch(head_branch)
+                and isinstance(proof, dict) and proof.get("alone") is True)
 
 
 def evaluate_stage_decision(stage_decision, reason="",
@@ -2624,14 +2638,15 @@ def _decide(
     pre-DRE-10733 behavior.
 
     `owner_answer` / `owner_answer_reason` are condition A's record (DRE-13710),
-    what `owner_answer_gate.py` answered. Read only under `prelaunch` and only
-    on a merge. The default (None) is "not asked yet": the merge is decided as
+    what `owner_answer_gate.py` answered. Read only in a `prelaunch` project,
+    however the pull request itself is gated, and only on a merge. The default (None) is "not asked yet": the merge is decided as
     before and asks (`ask_owner_answer`)."""
     stage_change = bool(stage_change or stage_unread
                         or stage_decision is not None)
     prelaunch = gated_as_prelaunch(stage, stage_change, head_branch)
-    # DRE-13710: kept from before an unread `main` turns the gate to `live`.
-    owner_decides = prelaunch
+    # DRE-13710: read off the stage alone, not off how the pull request is gated.
+    owner_decides = (stage == STAGE_PRELAUNCH
+                     and owner_has_a_say(head_branch, proof))
     if main not in (MAIN_GREEN, MAIN_RED, MAIN_UNREPAIRED):
         prelaunch = False
     blocked = evaluate_conflict(merge_state)
@@ -2822,11 +2837,8 @@ def _decide(
         return _decided(blocked)
 
     # Condition A (DRE-13710), last: every other condition would merge.
-    if (stage == STAGE_UNREAD
-            and gated_as_prelaunch(STAGE_PRELAUNCH, stage_change, head_branch)):
-        return _decided(evaluate_owner_answer(
-            OWNER_WAIT, "the project's stage could not be read, so whether the "
-                        "owner has to say yes is unknown"))
+    if stage == STAGE_UNREAD and owner_has_a_say(head_branch, proof):
+        return _decided(evaluate_owner_answer(OWNER_WAIT, STAGE_UNREAD_WHY))
     if owner_decides and owner_answer is not None:
         blocked = evaluate_owner_answer(owner_answer, owner_answer_reason)
         if blocked:
@@ -2854,9 +2866,8 @@ def _decide(
     # DRE-10733: with no stage read, the merge path asks for it too, because
     # condition R decides here — an approval that landed before any hold was
     # posted would otherwise merge past a red main — and so does condition A
-    # (DRE-13710). Never for a pull request always gated as `live`.
-    if (stage is None
-            and gated_as_prelaunch(STAGE_PRELAUNCH, stage_change, head_branch)):
+    # (DRE-13710).
+    if stage is None and owner_has_a_say(head_branch, proof):
         decision.ask_stage = True
     if note:
         decision.notes.append(note)

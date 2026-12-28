@@ -92,6 +92,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.parse
 from datetime import datetime
 from pathlib import Path
@@ -307,29 +308,62 @@ def _gh(args: list[str]) -> str:
     return run.stdout
 
 
-def read_repo(repo: str) -> Reading:
-    """The stage of `repo`, read from its DEFAULT branch's head — never a pull
-    request's. A 404 for the file, once the default branch has been read, is a
-    repo with no release.json. Any other error is `live`, and the reason says
-    the file could not be read, with the error."""
-    try:
-        branch = _gh(["api", f"repos/{repo}", "--jq", ".default_branch"]).strip()
-        if not branch:
-            raise RuntimeError("GitHub named no default branch")
+#: How often `read_repo` reads before a failure counts, READ_RETRY_SECONDS apart.
+READS = 3
+
+
+def _file_answer(repo: str) -> str | None:
+    """GitHub's answer for the file on the default branch, or None when that
+    branch has no such file. One bad answer decides nothing (DRE-13710): "no
+    file" is believed once two reads say so, and a failure once READS did.
+    Raises with the last error."""
+    missing = 0
+    for turn in range(READS):
+        if turn:
+            time.sleep(float(os.environ.get("READ_RETRY_SECONDS") or 5))
+        try:
+            branch = _gh(["api", f"repos/{repo}", "--jq", ".default_branch"]).strip()
+            if not branch:
+                raise RuntimeError("GitHub named no default branch")
+        except Exception as exc:  # noqa: BLE001 — tried again, then said
+            error = exc
+            continue
         ref = urllib.parse.quote(branch, safe="")
         try:
-            answer = _gh(["api", f"repos/{repo}/contents/{DATA_PATH}?ref={ref}"])
-        except RuntimeError as exc:
-            if "HTTP 404" not in str(exc):
-                raise
+            return _gh(["api", f"repos/{repo}/contents/{DATA_PATH}?ref={ref}"])
+        except Exception as exc:  # noqa: BLE001 — tried again, then said
+            error = exc
+            missing += "HTTP 404" in str(exc)
+            if missing == 2:
+                return None
+    raise error
+
+
+def read_repo(repo: str) -> Reading:
+    """The stage of `repo`, read from its DEFAULT branch's head — never a pull
+    request's. Two 404s for the file, once the default branch has been read, are
+    a repo with no release.json. Any other error is `live`, and the reason says
+    the file could not be read (`could_not_be_read`), with the error."""
+    try:
+        answer = _file_answer(repo)
+        if answer is None:
             return read(None)
         doc = json.loads(answer)
         text = base64.b64decode(doc["content"]).decode("utf-8")
     except Exception as exc:  # noqa: BLE001 — every failed read is the full gate
         error = " ".join(f"{type(exc).__name__}: {exc}".split())
-        return Reading(LIVE, f"{DATA_PATH} on {repo}'s default branch could not be read "
+        return Reading(LIVE, f"{DATA_PATH} on {repo}'s default branch {NOT_READ} "
                              f"({error}) — live", None)
     return read(text)
+
+
+#: What a failed read's reason says. evaluate_and_merge.sh reads it too.
+NOT_READ = "could not be read"
+
+
+def could_not_be_read(reading: Reading) -> bool:
+    """Did the read itself fail, so that nobody knows the stage?"""
+    return NOT_READ in reading.reason
 
 
 # --------------------------------------------------------------------------- #

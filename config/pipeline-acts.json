@@ -2733,6 +2733,13 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "because the project's stage can be read again.",
+      "kind": "undeclared-act",
+      "means": "A pull request whose merge waited only because the project's stage could not be read is sent back to the merge gate once the stage reads again (DRE-13710), on any branch the pipeline owns. Its first line, `🔁 regate @<head> stage read:`, answers the gate's newest `⏳ Merge gate: stage unread @<head>` note, which is how `_waits_for_the_stage` sends each note back once.",
+      "why": "Act-shaped — the sweep dispatched the gate by itself — and the registry has no row for it, as for the regate receipt above. A new act must reach the console's receipts.py:ACTS BEFORE the pipeline declares it (DRE-3091), which is a change in another repo."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "sent back to the merge gate — {slot}, and ",
       "kind": "undeclared-act",
       "means": "Where the current-main switch is on, the sweep hands a free or stale merge slot to the longest-waiting pull request (DRE-10713): one waiter is sent back to the merge gate per pass, a red-main repair first. Its first line, `🔁 regate @<head> for the merge slot at main <tip>:`, is the once-per-head-and-tip key `_hand_off` reads, so a waiter is sent again only when main has moved.",
@@ -3254,8 +3261,16 @@
       "anchor": "--body-file /tmp/red-main-lifted-note.md",
       "step": "Evaluate and merge",
       "kind": "undeclared-act",
-      "means": "The red-main hold on this PR lifted: main is green, main is still red but no repair is in flight, main could not be read, the repo's stage reads live, or the repo's stage could not be read. The gate says which, once, and evaluates the PR as usual (DRE-10733).",
+      "means": "The red-main hold on this PR lifted: main is green, main is still red but no repair is in flight, main could not be read, or the repo's stage reads live. The gate says which, once, and evaluates the PR as usual (DRE-10733).",
       "why": "A status note, not an act: it records that a wait the gate decided no longer holds, the same standing as the held note it answers and the gate's hold note beside them, none of which shipped as a registry row. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change, and the console learns nothing first. It is posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the marker is the head and the held note's main sha, and it is what stops the sweep (DRE-10737) sending the PR back to the gate again, so a trailer is a change to both contracts, and the card that converts the human note owns this one with it."
+    },
+    {
+      "file": ".github/workflows/merge-gate.yml",
+      "anchor": "--body-file /tmp/stage-unread-note.md",
+      "step": "Evaluate and merge",
+      "kind": "undeclared-act",
+      "means": "The gate did not merge this PR, only because the project's stage could not be read, so it waits for the read. It says so once per evaluation (DRE-13710), and the sweep sends the PR back once the stage reads again.",
+      "why": "A status note, not an act: it records a wait the gate already decided, and has the same standing as the gate's hold and red-main notes beside it, which shipped as no registry row either. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change. It is posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the marker is the head and the time, and `reconcile._waits_for_the_stage` reads it back, so a trailer is a change to both, and the card that converts the human note owns this one with it."
     },
     {
       "file": ".github/workflows/merge-gate.yml",
