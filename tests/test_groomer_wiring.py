@@ -1233,7 +1233,7 @@ class VerifyJobHoldsNoWriteTokenTest(unittest.TestCase):
         args = str((agent.get("with") or {}).get("claude_args"))
         self.assertIn('--allowedTools "Read,Glob,Grep,Write"', args)
         self.assertEqual(args.count("--allowedTools"), 1)
-        self.assertIn("--max-turns 40", args)
+        self.assertIn("--max-turns 100", args)
         self.assertIs(agent.get("continue-on-error"), True)
         self.assertTrue(str(agent.get("uses")).startswith(
             "anthropics/claude-code-action@9eb012b6d0900c2b9eede65ee1758cec4d2973e9"))
