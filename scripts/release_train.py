@@ -3361,6 +3361,24 @@ def render_markdown() -> str:
         "text, both are as they would be without it."
     )
     w("")
+    w(
+        "**A release that fails** (DRE-14455) is one plain line in the same "
+        "channel: the commit that was tried, the cause, the last finished "
+        "release and the run's link. The cause is only ever the script's own "
+        f"word. It may leave `<runner temp>/{release_slack.REPORT_DIR}/"
+        f"<surface>/{release_slack.FAILURE_NAME}`, holding "
+        "`{\"cause\": \"<one line>\", \"version\": \"<text>\"}`: `cause` is "
+        "one line of plain words, cut at "
+        f"{release_slack.MOST_CAUSE} characters, and `version`, the version "
+        "that was tried, is optional. With no file, or no such line in it, "
+        f"the post says \"{release_slack.CAUSE_UNKNOWN}\" and shows nothing "
+        "of the file or the log. A script that ended well without a good "
+        "version tag is said to have run and perhaps be live. The second "
+        f"failure in a row ends with \"{release_slack.RELEASES_STOPPED}\" A "
+        "release that never started, the refusals after that stop, and a "
+        "rollback by hand post nothing."
+    )
+    w("")
     w("## A sandbox, beside production")
     w("")
     w(
@@ -4326,17 +4344,27 @@ def _cmd_release(args) -> int:
     # there is none, and the chosen commit stands in rather than a null.
     head = os.environ.get("GITHUB_SHA") or args.sha
 
-    def write_decision(decided: Decision) -> None:
-        _record_decision(decided, entry=entry, repo=args.repo, phase="release",
-                         sha=args.sha, head=head, deployed=deployed, now=now)
+    def write_decision(decided: Decision) -> str:
+        return _record_decision(decided, entry=entry, repo=args.repo,
+                                phase="release", sha=args.sha, head=head,
+                                deployed=deployed, now=now)
 
     def decided_hook(decided: Decision) -> None:
         """The record, then — beside it, whatever the record did — the
         deferral notice (DRE-5235): a deferral with no re-arm minute is loud
         and files its card, a verified tag closes it. `report` never raises."""
+        # Read before this failure is written, so it is never its own
+        # predecessor (DRE-14455).
+        failed_before = fails_again(
+            entry, decided, lambda page: fetch_decision_page(args.repo, page))
+        clause = ""
         try:
-            write_decision(decided)
+            clause = write_decision(decided)
         finally:
+            # A failed release's line for Slack (DRE-14455). Never raises.
+            hand_off_failure(
+                entry, decided, repo=args.repo, sha=args.sha, last=deployed,
+                stopped=failed_before and clause.startswith("decision recorded:"))
             release_deferral.report(decided, repo=args.repo,
                                     surface=args.surface, sha=args.sha,
                                     warning=_warning,
@@ -4453,6 +4481,63 @@ def hand_off_release(entry: Surface, *, repo: str, tag: str, collected: dict,
     except OSError as err:
         out(f"{TAG}: [{entry.name}] the release post's hand-off was not "
             f"written ({err}) — no Slack post for {tag}")
+        return None
+    return path
+
+
+def _posts_failure(entry: Surface, decided: Decision) -> bool:
+    """Whether this decision is a failed release that gets a line in Slack:
+    the script ran (`FAILED_RELEASES`), and the surface declares `kind`."""
+    return bool(entry.kind) and decided.code in FAILED_RELEASES
+
+
+def fails_again(entry: Surface, decided: Decision, page) -> bool:
+    """Whether the release before this failed one failed too, which is when
+    the failure stop (DRE-11343) holds the surface from here on. Read only for
+    a line that will be posted, and only for a surface the train releases by
+    itself; a read that fails is False, never raised."""
+    if not _posts_failure(entry, decided) or not entry.auto:
+        return False
+    counted = read_failure_stop(entry.name, page).counted
+    return bool(counted) and counted[0][1] in FAILED_RELEASES
+
+
+def hand_off_failure(entry: Surface, decided: Decision, *, repo: str, sha: str,
+                     last: str | None, stopped: bool, environ=None, out=print):
+    """Leave the `Post the release to Slack` step what the train knows of a
+    release that failed (DRE-14455), at `release_slack.failed_path(<runner
+    temp>, <surface>)`. Why it failed is not in it: only the script can say,
+    in its own `failure.json`, which that step reads.
+
+    Nothing is left for any other decision: a refusal before the script ran,
+    the failure stop's own, a deferral and a rollback get no line. Returns the
+    path, or None; never raises: a file that cannot be written is one line,
+    and no post.
+    """
+    environ = os.environ if environ is None else environ
+    temp = environ.get("RUNNER_TEMP")
+    if not temp or not _posts_failure(entry, decided):
+        return None
+    run_id = environ.get("GITHUB_RUN_ID")
+    server = environ.get("GITHUB_SERVER_URL") or "https://github.com"
+    document = {
+        "product": repo.partition("/")[2] or repo,
+        "surface": entry.name,
+        "kind": entry.kind,
+        "commit": sha[:7],
+        # The script ended well and only its tag did not hold.
+        "ran": decided.code != "script-failed",
+        "last": last,
+        "run": f"{server}/{repo}/actions/runs/{run_id}" if run_id else None,
+        "stopped": stopped,
+    }
+    path = release_slack.failed_path(temp, entry.name)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    except OSError as err:
+        out(f"{TAG}: [{entry.name}] the failed release's hand-off was not "
+            f"written ({err}) — no Slack post for it")
         return None
     return path
 

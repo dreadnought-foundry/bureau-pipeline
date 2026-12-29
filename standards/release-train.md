@@ -471,6 +471,29 @@ everyone who can read the repository, so the file never holds a secret. With
 no file, both are as before. An unreadable or empty file, or a page GitHub
 refuses, is one log line and never fails the release.
 
+**A release that fails is one plain line in the same channel (DRE-14455).** It
+names the commit that was tried, the cause, the last finished release and the
+run's link. The train never guesses the cause, or what state the surface is
+in: only the surface's script can say either. Just before it ends with an
+error, the script may leave
+`<runner temp>/release-artifacts/<surface>/failure.json`:
+
+```json
+{"cause": "The database step did not finish; the version before is running", "version": "1.5.12"}
+```
+
+`cause` is one line of plain words, cut at 200 characters. `version`, the
+version that was tried, is optional. The file never holds log text, a secret
+or a person's or customer's name, because its line is shown in Slack. With no
+file, or a `cause` that is not one plain line, the post says "The cause isn't known yet."
+and shows nothing of the file. A script that ended well without a good version
+tag gets a line saying that the release ran and may be live. The second
+failure in a row also says that automatic releases of that part have stopped
+until someone starts one by hand. A release that never started, the refusals
+after that stop, and a rollback by hand post nothing. A surface that declares
+no `kind`, or whose webhook the stub does not pass, gets no post, and no post
+changes what the release itself answered.
+
 **The worker App pair is optional too, and it is what lets a tag cover a
 workflow change (DRE-5949).** `BUREAU_APP_ID` and `BUREAU_APP_PRIVATE_KEY` are
 the worker App's (agent-bureau-bot) — every onboarded repo already holds them,
