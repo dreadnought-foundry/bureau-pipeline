@@ -101,6 +101,7 @@ import re  # noqa: E402
 import shlex  # noqa: E402
 import subprocess  # noqa: E402
 import time  # noqa: E402
+from collections import Counter  # noqa: E402
 from collections.abc import Callable, Iterator  # noqa: E402
 from dataclasses import dataclass, field  # noqa: E402
 from datetime import UTC, datetime  # noqa: E402
@@ -362,6 +363,21 @@ class Left:
     target: str
     why: str
     recommendation: str
+    # What a look before a restart found, for `restarts_line`; None on every other
+    # row (DRE-14271).
+    look: str | None = None
+
+
+#: The `look` of a row whose look could not be made.
+UNREAD = "couldn't be read"
+
+
+def left_row(left: Left) -> dict:
+    """The row as the ledger keeps it: `look` only where there was one."""
+    row = dataclasses.asdict(left)
+    if left.look is None:
+        del row["look"]
+    return row
 
 
 # --------------------------------------------------------------------------- #
@@ -983,7 +999,7 @@ def run_leg(board_doc: dict, ctx: Context) -> dict:
         "owner": ctx.owner,
         "taken_at": _utc_iso(ctx.now),
         "actions": ledger_actions,
-        "left": [dataclasses.asdict(i) for i in items if isinstance(i, Left)],
+        "left": [left_row(i) for i in items if isinstance(i, Left)],
     }
 
 
@@ -1025,12 +1041,38 @@ def cmd_run(board_path: str, owner: str, ledger_path: str, dry_run: bool) -> int
     failed = [a for a in ledger["actions"] if a["outcome"] == "failed"]
     print(f"hygiene: {owner} — {len(ledger['actions'])} action(s), "
           f"{len(failed)} failed, {len(ledger['left'])} left")
+    print(restarts_line([ledger]))
     return 1 if failed else 0
 
 
 # --------------------------------------------------------------------------- #
 # summarize                                                                    #
 # --------------------------------------------------------------------------- #
+
+
+#: What `restarts_line` opens with when no look before a restart could be made.
+CANNOT_LOOK = "WARNING: the cleanup can't look."
+
+
+def restarts_line(ledgers: list) -> str:
+    """One line on every look before a restart (DRE-14271). A look that can't be
+    made restarts nothing and fails nothing, so without this line a cleanup that
+    lost its right to read would look like a quiet one."""
+    found = Counter(row["look"] for ledger in ledgers for row in ledger.get("left") or []
+                    if row.get("look"))
+    outcomes = Counter(a["outcome"] for ledger in ledgers for a in ledger.get("actions") or []
+                       if a["act"] == "hygiene-check-rerun")
+    restarted = outcomes.pop("executed", 0)
+    found.update(outcomes)
+    total = restarted + sum(found.values())
+    if not total:
+        return "Restarts: nothing to look at."
+    line = f"Restarts: {total} looked at, {restarted} restarted, {total - restarted} not"
+    if found:
+        line += ": " + ", ".join(f"{found[kind]} {kind}"
+                                 for kind in sorted(found, key=lambda k: (k == UNREAD, k)))
+    warn = f"{CANNOT_LOOK} " if found[UNREAD] == total else ""
+    return f"{warn}{line}."
 
 
 def digest(targets) -> str:
@@ -1070,6 +1112,9 @@ def render_summary(ledgers: list, now: datetime) -> str:
     # shows it; only a dry run proposes, so a live digest is the left set's.
     proposed = [f"would: {w}" for ledger in ledgers for a in ledger.get("actions") or []
                 if a["outcome"] == "would" for w in a.get("writes") or []]
+    restarts = restarts_line(ledgers)
+    if restarts.startswith(CANNOT_LOOK):  # keyed too, so the pass it begins on is posted
+        proposed.append(CANNOT_LOOK)
     lines = [f"{SUMMARY_MARK} {digest([*(r['target'] for r in left), *proposed])}"
              f"{_SEPARATOR}{pt(now)}"]
     by_lane: dict = {}
@@ -1095,7 +1140,7 @@ def render_summary(ledgers: list, now: datetime) -> str:
         lines += ["", lane, *rows]
     if not by_lane:
         lines += ["", "Nothing cleared and nothing left."]
-    return "\n".join(lines)
+    return "\n".join([*lines, "", restarts])
 
 
 def cmd_summarize(paths: list, dry_run: bool) -> int:
