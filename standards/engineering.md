@@ -52,7 +52,10 @@ is the floor. Every rule here exists because its violation shipped a bug.
   adding two comment lines would give any file a permanent untested edit
   channel. A path with no proving generator, a line outside the region, an
   edited marker, a region with no END, or source that will not parse stays
-  code. A static design record — a
+  code. In agent-bureau's own runs one more path counts, by a list of its own:
+  the generated region of `console/backend/project_listing.py`, which that
+  repo's lint job proves with `make sync-mirrors CHECK=1` (DRE-12539). A
+  static design record — a
   `.html`/`.md`/`.png`/`.jpg`/`.jpeg`/`.svg`/`.pen`/`.json` file under
   `console/design/` or a root `design/` — counts as docs; `.css` and source
   there stay code (DRE-3763). The same formats under a root `architecture/`
