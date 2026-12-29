@@ -241,6 +241,15 @@ class TestTheRestartAfterALimit:
         rerun, _ = self.recover("a review is running", stage="fix")
         rerun.assert_called_once_with("99")
 
+    @pytest.mark.parametrize("pull, look, waits", [
+        (_pr(), RUNNING, True), (_pr(), UNREAD, True), (_pr(), CLEAR, False),
+        (None, RUNNING, False), ({**_pr(), "state": "MERGED"}, RUNNING, False)])
+    def test_the_sweep_asks_about_the_cards_open_pull_request(self, slot, monkeypatch, pull,
+                                                              look, waits):
+        slot.look = look
+        monkeypatch.setattr(reconcile, "pr_for", lambda _ident: pull)
+        assert bool(reconcile._card_review_waits({"identifier": IDENT})) is waits
+
     def test_a_wait_is_no_error_and_closes_nothing(self):
         """An `ERROR:` line turns the sweep red, and a receipt closes the marker."""
         import test_limit_recovery as limits

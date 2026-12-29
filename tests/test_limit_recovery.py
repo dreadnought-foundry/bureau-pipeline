@@ -703,10 +703,10 @@ def test_the_wrapper_hands_recovery_this_repos_cards_and_the_seams(monkeypatch):
     seen = {}
 
     def fake_recover(lops, now, active_account, wip_room, *, rerun, move, dispatch, cards,
-                     wall_down_at=None):
+                     wall_down_at=None, review_waits=None):
         seen.update(lops=lops, now=now, active_account=active_account,
                     wip_room=wip_room, rerun=rerun, move=move, dispatch=dispatch,
-                    cards=cards)
+                    cards=cards, review_waits=review_waits)
         return ["ERROR: limit-recovery DRE-1: something did not land"]
 
     with patch.object(reconcile, "active_cards", return_value=[mine, theirs, unlabelled]), \
@@ -729,6 +729,7 @@ def test_the_wrapper_hands_recovery_this_repos_cards_and_the_seams(monkeypatch):
     )
     assert seen["wip_room"] == reconcile.MAX_WIP - 1
     assert seen["dispatch"] is reconcile.redispatch
+    assert seen["review_waits"] is reconcile._card_review_waits  # DRE-14286
     gh_dispatch.assert_called_once_with(
         "run", "rerun", "123", "--failed", "--repo", "dreadnought-foundry/agent-bureau"
     )
