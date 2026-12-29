@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -191,11 +192,12 @@ class _World:
             if self.timeline_actors is UNREADABLE:
                 raise reconcile.ReconcileReadError("gh api graphql failed rc=1: HTTP 502")
             nodes = [{"actor": a} for a in self.timeline_actors]
-            return json.dumps({"data": {"repository": {"pullRequest": {
-                "body": self.body,
-                "labels": self.pr_labels_answer(),
-                "timelineItems": {"nodes": nodes},
-            }}}})
+            pull = {"body": self.body, "timelineItems": {"nodes": nodes}}
+            # GitHub answers only what it was asked for.
+            if re.search(r"labels\(first: 100\) \{\s*pageInfo \{ hasNextPage \}\s*"
+                         r"nodes \{ name \}\s*\}", " ".join(args)):
+                pull["labels"] = self.pr_labels_answer()
+            return json.dumps({"data": {"repository": {"pullRequest": pull}}})
         if args[0] == "api" and args[-1].endswith("/comments?per_page=100"):
             return json.dumps([[{"body": b, "created_at": "2026-12-26T11:00:00Z",
                                  "user": {"login": "agent-bureau-bot[bot]"}}
@@ -633,6 +635,18 @@ class TestADraftOnHoldIsLeftAlone:
         _only_noted(world, world.sweep())
         assert "PR #629 is left as a draft — it carries 'on-hold'" in capsys.readouterr().out
         assert reconcile._read_failures == [] and world.exit_code == 0
+
+    def test_the_question_to_github_asks_for_the_labels(self):
+        """Unasked, they come back unread: every forgotten draft would wait."""
+        world = _case_1()
+        assert len(_orphan_lines(world.sweep(), 629)) == 1
+        asked = [" ".join(c.args) for c in world.mocks["gh_read"].call_args_list
+                 if c.args[:2] == ("api", "graphql") and "CONVERT_TO_DRAFT" in " ".join(c.args)]
+        assert len(asked) == 1 and "labels(first: 100)" in asked[0], asked
+        without = reconcile._DRAFT_TIMELINE_QUERY.replace("labels(first: 100)", "other(first: 100)")
+        world = _case_1()
+        with patch.object(reconcile, "_DRAFT_TIMELINE_QUERY", without):
+            _only_noted(world, world.sweep())
 
     def test_it_stays_one_on_every_later_sweep(self):
         world = _case_1()
