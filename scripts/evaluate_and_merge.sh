@@ -1513,6 +1513,34 @@ server_merge_guard() {
   exit 0
 }
 
+# A new commit cuts off a review of the old one, so each of the two branch updates
+# asks right before it (DRE-14311, review_running.py). Only `go` goes: a review that
+# waits or runs, a list that can't be read and no answer at all update nothing. The
+# slot goes back with a waiting note, which keeps this one's turn for the sweep. The
+# runs are read with the workflow's own token: the qa-bot App has no right to them.
+review_goes_first() {
+  local file=qa-review.yml said gave
+  [ "$REPO_FULL" = "dreadnought-foundry/bureau-pipeline" ] && file=pr-review.yml
+  said=$(GH_TOKEN="$WORKFLOW_TOKEN" python3 .bureau-pipeline/scripts/review_running.py \
+    --repo "$REPO_FULL" --workflow "$file" --number "$PR" --branch "$BRANCH" --head "$SHA" \
+    || echo "wait: the look for a running review failed")
+  said=$(printf '%s\n' "$said" | head -1)
+  [ "$said" = go ] && return 0
+  said=${said#wait: }
+  echo "update-branch: PR #$PR isn't updated now, because it would cut off a review (${said:-no answer}); the next evaluation decides again"
+  if [ "$CURRENT_MAIN" = on ]; then
+    gave=$(slot_release)
+    echo "merge slot: release for the review — slot=$gave"
+    if [ "$gave" = released ]; then
+      sweep_wake
+      printf '%s' "$(python3 "$SLOT_SCRIPT" waiting-note --head "$SHA" --holder none)" > /tmp/current-main-note.md
+      current_main_note "$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_slot; print(merge_slot.waiting_marker(sys.argv[1]))' "$SHA")"
+    fi
+    CM_LINE="waiting — a review goes first (${said:-no answer})"
+  fi
+  exit 0
+}
+
 [ "$DECISION" = "merge" ] || exit 0
 
 # The slot, then main read again (DRE-10712). Every branch the gate merges
@@ -1653,6 +1681,7 @@ if [ "$REFRESH" = "refresh" ]; then
   # on GitHub's servers — the fork refresh and the current-main refresh both —
   # so the guard asks first (DRE-10897).
   server_merge_guard
+  review_goes_first
   if gh api -X PUT "repos/$REPO_FULL/pulls/$PR/update-branch" -f expected_head_sha="$SHA" >/dev/null; then
     if [ "$REFRESH_RULE" = "current-main" ]; then
       # The current-main rule (DRE-10712): the holder is brought onto main so
@@ -1777,6 +1806,7 @@ if ! gh pr merge "$PR" "$MERGE_METHOD" --match-head-commit "$SHA" 2>/tmp/merge-e
         # The update merges the base in on GitHub's servers: asked first, after
         # the tip and receipt checks (DRE-10897).
         server_merge_guard
+        review_goes_first
         if gh api -X PUT "repos/$REPO_FULL/pulls/$PR/update-branch" -f expected_head_sha="$SHA" >/dev/null 2>/tmp/update-error.txt; then
           printf '♻️ %s — GitHub refused the merge because the head branch is out of date.\n\n%s\n' "$UPDATE_MARK" \
             "Not merged: GitHub answered \"Head branch is out of date\" and the head was still $SHA, so the branch was updated from $BASE (DRE-6195). CI re-runs on the result. The standing review carries if this pull request's own changes are unchanged (DRE-2340). The gate looks again on the next CI completion." \
