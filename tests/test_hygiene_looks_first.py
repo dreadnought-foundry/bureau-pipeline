@@ -38,22 +38,27 @@ CREATED = "2026-12-29T00:25:14Z"
 MOVED = "2026-12-29T00:28:10Z"
 BY_HAND = "2026-12-29T00:36:01Z"
 FAILED_STEP = "Fail if critic never really ran"
+CHECKOUT = "Run actions/checkout"  # a step every review that works passes
+OURS, ANOTHER = "QA Review #168", "QA Review #206"
 NO_BASE = ("call / review\tRun actions/checkout\t2026-12-29T00:29:50Z fatal: couldn't find "
            "remote ref agent/DRE-13335-database-changes-joined\n")
 TARGET = f"{HELM}#168"
 
 
 def a_run(ident, *, status="completed", conclusion="success", head=HEAD,
-          created=CREATED, started=None, attempt=1):
+          created=CREATED, started=None, attempt=1, title="QA Review"):
+    # Helm's calling file gives its runs no title of their own: GitHub shows the
+    # workflow's name, and no number.
     return {"id": ident, "status": status, "conclusion": conclusion, "head_sha": head,
-            "workflow_id": WORKFLOW, "created_at": created,
+            "workflow_id": WORKFLOW, "created_at": created, "display_title": title,
             "run_started_at": started or created, "run_attempt": attempt}
 
 
-def jobs(step, conclusion):
-    return json.dumps({"jobs": [{"name": "call / review", "conclusion": conclusion,
-                                 "steps": [{"name": "Set up job", "conclusion": "success"},
-                                           {"name": FAILED_STEP, "conclusion": step}]}]})
+def jobs(ended, conclusion, step=FAILED_STEP):
+    return json.dumps({"total_count": 1, "jobs": [{
+        "name": "call / review", "conclusion": conclusion,
+        "steps": [{"name": "Set up job", "conclusion": "success"},
+                  {"name": step, "conclusion": ended}]}]})
 
 
 def listing(*runs, total=None):
@@ -72,8 +77,9 @@ def now_open(*, state="open", head=HEAD, base_ref=BASE):
     return json.dumps({"state": state, "head": {"sha": head}, "base": {"ref": base_ref}})
 
 
-def world(*, log=NO_BASE, moved=MOVED + "\n", green_step="skipped", hand=(), at_head=(), red=None):
-    """The board at 5:00 PM: one open change, its first review red."""
+def world(*, log=NO_BASE, moved=MOVED + "\n", green_step="skipped", hand=(), at_head=(), red=None,
+          step=FAILED_STEP):
+    """The board at 5:00 PM: one open change, its first review red at `step`."""
     red = red or a_run(RED, conclusion="failure")
     green = a_run(SKIPPED, created="2026-12-28T23:54:04Z")
     listed = [{"databaseId": r["id"], "name": "QA Review", "conclusion": r["conclusion"],
@@ -90,8 +96,8 @@ def world(*, log=NO_BASE, moved=MOVED + "\n", green_step="skipped", hand=(), at_
             base._cards(HELM, "DRE-13443"): "[]",
             key(lane.run_list_argv(HELM, BRANCH)): json.dumps(listed),
             key(lane.run_log_argv(HELM, RED)): log,
-            reads.jobs(HELM, RED): jobs("failure", "failure"),
-            reads.jobs(HELM, SKIPPED): jobs(green_step, "success"),
+            reads.jobs(HELM, RED): jobs("failure", "failure", step),
+            reads.jobs(HELM, SKIPPED): jobs(green_step, "success", step),
             reads.run(HELM, RED): json.dumps(red),
             reads.pull(HELM, 168): now_open(),
             reads.base(HELM, BASE): f"refs/heads/{BASE}\n",
@@ -102,9 +108,9 @@ def world(*, log=NO_BASE, moved=MOVED + "\n", green_step="skipped", hand=(), at_
     }
 
 
-def by_hand(status="in_progress", conclusion=None, created=BY_HAND):
+def by_hand(status="in_progress", conclusion=None, created=BY_HAND, title="QA Review"):
     # Listed under the default branch: its head is main's, never the change's.
-    return a_run(HAND, status=status, conclusion=conclusion, created=created,
+    return a_run(HAND, status=status, conclusion=conclusion, created=created, title=title,
                  head="80d655194bb7b1cddc8dc5eadef86fb47489bf82")
 
 
@@ -129,16 +135,36 @@ class TestAGreenRunThatSkippedTheCheck:
         items, *_ = base.run(world(moved=""))
         assert base.actions(items) == []
 
-    def test_a_green_run_that_ran_the_failed_step_still_does(self):
-        items, *_ = base.run(world(moved="", green_step="success"))
+    def test_a_good_review_does_not_prove_that_failure_either(self):
+        """The step that failed is the review's own alarm: a review that worked
+        skips it too (run 52422563187, that evening). So no green review proves
+        this failure a fluke, only an outage in its log does."""
+        doc = world(moved="")
+        worked = json.loads(jobs("skipped", "success"))
+        worked["jobs"][0]["steps"].append({"name": "Critic review", "conclusion": "success"})
+        doc["gh"][reads.jobs(HELM, SKIPPED)] = json.dumps(worked)
+        items, *_ = base.run(doc)
+        assert base.actions(items) == []
+
+    def test_a_green_run_that_passed_the_failed_step_still_does(self):
+        items, *_ = base.run(world(moved="", step=CHECKOUT, green_step="success"))
         assert restarts(items) == [
             ("gh", "run", "rerun", str(RED), "--failed", "--repo", HELM)]
 
     def test_a_red_job_that_names_no_failed_step_is_not_proven_by_it(self):
-        doc = world(moved="", green_step="success")
-        doc["gh"][reads.jobs(HELM, RED)] = jobs("success", "failure")
+        doc = world(moved="", step=CHECKOUT, green_step="success")
+        doc["gh"][reads.jobs(HELM, RED)] = jobs("success", "failure", CHECKOUT)
         items, *_ = base.run(doc)
         assert base.actions(items) == []
+
+    @pytest.mark.parametrize("run_id", [RED, SKIPPED])
+    def test_a_jobs_list_cut_short_is_left_and_said(self, run_id):
+        """The check's own job may stand on the next page."""
+        doc = world(moved="", step=CHECKOUT, green_step="success")
+        other = [{"name": f"part {n}", "conclusion": "success", "steps": []} for n in range(100)]
+        doc["gh"][reads.jobs(HELM, run_id)] = json.dumps({"total_count": 101, "jobs": other})
+        row = the_row(doc)
+        assert row.why == f"could not read the jobs of run {run_id}"
 
 
 class TestANewerAttempt:
@@ -150,9 +176,35 @@ class TestANewerAttempt:
         assert str(HAND) in row.why and "started by hand" in row.why
 
     @pytest.mark.parametrize("ended", ["success", "failure", "cancelled"])
-    def test_a_newer_one_started_by_hand_that_ended_stops_it(self, ended):
-        row = the_row(world(log=base.UPSTREAM, moved="", hand=[by_hand("completed", ended)]))
+    def test_a_newer_one_started_by_hand_for_this_change_that_ended_stops_it(self, ended):
+        row = the_row(world(log=base.UPSTREAM, moved="",
+                            hand=[by_hand("completed", ended, title=OURS)]))
+        assert str(HAND) in row.why and "#168" in row.why
+
+    @pytest.mark.parametrize("ended", ["success", "failure", "cancelled"])
+    @pytest.mark.parametrize("title", ["QA Review", "QA Review #", "", None])
+    def test_one_that_ended_and_names_no_change_stops_nothing(self, title, ended):
+        """It can't be cut off, and it may have been for any change."""
+        items, *_ = base.run(world(log=base.UPSTREAM, moved="",
+                                   hand=[by_hand("completed", ended, title=title)]))
+        assert len(restarts(items)) == 1
+
+    @pytest.mark.parametrize("title", ["QA Review #", "", None, OURS])
+    def test_one_that_runs_stops_it_unless_it_names_another_change(self, title):
+        row = the_row(world(log=base.UPSTREAM, moved="", hand=[by_hand(title=title)]))
         assert str(HAND) in row.why
+
+    @pytest.mark.parametrize("status,ended", [
+        ("queued", None), ("in_progress", None), ("completed", "failure")])
+    @pytest.mark.parametrize("title", [ANOTHER, "QA Review #1689", "QA Review #16"])
+    def test_one_for_another_change_stops_nothing(self, title, status, ended):
+        items, *_ = base.run(world(log=base.UPSTREAM, moved="",
+                                   hand=[by_hand(status, ended, title=title)]))
+        assert len(restarts(items)) == 1
+
+    def test_one_for_another_change_does_not_hide_the_one_behind_it(self):
+        items = [by_hand(title=ANOTHER), {**by_hand(title=OURS), "id": 99}]
+        assert "run 99" in the_row(world(log=base.UPSTREAM, moved="", hand=items)).why
 
     def test_an_older_one_started_by_hand_that_ended_does_not(self):
         old = by_hand("completed", "success", created="2026-12-28T20:00:00Z")
@@ -182,7 +234,7 @@ class TestANewerAttempt:
             self, status, conclusion, restarted):
         """The merge step still reads the older red one, so it is restarted as
         before; the proof has ended, and nothing of it can be cut off."""
-        doc = world(moved="", green_step="success")
+        doc = world(moved="", step=CHECKOUT, green_step="success")
         doc["gh"][reads.at_head(HELM, WORKFLOW, HEAD)] = listing(
             a_run(SKIPPED, status=status, conclusion=conclusion, created=BY_HAND))
         items, *_ = base.run(doc)
@@ -298,11 +350,101 @@ class TestTheLookRightBeforeTheRestart:
         ledger, sent = self._leg(monkeypatch, between=again)
         assert sent == [] and str(RED) in ledger["left"][0]["why"]
 
+    @pytest.mark.parametrize("now,says", [
+        ({"head": "b" * 40}, "moved on"), ({"state": "closed"}, "moved on"),
+        ({"base_ref": "main"}, "base branch changed")])
+    def test_a_push_while_it_looks_is_seen(self, monkeypatch, now, says):
+        """The pull request is the last thing read, right before the restart:
+        here it changes while the runs started by hand are being read."""
+        def push(answers):
+            def listed():
+                answers[reads.pull(HELM, 168)] = now_open(**now)
+                return listing()
+            answers[reads.by_hand(HELM, WORKFLOW)] = listed
+
+        ledger, sent = self._leg(monkeypatch, between=push)
+        assert sent == [] and says in ledger["left"][0]["why"]
+
     def test_nothing_in_between_restarts_once(self, monkeypatch):
         ledger, sent = self._leg(monkeypatch, between=lambda answers: None)
         assert sent == ["gh_rerun", "gh_pr_comment"]
         assert [a["outcome"] for a in ledger["actions"]] == ["executed"]
         assert ledger["left"] == []
+
+
+class TestTheLineThatCountsTheLooks:
+    """A cleanup that can't look restarts nothing and stays green, so every run
+    says in one line what its looks found."""
+
+    TAKEN = {"owner": "dreadnought-foundry", "taken_at": "2026-12-29T01:00:43Z"}
+    CANNOT = "WARNING: the cleanup can't look."
+
+    def _ledger(self, *looks, actions=()):
+        return {**self.TAKEN,
+                "actions": [{"lane": lane.LANE, "target": TARGET, "act": act, "cause": "c",
+                             "evidence": [], "writes": [], "outcome": outcome}
+                            for act, outcome in actions],
+                "left": [{"lane": lane.LANE, "target": f"{HELM}#{n}", "why": "w",
+                          "recommendation": "r", **({"look": look} if look else {})}
+                         for n, look in enumerate(looks)]}
+
+    def test_it_counts_each_outcome(self):
+        rerun = "hygiene-check-rerun"
+        ledger = self._ledger(
+            hygiene.UNREAD, "newer run", hygiene.UNREAD, "base changed", None,
+            actions=[(rerun, "executed"), (rerun, "failed"), ("hygiene-pr-close", "executed")])
+        assert hygiene.restarts_line([ledger]) == (
+            "Restarts: 6 looked at, 1 restarted, 5 not: 1 base changed, 1 failed, "
+            "1 newer run, 2 couldn't be read.")
+
+    def test_a_pass_with_nothing_to_look_at_says_so(self):
+        assert hygiene.restarts_line([self._ledger(None)]) == "Restarts: nothing to look at."
+
+    def test_it_warns_when_no_look_could_be_made(self):
+        assert hygiene.restarts_line([self._ledger(hygiene.UNREAD, hygiene.UNREAD)]) == (
+            f"{self.CANNOT} Restarts: 2 looked at, 0 restarted, 2 not: 2 couldn't be read.")
+
+    def test_one_look_that_worked_ends_the_warning(self):
+        assert not hygiene.restarts_line(
+            [self._ledger(hygiene.UNREAD), self._ledger("newer run")]).startswith("WARNING")
+
+    def test_the_summary_carries_it_for_all_owners_together(self):
+        ledgers = [self._ledger(hygiene.UNREAD), self._ledger("newer run")]
+        lines = hygiene.render_summary(ledgers, base.NOW).splitlines()
+        assert lines.count(hygiene.restarts_line(ledgers)) == 1
+
+    def test_a_pass_that_begins_to_fail_is_not_nothing_changed(self):
+        """The summary is posted again only when its digest changes."""
+        def digest(look):
+            return hygiene.render_summary([self._ledger(look)], base.NOW).split()[3]
+        assert digest("newer run") != digest(hygiene.UNREAD)
+        assert digest("newer run") == digest("base changed") == digest(None)
+
+    @pytest.mark.parametrize("doc,look", [
+        (dict(moved="", hand=[by_hand()]), "newer run"), (dict(), "base changed"),
+        (dict(moved=RuntimeError("HTTP 403")), "couldn't be read")])
+    def test_the_lane_names_what_its_look_found(self, doc, look):
+        assert the_row(world(log=base.UPSTREAM, **doc)).look == look
+
+    def test_a_log_that_is_not_there_yet_is_no_look(self):
+        """GitHub gives no log while a run still goes, and that says nothing
+        about whether the cleanup may read the rest."""
+        row = the_row(world(log=RuntimeError("logs will be available when it is complete")))
+        assert row.why.startswith("could not read the log") and row.look is None
+
+    def test_the_run_prints_it(self, monkeypatch, tmp_path, capsys):
+        ledger = self._ledger(hygiene.UNREAD)
+        monkeypatch.setattr(hygiene, "run_leg", lambda board, ctx: ledger)
+        monkeypatch.setattr(hygiene, "make_context", lambda *a, **k: None)
+        board = tmp_path / "board.json"
+        board.write_text("{}")
+        assert hygiene.cmd_run(str(board), "o", str(tmp_path / "ledger.json"), False) == 0
+        assert hygiene.restarts_line([ledger]) in capsys.readouterr().out.splitlines()
+
+    def test_a_left_row_without_a_look_is_as_before(self):
+        row = hygiene.Left(lane="Todo", target="DRE-1", why="w", recommendation="r")
+        assert hygiene.left_row(row) == {
+            "lane": "Todo", "target": "DRE-1", "why": "w", "recommendation": "r"}
 
 
 def test_a_change_that_is_left_does_not_hide_another_checks_restart():

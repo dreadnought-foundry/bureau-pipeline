@@ -124,7 +124,7 @@ def _nothing_newer(doc):
         head = pull(doc, repo, number)["headRefOid"]
         for run_id, ended in ((red, "failure"), (green, "success")):
             if run_id is not None:
-                doc["gh"][reads.jobs(repo, run_id)] = json.dumps({"jobs": [{
+                doc["gh"][reads.jobs(repo, run_id)] = json.dumps({"total_count": 1, "jobs": [{
                     "name": check, "conclusion": ended,
                     "steps": [{"name": "Run tests", "conclusion": ended}]}]})
         # The green run is the younger one, as its number says.
@@ -162,7 +162,7 @@ class FakeGh:
         answer = self.answers[key]
         if isinstance(answer, BaseException):
             raise answer  # a read that failed the way `gh` fails in the run
-        return answer
+        return answer() if callable(answer) else answer
 
     def __call__(self, argv):
         self.calls.append(list(argv))
