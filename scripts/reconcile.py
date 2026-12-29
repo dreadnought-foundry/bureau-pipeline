@@ -284,6 +284,7 @@ import review_rerun  # noqa: E402
 import review_cap_question  # noqa: E402
 # DRE-10708: a review that could not run, re-sent once its cause clears.
 import review_resend  # noqa: E402
+import review_running  # noqa: E402 — DRE-14286: is a review waiting or running?
 # DRE-2676: ONE source for "what is a dependency" — the formal `blocks`
 # relations are the gate, the description's declaring lines are evidence, and a
 # claim the board does not corroborate is a defect in the card.
@@ -1749,6 +1750,54 @@ def review_workflow() -> str:
     dependabot reviews (DRE-2047) silently never fire.
     """
     return "pr-review.yml" if REPO_SLUG == "bureau-pipeline" else "qa-review.yml"
+
+
+def _review_look(pr: dict) -> review_running.Look:
+    """Is a review of this pull request waiting or running, read now? The runs
+    are read with the sign-in that may read them (`gh_actions_read`)."""
+    return review_running.look(
+        lambda argv: gh_actions_read(*argv[1:]), REPO, review_workflow(),
+        number=pr["number"], branch=pr["headRefName"], head=pr["headRefOid"],
+        now=datetime.now(UTC))
+
+
+#: Opens a card's note about a review in the slot, with the head it is about.
+#: Said once per head and reason, read back off the card's own comments.
+REVIEW_WAIT_KEY = "review-wait"
+
+
+def _review_in_the_way(pr: dict, step: str, ident: str | None = None,
+                       bodies: list[str] | None = None) -> bool:
+    """Whether `step` has to leave this pull request alone for this pass (DRE-14286).
+
+    Whatever starts a review or moves a branch takes the pull request's one
+    review slot, and cancels what is in it. So each step that does asks here,
+    right before it acts, and True means it does nothing. The log says why.
+
+    `ident` is the card to tell, once, when a hung review is about to be
+    replaced. `bodies` is given by the In Review reminder alone, which reaches a
+    card only after two quiet hours: that is what "held up for two hours" is
+    measured on, for every step that waits for a card's pull request, so the
+    note about a long wait or an answer nobody can read is its to post."""
+    look = _review_look(pr)
+    if look.kind == review_running.CLEAR:
+        return False
+    head = pr["headRefOid"]
+    then = "nothing is done on this pass" if look.holds else "going ahead"
+    print(f"{REVIEW_WAIT_KEY}: {step} — PR #{pr['number']} {head[:8]}: {look.why}; {then}")
+    if look.kind == review_running.UNREAD:
+        _read_failures.append(f"{step} — PR #{pr['number']}: {look.why}")
+    long_wait = bodies is not None and (look.note_due or look.kind == review_running.UNREAD)
+    if not ident or not (look.kind == review_running.HUNG or long_wait):
+        return look.holds
+    key = f"{REVIEW_WAIT_KEY} {look.kind} @{head}"
+    if not any(key in body for body in bodies or ()):
+        what = ("It is replaced by a new one." if not look.holds else
+                "No other review is started, because that would cancel it or put it at the "
+                "back of the line. The sweep looks again on each pass.")
+        linear_ops.cmd_comment(
+            ident, f"🧹 Reconcile: {key} — PR #{pr['number']}: {look.why}. {what}")
+    return look.holds
 
 
 def fix_workflow() -> str:
@@ -14555,6 +14604,8 @@ def _refresh_one_merge_ref(pr: dict, decision,
         print(_server_merge_unknown_line(number, answer,
                                          "the merge ref is not refreshed"))
         return True
+    if _review_in_the_way(pr, "the branch update"):
+        return True
     print(
         f"stale-merge-ref: PR #{number} {head[:8]} — {decision.reason}; "
         f"refreshing the merge ref onto `main` {decision.main_sha[:8]}"
@@ -18634,6 +18685,8 @@ def review_dependabot_prs() -> None:
         eligible.append(pr)
     eligible.sort(key=lambda p: p["number"])  # oldest first — drain in arrival order
     for pr in eligible[:DEPENDABOT_DISPATCH_CAP]:
+        if _review_in_the_way(pr, "Dependabot's review"):
+            continue
         resend = resends.get(pr["number"])
         if resend is not None:
             k = _worker_receipt_count(
@@ -20581,6 +20634,10 @@ def recover_crashed_reviews() -> None:
     from_a_hold = {pr["number"] for pr, _ in released}
     eligible.sort(key=lambda p: p["number"])  # oldest first — drain in arrival order
     for pr in eligible[:CRASHED_REVIEW_SWEEP_CAP]:
+        # `in_flight` was read once, before this loop: a review may have started since.
+        if _review_in_the_way(pr, "the crashed review's restart",
+                              branch_card(pr["headRefName"])):
+            continue
         if pr["number"] in rereads:
             print(f"{private_fix.REREAD_TAG}: PR #{pr['number']} head {pr['headRefOid'][:8]} — "
                   "the review couldn't read the card or the pull request; asking for it once more")
@@ -22479,6 +22536,7 @@ def recover_limit_deaths() -> None:
             rerun=lambda run_id: gh_dispatch(
                 "run", "rerun", run_id, "--failed", "--repo", REPO) is None,
             move=move, dispatch=redispatch, cards=cards, wall_down_at=wall_down_at,
+            review_waits=_card_review_waits,
         ):
             acted = True
             print(line)
@@ -22502,6 +22560,16 @@ def recover_limit_deaths() -> None:
     except Exception as e:  # noqa: BLE001 — a backstop never aborts the sweep
         _ledger_unread.append(f"recover_limit_deaths ({type(e).__name__})")
         print(f"limit-recovery: skipped this pass ({type(e).__name__}: {e})", file=sys.stderr)
+
+
+def _card_review_waits(card: dict) -> str:
+    """Why this card's review isn't restarted on this pass, or "" (DRE-14286).
+    A card with no open pull request has no review slot to protect."""
+    pr = pr_for(card["identifier"])
+    if pr is None or pr.get("state") != "OPEN":
+        return ""
+    held = _review_in_the_way(pr, f"the restart for {card['identifier']}", card["identifier"])
+    return f"a review of PR #{pr['number']} is in the way" if held else ""
 
 
 def _wall_down_at(prs: list[dict] | None) -> datetime | None:
@@ -24577,6 +24645,8 @@ def main(
                     )
             elif state == "In Progress" and is_open:
                 linear_ops.cmd_advance(ident, REVIEW_LANE, "In Progress")
+                if _review_in_the_way(pr, f"the review of {ident}", ident):
+                    continue
                 if _nudge(review_workflow(), pr["number"]):
                     linear_ops.cmd_comment(
                         ident,
@@ -24731,6 +24801,9 @@ def main(
                     # review_workflow(), not a hardcoded qa-review.yml: in the
                     # self-host repo that filename is the reusable and the
                     # dispatch would 422 silently into _write_failures (DRE-2047).
+                    if _review_in_the_way(pr, f"the reminder for {ident}", ident,
+                                          card_comment_bodies(card)):
+                        continue
                     if _nudge(review_workflow(), pr["number"]):
                         linear_ops.cmd_comment(
                             ident,

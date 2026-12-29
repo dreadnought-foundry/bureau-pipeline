@@ -2776,6 +2776,13 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "f\"🧹 Reconcile: {key} — PR #{pr['number']}: {look.why}. {what}\"",
+      "kind": "not-an-act",
+      "means": "A step of the sweep would start a review while one is in the pull request's review slot (DRE-14286). The card is told once per head and reason, under `review-wait <reason> @<head>`: `waiting`, the review has waited more than 90 minutes for a machine and is left in line; `unread`, whether a review is running could not be read for two quiet hours, so none is started; `hung`, the review has run past its own limit and is replaced.",
+      "why": "It explains why the sweep did not act, or why it is about to: the restart itself posts its own receipt. The key is read back off the card so each reason is said once per head, and it is not a `review-nudge`, so nothing is spent."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "f\"🧹 Reconcile: {REVIEW_NUDGE_CAP_RERUN_KEY} @{head} — the merge-gate \"",
       "kind": "undeclared-act",
       "means": "At the merge-gate nudge cap, a head the critic approved whose only non-green checks were stopped rather than failed — a canceled CI job, a summary job red only because of one, a Verify run that finished without posting a verdict — has each of those runs re-run once, and the card says so under `review-nudge-cap-rerun @<head>`, naming the jobs and run ids, instead of being parked in Green Light with a question nobody can answer (DRE-9191).",

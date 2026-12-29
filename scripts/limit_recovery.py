@@ -241,6 +241,11 @@ class RecoveryFailed(RuntimeError):
     """A re-entry that did not land. Reported, never swallowed, never receipted."""
 
 
+class ReviewWaits(RuntimeError):
+    """A review of the pull request is waiting or running, so a restart would
+    cancel it (DRE-14286). Nothing failed: the marker stays for the next pass."""
+
+
 # The glyphs the pipeline's card writers open a receipt with — the finite
 # set, as data (see the module docstring for why "any non-ASCII character"
 # was the wrong proxy). Kept to the writers a limit-parked card can actually
@@ -519,9 +524,10 @@ def _hand_off(lops, ident: str, marker: dict, reason: str) -> None:
     lops.cmd_comment(ident, handoff_receipt(marker, reason))
 
 
-def _reenter(card: dict, marker: dict, *, rerun, move, dispatch) -> str:
+def _reenter(card: dict, marker: dict, *, rerun, move, dispatch, review_waits=None) -> str:
     """Re-enter the stage the marker names; return what was done, for the
-    receipt. Raises RecoveryFailed when the write did not go through."""
+    receipt. Raises RecoveryFailed when the write did not go through, and
+    ReviewWaits when a review is in the way of restarting one."""
     ident = card["identifier"]
     stage = marker["stage"]
     lane = _lane(card)
@@ -529,6 +535,9 @@ def _reenter(card: dict, marker: dict, *, rerun, move, dispatch) -> str:
         run_id = marker.get("run") or ""
         if not run_id.isdigit():  # handoff_reason() answers this first; belt and braces
             raise RecoveryFailed("the marker names no GitHub run id to re-run")
+        waits = review_waits(card) if stage == "review" and review_waits else ""
+        if waits:
+            raise ReviewWaits(waits)
         if not rerun(run_id):
             raise RecoveryFailed(f"gh run rerun {run_id} --failed did not go through")
         kept = (" in place, because a card past Planning exit is never re-planned"
@@ -570,7 +579,7 @@ def recovery_receipt(marker: dict, why: str, what: str) -> str:
 
 def recover(lops, now: datetime, active_account: str | None, wip_room: int, *,
             rerun, move, dispatch, cards,
-            wall_down_at: datetime | None = None) -> list[str]:
+            wall_down_at: datetime | None = None, review_waits=None) -> list[str]:
     """One pass. Returns the lines the sweep prints; `ERROR:` lines are the
     writes that did not land, which the sweep adds to its ledger.
 
@@ -578,7 +587,8 @@ def recover(lops, now: datetime, active_account: str | None, wip_room: int, *,
     `move(identifier, lane)` and `dispatch(card) -> bool` are the sweep's own
     writes, injected — see the module docstring for why. `wall_down_at` is
     when the newest critic verdict in this repository landed, or None
-    (DRE-8690).
+    (DRE-8690). `review_waits(card) -> str` says what is in the way of
+    restarting the card's review, or "" (DRE-14286).
     """
     lines: list[str] = []
     room = wip_room
@@ -668,7 +678,11 @@ def recover(lops, now: datetime, active_account: str | None, wip_room: int, *,
                              f"ready, waiting on WIP room")
             continue
         try:
-            what = _reenter(card, marker, rerun=rerun, move=move, dispatch=dispatch)
+            what = _reenter(card, marker, rerun=rerun, move=move, dispatch=dispatch,
+                            review_waits=review_waits)
+        except ReviewWaits as waits:
+            lines.append(f"{RECOVERY_TAG}: {ident} is ready ({why}) but {waits} — next sweep")
+            continue
         except Exception as exc:  # noqa: BLE001 — one card's failure never costs the next its turn
             lines.append(f"ERROR: {RECOVERY_TAG} {ident}: {marker['stage']} re-entry "
                          f"did not land: {exc}")
