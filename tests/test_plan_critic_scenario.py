@@ -420,7 +420,7 @@ class CriticWalk(unittest.TestCase):
         for name in ("plan_critic.py", "design_parity.py", "plan_footprint.py",
                      "checkbox_marks.py", "execution_result.py",
                      "review_rerun.py", "plan_run.py", "sanitize_untrusted.py",
-                     "untrusted_tags.py", "bureau_read.py",
+                     "untrusted_tags.py", "bureau_read.py", "private_finding.py",
                      "plan_seam_gate.py", "console_escalation.py",
                      "send_back_class.py", "lane_contract.py"):
             shutil.copy(os.path.join(SCRIPTS, name),

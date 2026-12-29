@@ -1098,6 +1098,7 @@ or one without a mark, and goes on in a prelaunch one: the run's log names it un
 `check-before-merge`, and it carries the label `card-not-read`. The sweep looks at each
 of those once after it merged, as soon as its cards can be read, and a card that asked
 for the check raises a console alert for a named person (`scripts/unread_card_look.py`).
+A pull request whose review couldn't put its result on the card waits in every project.
 The rule is `scripts/check_before_merge.py`.
 
 A stacked pull request held on its base spends neither budget either

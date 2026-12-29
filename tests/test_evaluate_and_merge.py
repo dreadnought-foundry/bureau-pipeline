@@ -381,5 +381,41 @@ class ACardMarkedForACheckBeforeMergeTest(unittest.TestCase):
         self.assertRegex(history, r"DRE-11687(?!\d)")
 
 
+class APrivateFixWhoseReasonIsNotOnTheCardTest(unittest.TestCase):
+    """DRE-13906: the check found something, and the card didn't take it. Nothing merges,
+    in a prelaunch project either, where a merge doesn't wait for a review."""
+
+    def test_it_is_held_until_a_newer_verdict(self):
+        import private_fix
+        import test_merge_gate_prelaunch as gate_world
+
+        lost = private_fix.unwritten("critic", "https://github.com/o/r/actions/runs/1")
+        for name, release, seed, want in (
+                ("prelaunch", {"main": gate_world.PRELAUNCH_TEXT}, (lost,), "hold"),
+                ("live", {}, (gate_world.APPROVE_HEAD, private_fix.unwritten(
+                    "tester", "https://github.com/o/r/actions/runs/1")), "hold"),
+                ("answered", {"main": gate_world.PRELAUNCH_TEXT}, (lost, gate_world.APPROVE_HEAD), "merge")):
+            with self.subTest(name):
+                gate = gate_world.run_gate(gate_world.fixture(release=release), seed=seed)
+                self.assertEqual(gate.decision(), want, gate.explain())
+                self.assertEqual(len(gate.merges), 1 if want == "merge" else 0, gate.explain())
+
+    def test_without_linear_it_is_held_too_and_nothing_says_the_card_was_not_read(self):
+        """Both rules at once: this hold comes first, so the look afterward gets no mark."""
+        import private_fix
+        import test_merge_gate_prelaunch as gate_world
+
+        lost = private_fix.unwritten("critic", "https://github.com/o/r/actions/runs/1")
+        for name, labels, seen in (("no label known", "unreadable", ()),
+                                   ("seen with the label", "unreadable", (check_before_merge.seen_note(True),)),
+                                   ("the label is on", check_before_merge.LABEL, ())):
+            with self.subTest(name):
+                gate = gate_world.run_gate(gate_world.fixture(release={"main": gate_world.PRELAUNCH_TEXT}),
+                                           seed=(lost, *seen), env={"CARD_LABELS": labels})
+                self.assertEqual((gate.decision(), gate.merges), ("hold", []), gate.explain())
+                self.assertIn("reason=waiting for Linear: ", gate.proc.stdout)
+                self.assertNotIn(check_before_merge.UNREAD_MARK, str(gate.calls))
+
+
 if __name__ == "__main__":
     unittest.main()

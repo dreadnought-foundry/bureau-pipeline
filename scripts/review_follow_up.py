@@ -347,8 +347,8 @@ def card_for_an_open_one(repo: str, record: dict, slug: str, sha: str) -> str:
         return found
     return linear_ops.create_card(named, "\n".join([
         f"#{number} needs a change, and no agent makes it. A person does: the reviewer or the "
-        "tester refused it, a test is red, or it conflicts with main. A review's run doesn't "
-        "show the reason, so run the same check on your own Mac.", "",
+        "tester refused it, a test is red, or it conflicts with main. A review's reason "
+        "is in a comment on the pull request's card in Linear. Please don't repeat it on GitHub.", "",
         f"- Pull request: #{number} in {repo} — https://github.com/{repo}/pull/{number}",
         f"- The version when this was filed: {sha}. The notes on the pull request name any later one.",
         f"- The pull request's card: {card}", "",
