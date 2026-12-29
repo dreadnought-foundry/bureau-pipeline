@@ -106,6 +106,29 @@ class TestTheSweepTakesTheLookOnce:
         calls, notes, _ = self.sweep(self.waits(), spent)
         assert calls == [] and notes == []
 
+    def test_a_start_that_fails_is_tried_once_more_and_then_a_person_is_asked(self, monkeypatch):
+        """Else the look would count as spent with no review behind it."""
+        thread, tried = [self.waits()], []
+        monkeypatch.setattr(reconcile, "_post_pr_note", lambda _n, body: thread.append(
+            standing.comment(standing.WORKER_BOT, body, 1)) or True)
+        monkeypatch.setattr(reconcile, "_nudge", lambda *_a: tried.append(1) and False)
+        pr = standing.pr_payload([])
+        took = [reconcile._take_waiting_second_look(pr, list(thread)) for _pass in range(4)]
+        assert took == [True, True, False, False] and len(tried) == 2
+        blockers = [c for c in thread if c["body"].startswith(fix_context.BLOCKER_PREFIX)]
+        assert blockers == thread[-1:]
+
+    def test_the_note_quotes_the_evidence_and_not_the_wait(self, tmp_path, monkeypatch):
+        """Read off the report script's own words, so the two can't drift."""
+        _, _, bodies = report(tmp_path, monkeypatch, "running")
+        waits = standing.comment(standing.WORKER_BOT, bodies[0], 5)
+        pr, notes = {**standing.pr_payload([]), "headRefOid": refuted.SHA}, []
+        monkeypatch.setattr(reconcile, "_post_pr_note", lambda _n, b: notes.append(b) or True)
+        monkeypatch.setattr(reconcile, "_nudge", lambda *_a: True)
+        reconcile._take_waiting_second_look(pr, [waits])
+        assert refuted.REFUTATION in notes[0]
+        assert "isn't started now" not in notes[0] and WAITS_KEY not in notes[0]
+
     @pytest.mark.parametrize("kind", [rr.RUNNING, rr.WAITING, rr.UNREAD])
     def test_it_still_waits_while_a_review_is_in_the_slot(self, kind):
         self.look = rr.Look(kind, "a review", 7, 5)

@@ -154,7 +154,7 @@ class StandingVerdictSweepTest(unittest.TestCase):
                     mock.patch.object(reconcile, "gh_dispatch",
                                       side_effect=lambda *a: calls.append(a)), \
                     mock.patch.object(reconcile, "_post_pr_note",
-                                      side_effect=lambda n, b: notes.append((n, b))), \
+                                      side_effect=lambda n, b: notes.append((n, b)) or True), \
                     mock.patch.object(reconcile, "card_parked_for_human",
                                       return_value=parked):
                 log = _capture(reconcile.redispatch_standing_verdicts)

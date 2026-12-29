@@ -90,6 +90,8 @@ elif args[:2] == ["pr", "view"]:
     print(os.environ.get("GH_POST_SHA", ""))
 elif args[:2] == ["workflow", "run"]:
     open(log, "a").write(json.dumps({"argv": args, "body": None}) + "\\n")
+elif args[0] == "api" and "/actions/" in args[-1]:
+    print(json.dumps({"total_count": 0, "workflow_runs": []}))  # no review runs
 elif args[0] == "api":
     print(json.dumps([[]] if "--slurp" in args else []))
 else:
