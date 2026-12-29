@@ -368,6 +368,8 @@ if args[0] == "api":
                 fail()
             emit(fx["since_run"])
         emit(fx["compare"])
+    if "/actions/workflows/" in path:  # DRE-14311: no review is waiting or running
+        emit({"total_count": 0, "workflow_runs": []})
     if "actions/runs" in path:
         if fx["workflow_runs"] is None:
             fail()

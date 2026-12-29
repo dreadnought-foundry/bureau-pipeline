@@ -326,6 +326,8 @@ if args[0] == "api":
                 raise SystemExit(1)
             emit(fx["base_advance"])
         emit(fx["compare"])
+    if "/actions/workflows/" in path:  # DRE-14311: no review is waiting or running
+        emit({"total_count": 0, "workflow_runs": []})
     if "actions/runs" in path:
         emit({"workflow_runs": []})
     if "/commits" in path:
