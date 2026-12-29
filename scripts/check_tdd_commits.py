@@ -84,12 +84,13 @@ The rule (engineering standard: "commit the failing test FIRST"):
     dropped (DRE-11199); source that will not even tokenize is code.
   • A `.py` change confined to a GENERATED region is generated, not authored
     (DRE-3896), and is docs too — but ONLY in a file some generator's `--check`
-    actually proves. A region is the lines strictly between a line
-    containing `BEGIN generated` and the next line containing `END generated`
-    — the markers `scripts/sync_fallback_map.py` already writes, read
-    generically here. The live shape: an onboarding PR edits
-    `config/repo-map.json` and reruns that generator, which rewrites the
-    `_FALLBACK_REPO_MAP` literal in `scripts/validate_card.py`. That literal
+    actually proves. The region is the lines strictly between the file's one
+    line containing `BEGIN generated` and its one line containing
+    `END generated` — the markers `scripts/sync_fallback_map.py` already
+    writes, read generically here — and it holds the literal that command
+    writes and nothing else (`_GENERATED_LITERALS`). The live shape: an
+    onboarding PR edits `config/repo-map.json` and reruns that generator,
+    which rewrites the `_FALLBACK_REPO_MAP` literal in `scripts/validate_card.py`. That literal
     moves the AST, so the docstring rule cannot exempt it, and there is no
     author to write a RED test for a rendered literal — a failure DRE-2694
     makes unfixable by adding a commit. (The rule was written for the model
@@ -371,8 +372,8 @@ _OPS_FILES = frozenset({"agents.yaml", "models.json"})
 # rule covers every generator's comment syntax and wording. These are the
 # markers `scripts/sync_fallback_map.py` already writes — e.g.
 # `# --- BEGIN generated repo mirror (from config/repo-map.json) ---` — and the
-# contract is deliberately generic: a line containing BEGIN opens a region, the
-# next line containing END closes it.
+# wording is deliberately generic: a line containing BEGIN opens the file's one
+# region, and a line containing END closes it.
 _BEGIN_GENERATED = "BEGIN generated"
 _END_GENERATED = "END generated"
 
@@ -399,6 +400,11 @@ _END_GENERATED = "END generated"
 # with its generator, so its hand-written literal is code).
 _GENERATED_REGION_PROOFS = {
     "scripts/validate_card.py": "python3 scripts/sync_fallback_map.py --check",
+}
+# The one literal that command writes into each file. A path without a name
+# here is code.
+_GENERATED_LITERALS = {
+    "scripts/validate_card.py": "_FALLBACK_REPO_MAP",
 }
 
 
@@ -799,6 +805,43 @@ def _outside_generated_regions(
     return outside
 
 
+def _around_generated_literal(
+    source: str, begin: str, end: str, name: str
+) -> tuple[list[str], str | None] | None:
+    """What of `source` is not the generated literal `name`: every line outside
+    its region, marker lines included, and the literal's type if it has one.
+    None unless there is exactly one `begin` line and one `end` line, in that
+    order, and between them comments and one `name = {…}` of plain values,
+    which is all a generator writes there."""
+    lines = source.splitlines()
+    begins = [i for i, line in enumerate(lines) if begin in line]
+    ends = [i for i, line in enumerate(lines) if end in line]
+    if len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0]:
+        return None
+    first, last = begins[0], ends[0]
+    try:
+        body = ast.parse("\n".join(lines[first + 1:last])).body
+        if len(body) != 1:
+            return None
+        literal = body[0]
+        if isinstance(literal, ast.AnnAssign):
+            targets, kind = [literal.target], ast.dump(literal.annotation)
+        elif isinstance(literal, ast.Assign):
+            targets, kind = literal.targets, None
+        else:
+            return None
+        if (len(targets) != 1 or not isinstance(targets[0], ast.Name)
+                or targets[0].id != name
+                or not isinstance(literal.value, ast.Dict)):
+            return None
+        ast.literal_eval(literal.value)
+    except (SyntaxError, ValueError, TypeError, RecursionError):
+        # ValueError: a value that isn't plain, such as a call or a name.
+        # TypeError: a key no dict takes.
+        return None
+    return lines[:first + 1] + lines[last:], kind
+
+
 def has_generated_region_proof(path: str) -> bool:
     """True iff `path` is a file whose generated regions are PROVED by a
     command this repo runs on every PR (`_GENERATED_REGION_PROOFS`).
@@ -824,7 +867,9 @@ def is_generated_region_change(
 
     Everything outside the regions is compared line for line, markers
     included, so a change that touches one line outside a region, or a marker
-    line itself, is authored code and stays `code`.
+    line itself, is authored code and stays `code`. So does a region that
+    holds anything but the file's generated literal
+    (`_around_generated_literal`).
 
     The `path` test comes first and is the load-bearing one. Without it the
     markers alone would carry the exemption, and markers are comment lines
@@ -837,13 +882,11 @@ def is_generated_region_change(
         return False
     if _executable_shape(before) is None or _executable_shape(after) is None:
         return False
-    outside_before = _outside_generated_regions(before)
-    if outside_before is None:
-        return False
-    outside_after = _outside_generated_regions(after)
-    if outside_after is None:
-        return False
-    return outside_before == outside_after
+    name = _GENERATED_LITERALS.get(path, "")
+    around = _around_generated_literal(
+        before, _BEGIN_GENERATED, _END_GENERATED, name)
+    return around is not None and around == _around_generated_literal(
+        after, _BEGIN_GENERATED, _END_GENERATED, name)
 
 
 def is_routing_mirror_change(

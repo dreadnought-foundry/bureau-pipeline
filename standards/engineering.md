@@ -51,8 +51,9 @@ is the floor. Every rule here exists because its violation shipped a bug.
   into any other file buys nothing, because otherwise one reviewed commit
   adding two comment lines would give any file a permanent untested edit
   channel. A path with no proving generator, a line outside the region, an
-  edited marker, a region with no END, or source that will not parse stays
-  code. A static design record — a
+  edited marker, a region with no END, a region that holds anything but the
+  generated literal, or source that will not parse stays code. A
+  static design record — a
   `.html`/`.md`/`.png`/`.jpg`/`.jpeg`/`.svg`/`.pen`/`.json` file under
   `console/design/` or a root `design/` — counts as docs; `.css` and source
   there stay code (DRE-3763). The same formats under a root `architecture/`
