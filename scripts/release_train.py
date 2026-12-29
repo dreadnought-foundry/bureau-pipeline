@@ -2705,7 +2705,8 @@ def fetch_decision_page(repo: str, page: int) -> list:
 
 def release(surface, *, repo, repo_root, sha, now, checks, brake=None,
             dispatched=False, env=None, out=print, on_released=None,
-            on_decided=None, re_arm=None, decisions=None) -> Decision:
+            on_decided=None, re_arm=None, decisions=None,
+            running=None) -> Decision:
     """Decide about ONE surface with the real checks, then act — and print the
     one receipt line either way.
 
@@ -2743,6 +2744,12 @@ def release(surface, *, repo, repo_root, sha, now, checks, brake=None,
     surface's two newest counted records are failed releases, it is refused
     `repeat-failure` and the script is never called. A hand dispatch naming
     the surface (`dispatched`) skips it and tries once. `None` reads nothing.
+
+    `running(True)` is called just before the surface's script and
+    `running(False)` once its result has been read, good or bad (DRE-14581).
+    When this process is stopped in between, or the result cannot be read,
+    the second call never comes, and that is how a release nobody knows the
+    end of is told from one that ended. It never raises (`mark_running`).
     """
     tag, tag_at = newest_tag(repo_root, surface.tag_series)
     lag = lag_state(repo_root, tag, sha, surface.paths, ignore=surface.ignore)
@@ -2762,8 +2769,12 @@ def release(surface, *, repo, repo_root, sha, now, checks, brake=None,
         elif stop.note:
             out(f"{TAG}: [{surface.name}] {stop.note}")
     if decision.releases:
+        if running is not None:
+            running(True)
         decision = run_surface(surface, repo_root=repo_root, sha=sha,
                                before=tag, env=env, out=out, now=now)
+        if running is not None:
+            running(False)
     if on_released is not None and decision.act == RELEASE and decision.tag:
         try:
             on_released(tag, decision)
@@ -3377,6 +3388,16 @@ def render_markdown() -> str:
         f"failure in a row ends with \"{release_slack.RELEASES_STOPPED}\" A "
         "release that never started, the refusals after that stop, and a "
         "rollback by hand post nothing."
+    )
+    w("")
+    w(
+        "**What is never shown, and a release that is cut off** (DRE-14581). "
+        "A cause that looks like it holds a key, an account number or an "
+        "email address is held back, and the post says "
+        f"\"{release_slack.CAUSE_UNKNOWN}\" instead. The version is checked "
+        "the same way and left out. A release whose job was stopped while "
+        "the script was running gets a line that says it was cut off and "
+        "that it isn't known how far it got."
     )
     w("")
     w("## A sandbox, beside production")
@@ -4410,6 +4431,9 @@ def _cmd_release(args) -> int:
             decisions=lambda page: fetch_decision_page(args.repo, page),
             on_released=after_release,
             on_decided=decided_hook,
+            # What a release that is cut off leaves for Slack (DRE-14581).
+            running=lambda started: mark_running(
+                entry, started, repo=args.repo, sha=args.sha, last=deployed),
             # A deferral that names its minute re-arms the train from here
             # (DRE-6005), through the plan's own `_re_arm`: the same bound,
             # collapse, dispatch and clauses, and never a red run.
@@ -4514,9 +4538,50 @@ def hand_off_failure(entry: Surface, decided: Decision, *, repo: str, sha: str,
     path, or None; never raises: a file that cannot be written is one line,
     and no post.
     """
+    if not _posts_failure(entry, decided):
+        return None
+    return _leave_failed(
+        entry, repo=repo, sha=sha, last=last, environ=environ, out=out,
+        # The script ended well and only its tag did not hold.
+        ran=decided.code != "script-failed", stopped=stopped)
+
+
+def mark_running(entry: Surface, started: bool, *, repo: str, sha: str,
+                 last: str | None, environ=None, out=print) -> None:
+    """Leave the mark that the surface's script is running, or take it away
+    once it has ended (DRE-14581). Still there when the `Post the release to
+    Slack` step reads, it means the release was cut off: the job ran out of
+    its time, was canceled, or this process was killed.
+
+    The mark is the failed release's own hand-off with `started` on it, so it
+    needs no second reader. A surface that declares no `kind` leaves none.
+    Never raises: a mark that cannot be written, or taken away, is one line.
+    """
+    environ = os.environ if environ is None else environ
+    if started:
+        if entry.kind:
+            _leave_failed(entry, repo=repo, sha=sha, last=last, started=True,
+                          environ=environ, out=out)
+        return
+    temp = environ.get("RUNNER_TEMP")
+    if not temp:
+        return
+    path = release_slack.failed_path(temp, entry.name)
+    try:
+        if path.is_file():
+            path.unlink()
+    except OSError as err:
+        out(f"{TAG}: [{entry.name}] the mark that the script was running was "
+            f"not taken away ({err}) — Slack may call this release cut off")
+
+
+def _leave_failed(entry: Surface, *, repo: str, sha: str, last: str | None,
+                  environ=None, out=print, **what):
+    """Write the hand-off for a release that failed or is running; the path,
+    or None when there is nowhere to write it or it could not be written."""
     environ = os.environ if environ is None else environ
     temp = environ.get("RUNNER_TEMP")
-    if not temp or not _posts_failure(entry, decided):
+    if not temp:
         return None
     run_id = environ.get("GITHUB_RUN_ID")
     server = environ.get("GITHUB_SERVER_URL") or "https://github.com"
@@ -4525,19 +4590,21 @@ def hand_off_failure(entry: Surface, decided: Decision, *, repo: str, sha: str,
         "surface": entry.name,
         "kind": entry.kind,
         "commit": sha[:7],
-        # The script ended well and only its tag did not hold.
-        "ran": decided.code != "script-failed",
         "last": last,
         "run": f"{server}/{repo}/actions/runs/{run_id}" if run_id else None,
-        "stopped": stopped,
+        **what,
     }
     path = release_slack.failed_path(temp, entry.name)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     except OSError as err:
-        out(f"{TAG}: [{entry.name}] the failed release's hand-off was not "
-            f"written ({err}) — no Slack post for it")
+        if what.get("started"):
+            out(f"{TAG}: [{entry.name}] the mark that the script is running was "
+                f"not written ({err}) — no Slack post if this release is cut off")
+        else:
+            out(f"{TAG}: [{entry.name}] the failed release's hand-off was not "
+                f"written ({err}) — no Slack post for it")
         return None
     return path
 
