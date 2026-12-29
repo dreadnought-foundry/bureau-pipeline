@@ -1075,7 +1075,9 @@ branch, written by one of the worker bots, with no build run for the card
 queued or in progress (and that read actually made), no `needs-human` label
 and no open `🔬 proof-waiting` hold on the card, no `check-before-merge` label
 on it (DRE-11687: only a person marks that card's pull request ready, whether its
-build finished or died, and labels that could not be read count as the label),
+build finished or died, and labels that could not be read count as the label), no
+`on-hold` label on the pull request itself (DRE-14328: it waits on purpose, and
+here too labels that could not be read count as the label),
 never converted to draft by a person, and not the held-branch draft the sweep opens for a legacy blocker
 note. An orphan is marked ready for review on the sweep's own token, and only a
 read-back of `isDraft: false` counts; then the critic is started and the card
