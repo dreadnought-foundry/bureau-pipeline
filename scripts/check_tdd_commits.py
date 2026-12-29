@@ -152,7 +152,10 @@ The rule (engineering standard: "commit the failing test FIRST"):
     and that region is all `make sync-mirrors CHECK=1` proves. So a path in
     `ONBOARD_ROUTING_PATHS` leaves `code` only for a change confined to that
     region, under the same fail-closed edges as the generated-region rule
-    above; a logic edit beside the region is code. This repo's
+    above; a logic edit beside the region is code. (agent-bureau's
+    `console/backend/project_listing.py` has a region proved the same way, and
+    in a run GitHub names as agent-bureau's it leaves `code` on any branch,
+    DRE-12539: `_AGENT_BUREAU_REGION_PROOFS`.) This repo's
     `scripts/validate_card.py` is not in the set, because the generated-
     region rule already proves and exempts its mirror region. The same
     attested opener decides it as for standards-sync — `agent-bureau-bot`,
@@ -401,6 +404,18 @@ _GENERATED_REGION_PROOFS = {
     "scripts/validate_card.py": "python3 scripts/sync_fallback_map.py --check",
 }
 
+# The same bargain for a file of agent-bureau's (DRE-12539), in a list of its
+# own because it is proved by agent-bureau's CI and nowhere else: its lint job
+# runs the command below on every pull request. So an entry counts only in a run
+# GitHub names as agent-bureau's, and only between the markers that command
+# writes. A second file here is a decision of its own, never a neighbor's.
+AGENT_BUREAU = "dreadnought-foundry/agent-bureau"
+_AGENT_BUREAU_REGION_PROOFS = {
+    "console/backend/project_listing.py": "make sync-mirrors CHECK=1",
+}
+_BEGIN_PROJECT_LISTING = "BEGIN generated project-listing mirror"
+_END_PROJECT_LISTING = "END generated project-listing mirror"
+
 
 # The nightly standards-sync PR (DRE-3885) — the bot that must have OPENED it
 # (GitHub-attested) and the branch that narrows the exemption to that one job.
@@ -599,6 +614,17 @@ def mark_routing_paths(commits) -> list[dict]:
         {**c, "routing": [p for p in c["paths"] if p in ONBOARD_ROUTING_PATHS]}
         for c in commits
     ]
+
+
+def mark_agent_bureau_regions(commits, repo: str | None) -> list[dict]:
+    """Each commit record with a `proved_there` list: its paths in
+    `_AGENT_BUREAU_REGION_PROOFS`, which `commit_categories` reads as not code
+    when `is_project_listing_change` holds for them (DRE-12539). `repo` is the
+    run's own `GITHUB_REPOSITORY`, which GitHub sets and no workflow can
+    change. Any other project, or none named, marks nothing."""
+    listed = _AGENT_BUREAU_REGION_PROOFS if repo == AGENT_BUREAU else {}
+    return [{**c, "proved_there": [p for p in c["paths"] if p in listed]}
+            for c in commits]
 
 
 class _DocstringStripper(ast.NodeTransformer):
@@ -878,6 +904,23 @@ def is_routing_mirror_change(
     if outside_after is None:
         return False
     return outside_before == outside_after
+
+
+def is_project_listing_change(before: str | None, after: str | None) -> bool:
+    """True iff the two versions differ ONLY inside the project-listing region
+    (DRE-12539), with `is_generated_region_change`'s fail-closed edges: a
+    missing version, source that will not parse, a missing or open region, and
+    a line changed outside it or on a marker are all False. Which file this may
+    be asked about is `mark_agent_bureau_regions`' to say."""
+    if before is None or after is None:
+        return False
+    if _executable_shape(before) is None or _executable_shape(after) is None:
+        return False
+    outside_before = _outside_generated_regions(
+        before, _BEGIN_PROJECT_LISTING, _END_PROJECT_LISTING)
+    outside_after = _outside_generated_regions(
+        after, _BEGIN_PROJECT_LISTING, _END_PROJECT_LISTING)
+    return outside_before is not None and outside_before == outside_after
 
 
 def _repo_mirror_split(lines: list[str]):
@@ -1276,6 +1319,12 @@ def _classify_in_commit(commit, path: str) -> str:
              or is_routing_entry_removal(path, before, after))
     ):
         return "docs"
+    if (
+        category == "code"
+        and path in (commit.get("proved_there") or ())
+        and is_project_listing_change(before, after)
+    ):
+        return "docs"
     return category
 
 
@@ -1652,6 +1701,8 @@ def main(argv: list[str]) -> int:
         # Cannot evaluate ≠ pass: a broken checkout must be a red job.
         print(f"git failed: {e.stderr.strip()}", file=sys.stderr)
         return 2
+    commits = mark_agent_bureau_regions(
+        commits, os.environ.get("GITHUB_REPOSITORY"))
     def line(c):
         cats = sorted(commit_categories(c)) or ["empty"]
         return f"{c['sha'][:7]} [{','.join(cats)}] {c['subject']}"
