@@ -1292,8 +1292,9 @@ During a declared window, each epic is planned on one arm, chosen by a fixed
 coin per epic: `arms[int(sha256("<EPIC>:planner-sweep"), 16) % len(arms)]`.
 The declaration is `config/planner-sweep.json` in bureau-pipeline's own
 checkout, read through `planner_sweep.SWEEP_PATH` exactly as the effort
-sweep's is. No file means no sweep, and none is committed yet — DRE-9859
-declares the window and wires the planner's steps:
+sweep's is. No file means no sweep. DRE-9859 committed the file and
+wired `plan.yml` — `docs/planner-sweep.md` says the window, what each arm
+runs, the window's two edges and how it ends. Its keys:
 
     {"model": "<model id>", "arms": ["held", "<level>", …],
      "from": "YYYY-MM-DD", "until": "YYYY-MM-DD"}
