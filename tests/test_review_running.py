@@ -44,12 +44,15 @@ def by_hand(title="QA Review", **kw):
 
 class GitHub:
     """Answers the look's reads: the runs of the last day, the runs at the head,
-    and the jobs of a run, whose job has had its machine for `minutes`."""
+    the runs started by hand in the last weeks (`older` holds the ones the last
+    day leaves out), and the jobs of a run, whose job has had its machine for
+    `minutes`."""
 
-    def __init__(self, *runs, at_head=(), machine=None, total=None):
+    def __init__(self, *runs, at_head=(), older=(), machine=None, total=None):
         self.runs, self.at_head, self.total = list(runs), list(at_head), total
+        self.older = list(older)
         self.machine = {r["id"]: None if r["status"] != "in_progress" else r["created_at"]
-                        for r in [*self.runs, *self.at_head]}
+                        for r in [*self.runs, *self.at_head, *self.older]}
         self.machine.update({ident: m if m is None else ago(m)
                              for ident, m in (machine or {}).items()})
         self.broken: dict = {}
@@ -58,7 +61,8 @@ class GitHub:
     def __call__(self, argv):
         path = argv[-1]
         self.asked.append(path)
-        kind = ("jobs" if "/jobs" in path else "head" if "head_sha=" in path else "day")
+        kind = ("jobs" if "/jobs" in path else "head" if "head_sha=" in path
+                else "hand" if "event=workflow_dispatch" in path else "day")
         if kind in self.broken:
             return self.broken[kind]
         if kind == "jobs":
@@ -66,7 +70,8 @@ class GitHub:
             return json.dumps({"total_count": 1, "jobs": [{
                 "name": "call / review", "started_at": started or ago(0),
                 "status": "queued" if started is None else "in_progress"}]})
-        runs = self.at_head if kind == "head" else self.runs
+        runs = {"head": self.at_head, "day": self.runs, "hand": [
+            *(r for r in self.runs if r.get("event") == "workflow_dispatch"), *self.older]}[kind]
         total = self.total if kind == "day" and self.total is not None else len(runs)
         return json.dumps({"total_count": total, "workflow_runs": runs})
 
@@ -90,7 +95,7 @@ class TestNothingInTheSlot:
     def test_a_clear_answer_asks_for_no_jobs(self):
         github = GitHub(a_run(status="completed"))
         look(github)
-        assert len(github.asked) == 2
+        assert len(github.asked) == 3 and not [p for p in github.asked if "/jobs" in p]
 
 
 class TestARunningReview:
@@ -110,6 +115,44 @@ class TestARunningReview:
     def test_an_old_run_restarted_just_now_is_found_at_the_head(self):
         """GitHub keeps the day the run was made, so the last day leaves it out."""
         assert look(GitHub(at_head=[a_run(minutes=3000)], machine={1: 5})).kind == rr.RUNNING
+
+    @pytest.mark.parametrize("title", ["QA Review", "QA Review #168"])
+    def test_an_old_run_started_by_hand_and_restarted_just_now_is_found_too(self, title):
+        """It is listed under the default branch, so not at the head either."""
+        run = {**by_hand(title, minutes=3000), "run_started_at": ago(5)}
+        github = GitHub(older=[run], machine={HAND: 5})
+        found = look(github)
+        assert found.kind == rr.RUNNING and found.holds and found.run == HAND
+        assert "running for 5 minutes" in found.why
+
+    def test_an_old_one_that_waits_for_its_machine_again_is_found_too(self):
+        run = {**by_hand(status="queued", minutes=3000), "run_started_at": ago(5)}
+        assert look(GitHub(older=[run])).kind == rr.WAITING
+
+    def test_an_old_one_for_another_change_does_not_hold(self):
+        assert look(GitHub(older=[by_hand("QA Review #206", minutes=3000)])).kind == rr.CLEAR
+
+    def test_one_restarted_while_the_look_is_under_way_is_found(self):
+        """The first list still says it ended, and the last one says it runs."""
+        ended = by_hand(status="completed", minutes=300)
+        again = {**by_hand(minutes=300), "run_started_at": ago(0)}
+        github = GitHub(ended, machine={HAND: 0})
+
+        def read(argv):
+            if "event=workflow_dispatch" in argv[-1]:
+                return json.dumps({"total_count": 1, "workflow_runs": [again]})
+            return github(argv)
+
+        found = look(read)
+        assert found.kind == rr.RUNNING and found.run == HAND
+
+    def test_the_ones_started_by_hand_are_listed_last_and_as_far_back_as_a_restart_goes(self):
+        """Nothing else can be restarted without the head or the last day naming it,
+        so the time between this list and the caller's step is the shortest."""
+        github = GitHub()
+        look(github)
+        assert "event=workflow_dispatch" in github.asked[-1]
+        assert "created=%3E%3D2026-11-27T01:00:43Z" in github.asked[-1]
 
     def test_ninety_minutes_count_from_the_machine_not_from_the_request(self):
         run = a_run(minutes=200)
@@ -135,10 +178,6 @@ class TestAWaitingReview:
     def test_a_run_whose_job_has_no_machine_yet_is_waiting(self):
         assert look(GitHub(a_run(minutes=100), machine={1: None})).kind == rr.WAITING
 
-    def test_a_note_is_due_only_after_ninety_minutes(self):
-        assert not look(GitHub(a_run(status="queued", minutes=90))).note_due
-        assert look(GitHub(a_run(status="queued", minutes=91))).note_due
-
     def test_a_running_one_is_named_before_a_waiting_one(self):
         found = look(GitHub(a_run(7, status="queued"), by_hand()))
         assert found.kind == rr.RUNNING
@@ -163,7 +202,7 @@ class TestARunGitHubNeverStarted:
         by_hand(title="QA Review #168", status="queued", minutes=31)])
     def test_after_thirty_minutes_it_no_longer_holds_and_is_named(self, run):
         found = look(self.no_job(run))
-        assert found.kind == rr.NEVER_STARTED and not found.holds and not found.note_due
+        assert found.kind == rr.NEVER_STARTED and not found.holds
         assert found.run == run["id"] and "31 minutes" in found.why
 
     def test_until_then_it_holds_and_its_jobs_are_not_asked_for(self):
@@ -211,14 +250,33 @@ def test_the_shell_gets_one_line_and_the_log_names_what_was_passed_over(
     kind = getattr(rr, kind)
     monkeypatch.setattr(rr, "look", lambda *a, **kw: rr.Look(kind, said and "the words" or (
         "the words" if kind == rr.WAITING else "")))
-    assert rr.main(["--repo", REPO, "--workflow", WORKFLOW, "--number", "168",
-                    "--branch", BRANCH, "--head", HEAD]) == 0
+    assert rr.main(["--repo", REPO, "--number", "168", "--branch", BRANCH, "--head", HEAD]) == 0
     got = capsys.readouterr()
     assert got.out == f"{line}\n" and got.err.strip() == said
 
 
+@pytest.mark.parametrize("repo, file", [
+    ("dreadnought-foundry/bureau-pipeline", "pr-review.yml"),
+    ("dreadnought-foundry/helm", "qa-review.yml"),
+    ("somebody/bureau-pipeline", "qa-review.yml")])
+def test_the_shell_gets_the_answer_about_the_projects_own_review_file(
+        repo, file, monkeypatch, capsys):
+    """The pipeline's own project starts its reviews from another file than the rest."""
+    asked = []
+
+    def nothing(argv):
+        asked.append(argv[-1])
+        return json.dumps({"total_count": 0, "workflow_runs": []})
+
+    monkeypatch.setattr(rr, "_gh", nothing)
+    assert rr.main(["--repo", repo, "--number", "168", "--branch", BRANCH, "--head", HEAD]) == 0
+    assert capsys.readouterr().out == "go\n"
+    assert asked and all(
+        path.startswith(f"repos/{repo}/actions/workflows/{file}/runs?") for path in asked)
+
+
 class TestWhatCannotBeRead:
-    @pytest.mark.parametrize("read", ["day", "head", "jobs"])
+    @pytest.mark.parametrize("read", ["day", "head", "hand", "jobs"])
     @pytest.mark.parametrize("answer", [None, "", "<html>", "{}", "[]"])
     def test_it_holds_and_says_what(self, read, answer):
         github = GitHub(a_run())
@@ -246,7 +304,7 @@ def test_more_than_one_page_is_read_whole():
     github = GitHub()
 
     def paged(argv):
-        if "head_sha=" in argv[-1]:
+        if "head_sha=" in argv[-1] or "event=" in argv[-1]:
             return json.dumps({"total_count": 0, "workflow_runs": []})
         if "/jobs" in argv[-1]:
             return json.dumps({"total_count": 1, "jobs": [

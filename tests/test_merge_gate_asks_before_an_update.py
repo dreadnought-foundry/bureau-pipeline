@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -162,6 +161,28 @@ def test_the_place_in_the_order_is_given_back(case, place, review):
 
 
 @PLACES
+def test_an_older_waiting_note_does_not_swallow_this_one(case, place):
+    """A pull request that waited for another one says so on the same head. The
+    reason is a new one now, so it is said once, and only once."""
+    older, note = merge_slot.waiting_note(H, 245), merge_slot.waiting_note(H, "review")
+    open_pr = World.open_pr
+
+    def waited_before(self, number, head, *args, **kw):
+        made = open_pr(self, number, head, *args, **kw)
+        self.comment(number, older)
+        return made
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(World, "open_pr", waited_before)
+        made, ev = place(case, "running")
+    assert ev.posted == [note], ev.explain()
+    errors = {"merge_errors": [OUT_OF_DATE]} if place is after_a_refusal else {}
+    again = made.evaluate(246, review="running", **errors)
+    assert again.posted == [], again.explain()
+    assert [b for b in made.comments(246) if b.startswith(wiring.WAITING)] == [older, note]
+
+
+@PLACES
 def test_the_next_look_updates_it_once_the_review_is_over(case, place):
     made, _first = place(case, "running")
     errors = {"merge_errors": [OUT_OF_DATE]} if place is after_a_refusal else {}
@@ -208,11 +229,3 @@ def test_the_review_is_asked_about_before_the_server_merge_guard(case, place, re
     assert ev.updates == [], ev.explain()
     fixes = ev.index(lambda c: c[:3] == ["workflow", "run", "agent-fix.yml"])
     assert len(fixes) == (0 if review == "running" else 1), ev.explain()
-
-
-def test_the_pipelines_own_project_asks_about_its_own_review_file():
-    """`pr-review.yml` there and `qa-review.yml` everywhere else."""
-    text = Path(wiring.SCRIPT).read_text(encoding="utf-8")
-    assert text.count("review_running.py") >= 1
-    assert "pr-review.yml" in "\n".join(
-        line for line in text.splitlines() if not line.lstrip().startswith("#"))
