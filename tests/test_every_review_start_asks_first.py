@@ -73,10 +73,10 @@ ON_PURPOSE = {
 ELSEWHERE = {**ON_PURPOSE, "report_fix_result.sh": "asks `review_running.py`"}
 
 #: File -> how many commands in it start a run again or update a branch, and
-#: what holds them. The first two are known gaps, each with its owner.
+#: what holds them. The first is a known gap, with its owner.
 AGAIN = {
     "medic.yml": (2, "NOT YET: both of the medic's restarts are changed by DRE-14206"),
-    "evaluate_and_merge.sh": (2, "NOT YET: the merge gate's own branch updates"),
+    "evaluate_and_merge.sh": (2, "asks before both (test_merge_gate_asks_before_an_update.py)"),
     "hygiene.py": (4, "two commands and their two checks; the cleanup looks right before each"),
     "hung_job.py": (1, "the pipeline's own tests on the default branch, never a review"),
     "merged_review_resend.py": (1, "a merged pull request, which has no open review to cut off"),
