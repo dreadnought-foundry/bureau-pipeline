@@ -26,7 +26,7 @@ from the table rather than typed.
 | A | Branch pushed with commits, **no PR ever opened** | DRE-2655 — nineteen hours invisible, found by eye | `reconcile.flag_unlanded_work` — reports the branch on its card once it has been idle past the bounded interval. A proof's record branch, agent/DRE-&lt;n&gt;-proof-record, is left to the proof dispatcher (DRE-8438): the proof dispatcher owns that branch, its pull request opens only when the record can merge, and the card's 🔬 proof-waiting hold says what it waits on |
 | B | PR opened on a **non-**`agent/*` **branch** | DRE-2664 / portico #339 on `docs/forms-critic-findings` | `reconcile.flag_unowned_prs` — announces it; nothing acts on it |
 | C | Card in a working lane, no dispatch, nothing to point at | DRE-2655 sat In Progress nineteen hours; the state was true and carried no information | `reconcile.flag_stranded` for dispatched cards · `reconcile.flag_unlanded_work` for hand-built ones |
-| D | PR opened but **left a draft indefinitely** | #178 and #343, both held deliberately | `reconcile.pick_up_orphan_draft` — a worker bot's draft on the card's own branch, with no build run for the card alive, no person's hold, never put in draft by a person, is marked ready and the critic started, once per pull request (DRE-11613). A person's draft and the sweep's legacy held-branch draft still get only the one draft note, and no age clock reads either |
+| D | PR opened but **left a draft indefinitely** | #178 and #343, both held deliberately | `reconcile.pick_up_orphan_draft` — a worker bot's draft on the card's own branch, with no build run for the card alive, no person's hold, no "on-hold" label on the pull request (DRE-14328), never put in draft by a person, is marked ready and the critic started, once per pull request (DRE-11613). A draft with that label, a person's draft and the sweep's legacy held-branch draft still get only the one draft note, and no age clock reads either |
 | E | Hand-built through the **GitHub API** — no local test run, no test-first commit order | DRE-2694 — #176 and #178, three hours lost to a history rewrite | `scripts/check_tdd_commits.py` — after CI, and only where the check runs |
 | F | Two agents in **one worktree** — a commit lands on another agent's branch | 2026-08-23; repaired by a refspec push | — |
 | G | Author identity **misleads about which path built it** | DRE-2694 (bot work wearing the operator's identity) and DRE-2655 (operator work wearing the bot's) | — and any author-based check is actively wrong; the dispatch record is the only fact a local git config cannot spoof |
@@ -94,7 +94,8 @@ every fifteen minutes, so none of these is expensive.
    reports what is missing, not that the card is "stalled".
 3. **Draft age** (D) — *partly built, DRE-11613*. The half built is the
    orphan: `reconcile.pick_up_orphan_draft` marks ready a worker bot's draft
-   on the card's own branch that no build run owns, and starts the critic.
+   on the card's own branch that no build run owns, and starts the critic. One that
+   carries `on-hold` waits on purpose and is left alone (DRE-14328).
    The half not built is the age clock: a person's draft, and the legacy
    held-branch draft the sweep opens for a blocker note
    (`reconcile.HELD_BRANCH_DRAFT_OPENING`), are still watched by no interval.
