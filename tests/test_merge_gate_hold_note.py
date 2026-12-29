@@ -276,6 +276,8 @@ class Thread:
                 (scripts / name).write_text(RECORD_STUB)
             # The real one: the step asks it whose pull request this is.
             (scripts / "card_pr.py").write_bytes((SCRIPTS / "card_pr.py").read_bytes())
+            # DRE-13906: no comment here says a check's finding is missing from its card.
+            (scripts / "private_fix.py").write_text("print('told=yes')\n")
             (scripts / "merge_gate.py").write_text(DECISION_STUB)
             (scripts / "gate_note.py").write_text(GATE_NOTE_STUB)
             # DRE-11687: no card here is marked for a check before merge.

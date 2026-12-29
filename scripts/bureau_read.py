@@ -308,6 +308,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
 
+import private_finding
+
 SCHEMA = "bureau-read/1"
 PATH_PREFIX = "/api/v1/pipeline"
 #: The one audience both sides default to: this client asks GitHub for it, and
@@ -1439,7 +1441,7 @@ def _accept(envelope: dict, *, max_age: int, shape: dict,
     container = envelope.get(nodes_key)
     if not isinstance(container, dict) or not isinstance(container.get("nodes"), list):
         raise _malformed(f"FRESH without {nodes_key}.nodes")
-    nodes = container["nodes"]
+    nodes = private_finding.hide(container["nodes"])  # DRE-13906
     for node in nodes:
         missing = _missing_paths(node, shape, nullable=nullable)
         if missing:

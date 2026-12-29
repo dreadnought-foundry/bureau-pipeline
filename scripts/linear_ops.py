@@ -184,6 +184,7 @@ import lane_contract  # noqa: E402 — the lane contract, incl. the pending rena
 from lane_contract import QUEUE_LANE, QUEUE_LANES  # noqa: E402 — the queue lane, written and read (DRE-6744)
 import mid_epic  # noqa: E402 — ONE source for "a card has no children" (DRE-2739)
 import pipeline_act  # noqa: E402 — ONE writer for an act's receipt (DRE-2825)
+import private_finding  # noqa: E402 — hides a private fix's finding (DRE-13906)
 import plan_run  # noqa: E402 — ONE build dispatch, for a restart no lane move can fire (DRE-7109)
 import routing_verdict  # noqa: E402 — ONE spelling of the `hand-built` mark (DRE-6361)
 
@@ -1669,7 +1670,9 @@ def gql(query: str, variables: dict | None = None, *, landed=None) -> dict:
         if is_size_refusal(errors):
             raise _too_long(f"linear error from {API}", errors, str(out["errors"]))
         raise LinearError(f"linear error from {API}: {out['errors']}")
-    return out["data"]
+    # What a private fix's check found stays on the card (DRE-13906). `_comment_look`
+    # doesn't find such a comment by its words either, so a retried one can stand twice.
+    return private_finding.hide(out["data"])
 
 
 #: The creates that keep the blind retry (DRE-6839): sent a second time on a
@@ -3287,7 +3290,8 @@ def cmd_comment(identifier: str, body: str, *flags: str) -> str | None:
         try:
             _create_comment(identifier, issue_id, body)
         except BodyTooLong as refused:
-            if act or refused.limit is None:
+            # `private_fix` splits its own, so this one goes up whole or not at all (DRE-13906).
+            if act or refused.limit is None or body.startswith(private_finding.OPENING):
                 raise
             parts = comment_parts(body, refused.limit)
             for i, part in enumerate(parts, 1):
