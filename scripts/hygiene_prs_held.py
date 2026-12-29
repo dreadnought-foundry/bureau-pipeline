@@ -29,7 +29,9 @@ from what the pipeline wrote rather than guessed:
    through `ctx.gh`: a declared drawing both sides changed, or a compare at
    GitHub's 300-file cap, is no refresh and no action — the sweep's
    conflict pass sends that pull request to the conflict round — and a
-   read that fails skips the pull request this pass.
+   read that fails skips the pull request this pass. Right before the write,
+   a review waiting or running for the pull request makes the refresh wait for
+   the next pass (`review_running`, DRE-14286).
 3. **A fix-loop hold waiting on nothing.** The fix loop's newest `🛑` hold
    stands (no fix-loop comment after it), no operator decision answers it
    (`fix_context.operator_decision` — the sweep's own reading), and its named
@@ -82,6 +84,7 @@ import hygiene
 import merge_gate
 import merge_slot
 import reconcile
+import review_running
 import server_merge_check
 
 LANE = "Pull requests"
@@ -380,10 +383,32 @@ def branch_refresh(repo: str, pull: dict, ctx: hygiene.Context,
             cause = (f"behind base, {path} changed since the merge base, "
                      f"head {_sha7(pull)}")
             write = hygiene.gh_update_branch(repo, pull["number"], pull["headRefOid"])
-            return _receipt_action("hygiene-branch-refresh", repo, pull, cause,
-                                   [f"check {check.get('name')}", f"run {run_id}",
-                                    f"file {path}"], ctx, write)
+            action = _receipt_action("hygiene-branch-refresh", repo, pull, cause,
+                                     [f"check {check.get('name')}", f"run {run_id}",
+                                      f"file {path}"], ctx, write)
+            action.still = _no_review_in_the_way(repo, pull, ctx)
+            return action
     return None
+
+
+def _no_review_in_the_way(repo: str, pull: dict, ctx: hygiene.Context):
+    """The look right before the update (DRE-14286): the new head it makes gets a
+    review, which cancels one that is waiting or running. The update then waits
+    for the next pass, with one line in the log."""
+    def read(argv: list) -> str | None:
+        try:
+            return ctx.gh(argv)
+        except hygiene.Forbidden:
+            raise
+        except (RuntimeError, OSError):
+            return None
+
+    def look() -> str | None:
+        found = review_running.look(
+            read, repo, review_running.workflow_file(repo), number=pull["number"],
+            branch=pull["headRefName"], head=pull["headRefOid"], now=ctx.now)
+        return f"{found.why}; the branch is updated once it has ended" if found.holds else None
+    return look
 
 
 # --------------------------------------------------------------------------- #

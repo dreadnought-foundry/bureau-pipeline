@@ -42,9 +42,8 @@ COUNTS_FOR = 90
 HOURS_BACK = 24
 MAX_PAGES = 10
 
-#: The review workflow's name plus the number, and no other title that happens
-#: to end in one. The callers' file is named this in every project.
-_TITLED = re.compile(r"QA Review #(\d+)")
+#: The review workflow's name. The callers' file is named this in every project.
+WORKFLOW = "QA Review"
 
 
 @dataclass(frozen=True)
@@ -67,10 +66,20 @@ class _Unread(Exception):
     """A read the answer rests on could not be made, or came back incomplete."""
 
 
-def titled(run: dict) -> int | None:
-    """The number of the pull request the run's title names, or None."""
-    match = _TITLED.fullmatch(run.get("display_title") or "")
+def titled(run: dict, workflow: str | None = WORKFLOW) -> int | None:
+    """The number of the pull request the run's title names, or None. Only the
+    workflow's own name plus the number names one, and no other title that
+    happens to end in a number."""
+    match = workflow and re.fullmatch(rf"{re.escape(workflow)} #(\d+)",
+                                      run.get("display_title") or "")
     return int(match.group(1)) if match else None
+
+
+def workflow_file(repo: str) -> str:
+    """The file a review is started from: the pipeline's own project keeps the
+    shared steps under the name every other project gives its calling file."""
+    return ("pr-review.yml" if repo.rpartition("/")[2] == "bureau-pipeline"
+            else "qa-review.yml")
 
 
 def look(read: Callable[[list], str | None], repo: str, workflow: str, *,

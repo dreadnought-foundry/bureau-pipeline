@@ -352,8 +352,9 @@ class Action:
     evidence: list
     writes: list
     # One more look right before the first write (DRE-14271): the leg plans every
-    # project before it acts on any. It answers None to go on, or the `Left` row
-    # that takes the action's place.
+    # project before it acts on any. It answers None to go on, the `Left` row that
+    # takes the action's place, or a text: the action waits for the next pass, and
+    # only the log says why (DRE-14286).
     still: Callable | None = None
 
 
@@ -370,6 +371,10 @@ class Left:
 
 #: The `look` of a row whose look could not be made.
 UNREAD = "couldn't be read"
+#: The `look` of a row left before any look, because the red run's log, which may
+#: prove an outage, could not be read. GitHub gives none while a run still goes,
+#: so it says nothing about what the cleanup may read.
+LOG_UNREAD = "log couldn't be read"
 
 
 def left_row(left: Left) -> dict:
@@ -986,6 +991,8 @@ def run_leg(board_doc: dict, ctx: Context) -> dict:
     ledger_actions = []
     for action in actions:
         outcome = _execute(board, action, ctx)
+        if outcome is None:  # it waits, and the log says for what
+            continue
         if isinstance(outcome, Left):  # its second look said no: nothing was sent
             print(f"left: {outcome.target} — {outcome.why}")
             items.append(outcome)
@@ -1003,7 +1010,7 @@ def run_leg(board_doc: dict, ctx: Context) -> dict:
     }
 
 
-def _execute(board: Board, action: Action, ctx: Context) -> str | Left:
+def _execute(board: Board, action: Action, ctx: Context) -> str | Left | None:
     if _suppressed(board, action):
         print(f"suppressed: {action.target} {TAGS[action.act]} — {action.cause}")
         return "suppressed"
@@ -1013,6 +1020,9 @@ def _execute(board: Board, action: Action, ctx: Context) -> str | Left:
         return "would"
     if action.still is not None:
         left = action.still()
+        if isinstance(left, str):
+            print(f"waits: {action.target} — {left}")
+            return None
         if left is not None:
             return left
     for write in action.writes:
@@ -1050,29 +1060,44 @@ def cmd_run(board_path: str, owner: str, ledger_path: str, dry_run: bool) -> int
 # --------------------------------------------------------------------------- #
 
 
-#: What `restarts_line` opens with when no look before a restart could be made.
-CANNOT_LOOK = "WARNING: the cleanup can't look."
+#: What `restarts_line` opens with when an owner's looks could none of them be made.
+CANNOT_LOOK = "WARNING: the cleanup can't look for "
+
+
+def _looks(ledger: dict) -> Counter:
+    """What each look before a restart came to, by kind."""
+    return (Counter(row["look"] for row in ledger.get("left") or [] if row.get("look"))
+            + Counter(a["outcome"] for a in ledger.get("actions") or []
+                      if a["act"] == "hygiene-check-rerun"))
+
+
+def cannot_look(ledgers: list) -> str:
+    """The warning, or "". Each owner is read with its own sign-in, so each is
+    judged alone: one that works never hides another that doesn't."""
+    blind = []
+    for ledger in ledgers:
+        looks = _looks(ledger)
+        if looks[UNREAD] and looks[UNREAD] == looks.total() - looks[LOG_UNREAD]:
+            blind.append(ledger["owner"])
+    return f"{CANNOT_LOOK}{', '.join(sorted(blind))}." if blind else ""
 
 
 def restarts_line(ledgers: list) -> str:
     """One line on every look before a restart (DRE-14271). A look that can't be
     made restarts nothing and fails nothing, so without this line a cleanup that
     lost its right to read would look like a quiet one."""
-    found = Counter(row["look"] for ledger in ledgers for row in ledger.get("left") or []
-                    if row.get("look"))
-    outcomes = Counter(a["outcome"] for ledger in ledgers for a in ledger.get("actions") or []
-                       if a["act"] == "hygiene-check-rerun")
-    restarted = outcomes.pop("executed", 0)
-    found.update(outcomes)
-    total = restarted + sum(found.values())
+    found = sum((_looks(ledger) for ledger in ledgers), Counter())
+    logs, restarted = found.pop(LOG_UNREAD, 0), found.pop("executed", 0)
+    total = restarted + found.total()
+    unread = f"{logs} log{'s' if logs > 1 else ''} couldn't be read." if logs else ""
     if not total:
-        return "Restarts: nothing to look at."
+        return (f"Restarts: none looked at, and {unread}" if logs
+                else "Restarts: nothing to look at.")
     line = f"Restarts: {total} looked at, {restarted} restarted, {total - restarted} not"
     if found:
         line += ": " + ", ".join(f"{found[kind]} {kind}"
                                  for kind in sorted(found, key=lambda k: (k == UNREAD, k)))
-    warn = f"{CANNOT_LOOK} " if found[UNREAD] == total else ""
-    return f"{warn}{line}."
+    return " ".join(part for part in (cannot_look(ledgers), f"{line}.", unread) if part)
 
 
 def digest(targets) -> str:
@@ -1113,8 +1138,8 @@ def render_summary(ledgers: list, now: datetime) -> str:
     proposed = [f"would: {w}" for ledger in ledgers for a in ledger.get("actions") or []
                 if a["outcome"] == "would" for w in a.get("writes") or []]
     restarts = restarts_line(ledgers)
-    if restarts.startswith(CANNOT_LOOK):  # keyed too, so the pass it begins on is posted
-        proposed.append(CANNOT_LOOK)
+    if warning := cannot_look(ledgers):  # keyed too, so the pass it begins on is posted
+        proposed.append(warning)
     lines = [f"{SUMMARY_MARK} {digest([*(r['target'] for r in left), *proposed])}"
              f"{_SEPARATOR}{pt(now)}"]
     by_lane: dict = {}
