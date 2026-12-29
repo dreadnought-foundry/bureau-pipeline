@@ -27,6 +27,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import gate_note  # noqa: E402
 import merge_slot  # noqa: E402
 
 REPO = "acme/widget"
@@ -748,10 +749,42 @@ class TestWaitingNote:
         """DRE-14311: the slot was given back for a review, and `main` was read."""
         line = _one_line("waiting-note", "--head", H, "--holder", "review")
         assert line == (
-            f"⏳ Merge gate: waiting for the merge slot @{H} — a review of this "
+            f"⏳ Merge gate: waiting for a review @{H} — a review of this "
             "pull request goes first")
         assert line == merge_slot.waiting_note(H, "review")
         assert merge_slot.waiting_head(line) == H
+
+    @pytest.mark.parametrize("other", [245, None], ids=["held", "main_unreadable"])
+    @pytest.mark.parametrize("review_first", [True, False], ids=["review_first", "review_last"])
+    def test_the_review_s_note_and_the_slot_s_note_leave_each_other_alone(
+            self, other, review_first):
+        """`gate_note` keeps the first comment that opens with a note's marker
+        and deletes the others, so neither marker may match the other's note."""
+        class Comments:
+            def __init__(self):
+                self.rows, self.deleted = [], []
+
+            def list_comments(self):
+                return list(self.rows)
+
+            def create_comment(self, body):
+                self.rows.append({"id": len(self.rows) + 1, "body": body,
+                                  "user": {"login": "qa-bot"}})
+                return self.rows[-1]
+
+            def delete_comment(self, ident):
+                self.deleted.append(ident)
+
+        review, slot = merge_slot.waiting_note(H, "review"), merge_slot.waiting_note(H, other)
+        pair = [(review, review), (merge_slot.waiting_marker(H), slot)]
+        if not review_first:
+            pair.reverse()
+        comments = Comments()
+        said = [gate_note.post_once(comments, marker, note, "qa-bot", log=lambda _line: None)
+                for marker, note in pair * 2]
+        assert [one["action"] for one in said] == ["posted", "posted", "standing", "standing"]
+        assert [row["body"] for row in comments.rows] == [note for _marker, note in pair]
+        assert comments.deleted == []
 
     def test_the_marker_is_the_opener_up_to_the_head(self):
         assert merge_slot.WAITING_OPENER == (
@@ -767,6 +800,9 @@ class TestWaitingNote:
     @pytest.mark.parametrize("line", [
         f"⏳ Merge gate: waiting for the merge slot @{H[:7]} — held by #245",
         f"⏳ Merge gate: waiting for human merge @{H}",
+        f"⏳ Merge gate: waiting for a review @{H[:7]} — a review goes first",
+        f"⏳ Merge gate: waiting for a review @{H}ff — a review goes first",
+        f"The gate said ⏳ Merge gate: waiting for a review @{H}",
         f"♻️ Merge gate: refreshed @{H}",
         f"The gate said ⏳ Merge gate: waiting for the merge slot @{H} — "
         "held by #245",

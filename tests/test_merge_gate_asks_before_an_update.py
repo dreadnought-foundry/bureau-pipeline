@@ -179,7 +179,30 @@ def test_an_older_waiting_note_does_not_swallow_this_one(case, place):
     errors = {"merge_errors": [OUT_OF_DATE]} if place is after_a_refusal else {}
     again = made.evaluate(246, review="running", **errors)
     assert again.posted == [], again.explain()
-    assert [b for b in made.comments(246) if b.startswith(wiring.WAITING)] == [older, note]
+    assert waiting_notes(made) == [older, note]
+
+
+def waiting_notes(made):
+    return [b for b in made.comments(246) if merge_slot.waiting_head(b) == H]
+
+
+@PLACES
+def test_a_later_reason_is_said_beside_this_one_and_deletes_nothing(case, place):
+    """The review is over, and another pull request holds the place now. The
+    page has to say so, and the note about the review stays as a record."""
+    made, ev = place(case, "running")
+    review, held = merge_slot.waiting_note(H, "review"), merge_slot.waiting_note(H, 500)
+    assert ev.posted == [review], ev.explain()
+    made.open_pr(500, wiring.OTHER)
+    made.claim(500, wiring.OTHER)
+    later = made.evaluate(246, review="none")
+    assert later.updates == later.merges == [], later.explain()
+    assert later.posted == [held], later.explain()
+    again = made.evaluate(246, review="none")
+    assert again.posted == [], again.explain()
+    assert not [c for c in later.calls + again.calls
+                if "DELETE" in c and "/issues/comments/" in later.path(c)], again.explain()
+    assert waiting_notes(made) == [review, held]
 
 
 @PLACES
