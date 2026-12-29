@@ -137,6 +137,7 @@ class TheWordIsKeptOnlyWhereItCountsTest(unittest.TestCase):
             mock.Mock(return_value=at or pull())
         with mock.patch.object(release_stage, "read_repo", reading), \
                 mock.patch.object(serious_word, "read_pull", asked), \
+                mock.patch.object(serious_word, "read_settings", return_value={}, create=True), \
                 contextlib.redirect_stdout(io.StringIO()):
             return serious_word.settle(text, "o/r", "7"), reading, asked
 
@@ -197,6 +198,8 @@ if ".default_branch" in args:
 if "/contents/.github/bureau/release.json" in path:
     print(json.dumps({"encoding": "base64", "content": base64.b64encode(
         os.environ["RELEASE"].encode()).decode()}))
+elif "/contents/.github/bureau/merge-recheck.json" in path:
+    sys.exit("gh: Not Found (HTTP 404)")
 elif path.endswith("/files?per_page=100"):
     print(json.dumps([[{"filename": "scripts/a.py"}]]))
 elif "/pulls/" in path:
