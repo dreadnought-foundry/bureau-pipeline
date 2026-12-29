@@ -110,9 +110,10 @@ The rule (engineering standard: "commit the failing test FIRST"):
     the docstring rule, whose safety is intrinsic (any real change moves the
     AST) and so needs no allowlist.
     Fail-closed like the docstring rule, and stricter: a path with no proving
-    generator, a change touching one line outside the region, an edit to a
-    marker line itself, a region with no closing marker, and source that will
-    not parse on either side all stay `code`.
+    generator, a change touching one line outside the region, a marker line
+    edited together with an entry, a region with no closing marker, and source
+    that will not parse on either side all stay `code`. A marker line edited
+    alone is a comment edited alone, which the docstring rule reads as docs.
   • Dependabot-authored PRs are exempt (DRE-2049): a dependency bump has no
     behavior of its own to RED-test — its proof is the whole suite running
     against the bumped pins (the `unit` job installs from the manifest).
@@ -401,10 +402,13 @@ _END_GENERATED = "END generated"
 _GENERATED_REGION_PROOFS = {
     "scripts/validate_card.py": "python3 scripts/sync_fallback_map.py --check",
 }
-# The one literal that command writes into each file. A path without a name
-# here is code.
+# The one literal a generator writes into each file: its opening line, and what
+# one of its entry lines looks like. A path that isn't here is code.
+_PYTHON_REPO_ENTRY = re.compile(
+    r'    "[a-z0-9][a-z0-9-]*": "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",')
 _GENERATED_LITERALS = {
-    "scripts/validate_card.py": "_FALLBACK_REPO_MAP",
+    "scripts/validate_card.py": (
+        "_FALLBACK_REPO_MAP = {", _PYTHON_REPO_ENTRY),
 }
 
 
@@ -806,40 +810,29 @@ def _outside_generated_regions(
 
 
 def _around_generated_literal(
-    source: str, begin: str, end: str, name: str
-) -> tuple[list[str], str | None] | None:
-    """What of `source` is not the generated literal `name`: every line outside
-    its region, marker lines included, and the literal's type if it has one.
+    path: str, source: str, begin: str, end: str
+) -> list[str] | None:
+    """Every line of `source` except the entry lines of the literal a generator
+    writes into `path` (`_GENERATED_LITERALS`): two versions with the same
+    answer differ in that literal's entries and in nothing else.
+
     None unless there is exactly one `begin` line and one `end` line, in that
-    order, and between them comments and one `name = {…}` of plain values,
-    which is all a generator writes there."""
-    lines = source.splitlines()
+    order, and between them comments, the literal's opening line, its entries
+    and its closing brace. Lines are cut at `\\n` alone, so any other character
+    in a line is part of what is compared."""
+    if path not in _GENERATED_LITERALS:
+        return None
+    opening, entry = _GENERATED_LITERALS[path]
+    lines = source.split("\n")
     begins = [i for i, line in enumerate(lines) if begin in line]
     ends = [i for i, line in enumerate(lines) if end in line]
     if len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0]:
         return None
     first, last = begins[0], ends[0]
-    try:
-        body = ast.parse("\n".join(lines[first + 1:last])).body
-        if len(body) != 1:
-            return None
-        literal = body[0]
-        if isinstance(literal, ast.AnnAssign):
-            targets, kind = [literal.target], ast.dump(literal.annotation)
-        elif isinstance(literal, ast.Assign):
-            targets, kind = literal.targets, None
-        else:
-            return None
-        if (len(targets) != 1 or not isinstance(targets[0], ast.Name)
-                or targets[0].id != name
-                or not isinstance(literal.value, ast.Dict)):
-            return None
-        ast.literal_eval(literal.value)
-    except (SyntaxError, ValueError, TypeError, RecursionError):
-        # ValueError: a value that isn't plain, such as a call or a name.
-        # TypeError: a key no dict takes.
+    kept = [line for line in lines[first + 1:last] if not entry.fullmatch(line)]
+    if [line for line in kept if not line.startswith(("#", "//"))] != [opening, "}"]:
         return None
-    return lines[:first + 1] + lines[last:], kind
+    return lines[:first + 1] + kept + lines[last:]
 
 
 def has_generated_region_proof(path: str) -> bool:
@@ -882,11 +875,10 @@ def is_generated_region_change(
         return False
     if _executable_shape(before) is None or _executable_shape(after) is None:
         return False
-    name = _GENERATED_LITERALS.get(path, "")
     around = _around_generated_literal(
-        before, _BEGIN_GENERATED, _END_GENERATED, name)
+        path, before, _BEGIN_GENERATED, _END_GENERATED)
     return around is not None and around == _around_generated_literal(
-        after, _BEGIN_GENERATED, _END_GENERATED, name)
+        path, after, _BEGIN_GENERATED, _END_GENERATED)
 
 
 def is_routing_mirror_change(
