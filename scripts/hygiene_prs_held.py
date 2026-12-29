@@ -394,7 +394,8 @@ def branch_refresh(repo: str, pull: dict, ctx: hygiene.Context,
 def _no_review_in_the_way(repo: str, pull: dict, ctx: hygiene.Context):
     """The look right before the update (DRE-14286): the new head it makes gets a
     review, which cancels one that is waiting or running. The update then waits
-    for the next pass, with one line in the log."""
+    for the next pass, with one line in the log. An answer that can't be read
+    gets a row in the report instead: it may stay that way until somebody acts."""
     def read(argv: list) -> str | None:
         try:
             return ctx.gh(argv)
@@ -403,10 +404,16 @@ def _no_review_in_the_way(repo: str, pull: dict, ctx: hygiene.Context):
         except (RuntimeError, OSError):
             return None
 
-    def look() -> str | None:
+    def look() -> str | hygiene.Left | None:
         found = review_running.look(
             read, repo, review_running.workflow_file(repo), number=pull["number"],
             branch=pull["headRefName"], head=pull["headRefOid"], now=ctx.now)
+        if found.kind == review_running.UNREAD:
+            return hygiene.Left(
+                lane=LANE, target=_target(repo, pull), why=found.why,
+                recommendation="the branch was not updated, because a review may be running; "
+                               "the next pass reads it again, so read it by hand only if this "
+                               "row repeats")
         return f"{found.why}; the branch is updated once it has ended" if found.holds else None
     return look
 

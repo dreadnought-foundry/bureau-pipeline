@@ -17025,11 +17025,21 @@ REFUTATION_SPENT_KEY = "refuted-finding @"
 REFUTATION_WAITS_TAIL = "\n\nNothing was pushed. The reviewer's second look at this commit"
 
 
+def _since_the_newest_review(pr: dict) -> list[dict]:
+    """What was said after the critic's newest verdict. Its note that a review
+    could not run is no verdict, and the Verifier's word is no review."""
+    comments = pr.get("comments") or []
+    spoke = [c for c in critic_comments(pr) if merge_gate.verdict_token(
+        merge_gate.first_line(c.get("body") or ""), merge_gate.CRITIC_MARKER)]
+    at = next((i for i, c in enumerate(comments) if spoke and c is spoke[-1]), -1)
+    return comments[at + 1:]
+
+
 def _take_waiting_second_look(pr: dict, since: list[dict]) -> bool:
     """Start the second look a fix agent's evidence still waits for (DRE-14286).
 
-    `since` is what was said after the newest verdict, so a review that has
-    spoken since leaves the look to the next fix round. True when the evidence
+    `since` is what was said after the newest review, so one that has spoken
+    since leaves the look to the next fix round. True when the evidence
     is this head's and its look isn't spent, whether or not it could start now.
     The evidence goes back on the thread under the key that spends the look
     before the review starts: the review reads it there, and nothing starts a
@@ -17123,7 +17133,14 @@ def redispatch_standing_verdicts() -> None:
         "--json", "number,headRefName,headRefOid,mergeStateStatus,comments",
     ) or "[]")
     for pr in prs:
-        if not card_branch(pr["headRefName"]) or pr.get("mergeStateStatus") == "DIRTY":
+        if pr.get("mergeStateStatus") == "DIRTY":
+            continue
+        # Every branch the fix agent works on, and whichever verdict its evidence
+        # answers: wider than the rest of this route (DRE-14286).
+        if (fix_eligible(pr["headRefName"])
+                and _take_waiting_second_look(pr, _since_the_newest_review(pr))):
+            continue
+        if not card_branch(pr["headRefName"]):
             continue
         comments = pr.get("comments") or []
         standing = None
@@ -17145,8 +17162,6 @@ def redispatch_standing_verdicts() -> None:
             if merge_gate.verdict_sha(line) != (pr.get("headRefOid") or ""):
                 continue
             at = next((i for i, c in enumerate(comments) if c is newest), -1)
-            if token == "REQUEST_CHANGES" and _take_waiting_second_look(pr, comments[at + 1:]):
-                continue
             if any(is_fix_loop_word(c) for c in comments[at + 1:]):
                 continue  # the loop already spoke about this verdict
             when = newest.get("createdAt")

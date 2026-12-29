@@ -187,6 +187,9 @@ def main(argv: list | None = None) -> int:
         parser.add_argument(name, required=True)
     parser.add_argument("--number", type=int, required=True)
     args = parser.parse_args(argv)
+    if not args.branch:  # a review a push started is known by its branch
+        print("wait: could not read the pull request's branch")
+        return 0
     found = look(_gh, args.repo, args.workflow, number=args.number, branch=args.branch,
                  head=args.head, now=datetime.now(UTC))
     print(f"wait: {found.why}" if found.holds else "go")
