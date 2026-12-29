@@ -54,6 +54,8 @@ from bureau_read_fakes import FakeDoor, FakeIssuer, card, door_env  # noqa: E402
 
 FLEET = routing_verdict.verdict_comment("FLEET", "the acceptance criteria are unit-testable")
 REPO_LABEL = "repo:portico"
+#: The sweep's own step, kept before `conftest.py` puts one that asks nothing in its place.
+LOOK = reconcile.look_at_unread_cards
 _ACTIVE_FIELDS = ("id", "identifier", "title", "description", "updatedAt", "priority",
                   "state", "labels", "children", "comments")
 #: How the read door's Linear copy of its board read opens (DRE-9308).
@@ -397,8 +399,8 @@ def _nudge_stubs(stack, *, dead=0):
                  "report_break_glass", "report_epic_growth", "report_fix_concurrency",
                  "report_evicted_fix_runs", "drain_retiring_lanes", "unstick_conflicts",
                  "refresh_stale_merge_refs", "retrigger_dead_heads", "flag_no_checks_prs",
-                 "flag_unowned_prs", "flag_unlanded_work", "flag_stranded_fixes",
-                 "report_dead_fix_runs",
+                 "flag_unowned_prs", "look_at_unread_cards", "flag_unlanded_work",
+                 "flag_stranded_fixes", "report_dead_fix_runs",
                  "fix_approved_but_red", "retry_dead_fix_runs",
                  "redispatch_standing_verdicts", "recover_limit_deaths",
                  "rerun_runner_lost_ci", "resync_desynced_heads", "restart_answered_blockers", "card_dependabot_prs", "file_dependabot_takeovers", "settle_dependabot_takeovers",
@@ -687,6 +689,48 @@ def test_a_full_sweep_under_a_hold_is_not_red_and_promotes_nothing(monkeypatch, 
     assert linear.writes == [] and linear.comments == []
     assert reconcile._write_failures == [] and reconcile._read_failures == []
     assert "read-door: skipped" in capsys.readouterr().err
+
+
+# ── What `_nudge_stubs` takes out: the look at what merged unread ────────────
+
+
+def _sweep_with_the_look(monkeypatch, refusal):
+    """A whole sweep with the real look in it, which GitHub answers with `refusal`:
+    (what it ended on, what ran after the look, Linear)."""
+    import unread_card_look  # noqa: PLC0415 — the door's own tests don't need it
+
+    stuck, after = _stale("DRE-301", "In Progress"), []
+    linear, ended = Linear(stuck), None
+    monkeypatch.setattr(reconcile, "_degraded", [])
+    monkeypatch.setattr(unread_card_look, "_gh", lambda argv: (1, "", refusal))
+    with door_at(monkeypatch, stuck), wired(linear), contextlib.ExitStack() as stack:
+        _nudge_stubs(stack)
+        stack.enter_context(mock.patch.object(reconcile, "look_at_unread_cards", LOOK))
+        stack.enter_context(mock.patch.object(
+            reconcile, "flag_unlanded_work", side_effect=lambda: after.append("the next step")))
+        try:
+            reconcile.main()
+        except SystemExit as e:
+            ended = e.code
+    return ended, after, linear
+
+
+def test_a_look_github_refuses_leaves_the_rest_of_the_sweep_and_ends_it_red(monkeypatch):
+    ended, after, linear = _sweep_with_the_look(
+        monkeypatch, "gh: Resource not accessible by integration (HTTP 403)")
+    assert after == ["the next step"]
+    assert [write[1:3] for write in linear.writes] == [("DRE-301", "Queued")], "the cards too"
+    [failure] = reconcile._write_failures
+    assert "Resource not accessible" in failure and "1 write" in str(ended)
+
+
+def test_a_used_up_limit_leaves_the_rest_of_the_sweep_and_it_stays_green(monkeypatch, capsys):
+    ended, after, linear = _sweep_with_the_look(
+        monkeypatch, "gh: API rate limit exceeded for installation ID 1 (HTTP 403)")
+    assert after == ["the next step"]
+    assert [write[1:3] for write in linear.writes] == [("DRE-301", "Queued")]
+    assert ended is None and reconcile._write_failures == []
+    assert "1 step(s) degraded" in capsys.readouterr().out
 
 
 # ── R15 / item 45: the merge path ───────────────────────────────────────────
