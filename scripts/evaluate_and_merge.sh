@@ -1545,9 +1545,10 @@ server_merge_guard() {
 # asks before it (DRE-14311, review_running.py), and before server_merge_guard, which
 # sends the fix agent when it declines. Only `go` goes: a review that
 # waits or runs, a list that can't be read and no answer at all update nothing. The
-# slot goes back with a waiting note, which keeps this one's turn for the sweep. The
-# whole line is the note's marker, so an older waiting note at this head, which gives
-# another reason, doesn't swallow it. An empty marker would match every comment of the
+# slot goes back with a waiting note, which keeps this one's turn for the sweep. That
+# note has its own opener (`merge_slot.REVIEW_OPENER`) and its whole line as the marker,
+# so it and the slot's other waiting notes at this head neither swallow nor delete each
+# other. An empty marker would match every comment of the
 # gate's own, so with no line nothing is posted. The runs are read with the workflow's
 # own token: the qa-bot App has no right to them.
 review_goes_first() {

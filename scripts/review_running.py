@@ -13,15 +13,18 @@ replaced, since a new one would only go to the back of the line. And one that
 GitHub never started, queued with no job at all for more than
 `NEVER_STARTED_AFTER` minutes, holds nothing.
 
-A run started by hand is listed under the default branch, and only its title can
-name its pull request ("QA Review #1940"). One whose title names none may be for
-any of them, so it holds each. Only the pipeline's own project gives its runs that
-title today; in the others a run started by hand holds every pull request until it
-ends.
+A run started with `gh workflow run` is listed under the default branch, and only
+its title can name its pull request ("QA Review #1940"). Most of these are started
+by the pipeline itself (the sweep's `reconcile._nudge`), the others by hand. One whose
+title names none may be for any pull request, so it holds each. Only the pipeline's
+own project gives its runs that title today, since December 27, 2026; in the others
+such a run holds every pull request until it ends. That is ordinary, not rare: 258
+of them in ten projects in the 30 days before December 29, 2026, half of them longer
+than 7 minutes. An older run that is started again keeps its old title.
 
 What can't be read holds: "can't tell" is never "no review". A review that starts
 in the moment between the last read and the caller's step can't be seen; the list
-of the ones started by hand is read last, so that this moment is short.
+of the ones started this way is read last, so that this moment is short.
 
 `read` is the caller's own way to ask GitHub: it takes a `gh` argv and answers
 the text, or None when the read failed. This module writes nothing.
@@ -48,10 +51,10 @@ COUNTS_FOR = 90
 NEVER_STARTED_AFTER = 30
 #: Runs made in this many hours are listed. An older run that was started again
 #: keeps its old time. One that a push started is found by the pull request's head;
-#: one started by hand isn't listed there, so those are listed further back.
+#: one started with `gh workflow run` isn't listed there, so those go further back.
 HOURS_BACK = 24
 #: GitHub lets a run be started again for 30 days; two more leave room.
-BY_HAND_DAYS_BACK = 32
+DISPATCHED_DAYS_BACK = 32
 MAX_PAGES = 10
 
 #: The review workflow's name. The callers' file is named this in every project.
@@ -92,7 +95,7 @@ def workflow_file(repo: str) -> str:
 def look(read: Callable[[list], str | None], repo: str, workflow: str, *,
          number: int, branch: str, head: str, now: datetime) -> Look:
     day, weeks = ((now - back).strftime("%Y-%m-%dT%H:%M:%SZ") for back in (
-        timedelta(hours=HOURS_BACK), timedelta(days=BY_HAND_DAYS_BACK)))
+        timedelta(hours=HOURS_BACK), timedelta(days=DISPATCHED_DAYS_BACK)))
     runs = f"repos/{repo}/actions/workflows/{workflow}/runs"
     try:
         listed = [*_runs(read, f"{runs}?created=%3E%3D{day}&per_page=100",
@@ -100,7 +103,7 @@ def look(read: Callable[[list], str | None], repo: str, workflow: str, *,
                   *_runs(read, f"{runs}?head_sha={head}&per_page=100",
                          f"the reviews at head {head[:7]}"),
                   *_runs(read, f"{runs}?created=%3E%3D{weeks}&event=workflow_dispatch"
-                               "&per_page=100", "the reviews started by hand")]
+                               "&per_page=100", "the reviews started with `gh workflow run`")]
         live = {run["id"]: run for run in listed
                 if run["status"] != "completed" and _may_be_ours(run, number, branch, head)}
         found = [_one(read, repo, run, now) for run in live.values()]
@@ -122,7 +125,7 @@ def _may_be_ours(run: dict, number: int, branch: str, head: str) -> bool:
 def _one(read: Callable, repo: str, run: dict, now: datetime) -> Look:
     """One unfinished run, by whether its job has a machine yet."""
     ident = run["id"]
-    whose = ("; it was started by hand and its title names no pull request, so it may be "
+    whose = ("; no push started it and its title names no pull request, so it may be "
              "for another" if run["event"] == "workflow_dispatch" and titled(run) is None else "")
     waited = _minutes(run.get("run_started_at") or run["created_at"], now, ident)
     late = run["status"] == "queued" and waited > NEVER_STARTED_AFTER
