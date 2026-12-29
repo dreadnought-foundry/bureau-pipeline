@@ -41,9 +41,14 @@ if args[:1] == ["api"] and any("/actions/workflows/" in a or a.endswith("/jobs?p
     if any("/actions/workflows/" in a and "/actions/workflows/qa-review.yml/" not in a
            for a in args):
         fail("gh: Not Found (HTTP 404)")
+    minutes = 45 if how in ("never started", "long wait") else 10
     then = (datetime.datetime.now(datetime.timezone.utc)
-            - datetime.timedelta(minutes=10, seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            - datetime.timedelta(minutes=minutes, seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
     if any(a.endswith("/jobs?per_page=100") for a in args):
+        if how == "never started":
+            emit({"total_count": 0, "jobs": []})
+        if how == "long wait":
+            emit({"total_count": 1, "jobs": [{"status": "queued", "started_at": then}]})
         emit({"total_count": 1, "jobs": [{"status": "in_progress", "started_at": then}]})
     runs = [] if how == "none" else [{
         "id": 77, "event": "pull_request", "created_at": then, "run_started_at": then,
@@ -56,7 +61,7 @@ ANCHOR = 'if args[:2] == ["pr", "merge"]:\n'
 assert ANCHOR in WORLD_STUB
 STUB = WORLD_STUB.replace(ANCHOR, REVIEWS + ANCHOR, 1)
 
-HOLDS = ("running", "waiting", "unread")
+HOLDS = ("running", "waiting", "long wait", "unread")
 
 
 @pytest.fixture
@@ -106,6 +111,13 @@ def test_with_no_review_the_branch_is_updated_as_before(case, place, declaration
 
 
 @PLACES
+def test_a_review_github_never_started_holds_nothing_and_is_named(case, place):
+    _made, ev = place(case, "never started")
+    assert len(ev.updates) == 1, ev.explain()
+    assert "passed over: GitHub never started the review in run 77" in ev.proc.stderr, ev.explain()
+
+
+@PLACES
 def test_the_question_comes_right_before_the_update(case, place):
     _made, ev = place(case, "none")
     asked = ev.index(lambda c: "/actions/workflows/qa-review.yml/runs" in ev.path(c))
@@ -146,7 +158,7 @@ def test_the_place_in_the_order_is_given_back(case, place, review):
     assert made.slot()["held"] is False, ev.explain()
     assert made.dispatches() == [wiring.WAKE], ev.explain()
     # The sweep hands the place on by this note, so the wait keeps its turn.
-    assert ev.posted == [merge_slot.waiting_note(H, None)], ev.explain()
+    assert ev.posted == [merge_slot.waiting_note(H, "review")], ev.explain()
 
 
 @PLACES

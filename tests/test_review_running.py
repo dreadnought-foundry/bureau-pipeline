@@ -148,6 +148,75 @@ class TestAWaitingReview:
         assert found.kind == rr.WAITING and found.run == HAND
 
 
+class TestARunGitHubNeverStarted:
+    """Queued, with no job at all. On 2026-12-07 one such run of another workflow
+    stayed that way for good and could not be canceled (DRE-9773)."""
+
+    @staticmethod
+    def no_job(run):
+        github = GitHub(run)
+        github.broken["jobs"] = json.dumps({"total_count": 0, "jobs": []})
+        return github
+
+    @pytest.mark.parametrize("run", [
+        a_run(status="queued", minutes=31), by_hand(status="queued", minutes=31),
+        by_hand(title="QA Review #168", status="queued", minutes=31)])
+    def test_after_thirty_minutes_it_no_longer_holds_and_is_named(self, run):
+        found = look(self.no_job(run))
+        assert found.kind == rr.NEVER_STARTED and not found.holds and not found.note_due
+        assert found.run == run["id"] and "31 minutes" in found.why
+
+    def test_until_then_it_holds_and_its_jobs_are_not_asked_for(self):
+        github = self.no_job(a_run(status="queued", minutes=30))
+        assert look(github).kind == rr.WAITING
+        assert not [path for path in github.asked if "/jobs" in path]
+
+    def test_the_time_counts_from_the_last_start_not_from_the_first(self):
+        run = {**a_run(status="queued", minutes=300), "run_started_at": ago(5)}
+        assert look(self.no_job(run)).kind == rr.WAITING
+
+    def test_a_job_that_waits_for_a_machine_still_holds(self):
+        assert look(GitHub(by_hand(status="queued", minutes=600))).kind == rr.WAITING
+
+    @pytest.mark.parametrize("status", ["waiting", "pending", "requested", "in_progress"])
+    def test_only_a_queued_one_is_passed_over(self, status):
+        """The others have no job yet for a reason of their own."""
+        assert look(self.no_job(a_run(status=status, minutes=600))).kind == rr.WAITING
+
+    @pytest.mark.parametrize("answer", [
+        None, "", "{}", '{"jobs": []}', '{"total_count": 1, "jobs": []}'])
+    def test_a_job_list_that_was_not_read_whole_still_holds(self, answer):
+        github = GitHub(a_run(status="queued", minutes=600))
+        github.broken["jobs"] = answer
+        found = look(github)
+        assert found.kind == rr.UNREAD and found.holds
+
+    def test_it_does_not_hide_a_live_one(self):
+        github = GitHub(a_run(7, status="queued", minutes=600), by_hand(minutes=5))
+
+        def read(argv):
+            if "/runs/7/jobs" in argv[-1]:
+                return json.dumps({"total_count": 0, "jobs": []})
+            return github(argv)
+
+        found = look(read)
+        assert found.kind == rr.RUNNING and found.run == HAND
+
+
+@pytest.mark.parametrize("kind, line, said", [
+    ("CLEAR", "go", ""), ("HUNG", "go", "passed over: the words"),
+    ("NEVER_STARTED", "go", "passed over: the words"), ("WAITING", "wait: the words", "")])
+def test_the_shell_gets_one_line_and_the_log_names_what_was_passed_over(
+        kind, line, said, monkeypatch, capsys):
+    kind = getattr(rr, kind)
+    monkeypatch.setattr(rr, "look", lambda *a, **kw: rr.Look(kind, said and "the words" or (
+        "the words" if kind == rr.WAITING else "")))
+    assert rr.main(["--repo", REPO, "--workflow", WORKFLOW, "--number", "168",
+                    "--branch", BRANCH, "--head", HEAD]) == 0
+    got = capsys.readouterr()
+    assert got.out == f"{line}\n" and got.err.strip() == said
+
+
 class TestWhatCannotBeRead:
     @pytest.mark.parametrize("read", ["day", "head", "jobs"])
     @pytest.mark.parametrize("answer", [None, "", "<html>", "{}", "[]"])

@@ -744,6 +744,15 @@ class TestWaitingNote:
             "be read after the slot was claimed")
         assert line == merge_slot.waiting_note(H, None)
 
+    def test_a_review_goes_first(self):
+        """DRE-14311: the slot was given back for a review, and `main` was read."""
+        line = _one_line("waiting-note", "--head", H, "--holder", "review")
+        assert line == (
+            f"⏳ Merge gate: waiting for the merge slot @{H} — a review of this "
+            "pull request goes first")
+        assert line == merge_slot.waiting_note(H, "review")
+        assert merge_slot.waiting_head(line) == H
+
     def test_the_marker_is_the_opener_up_to_the_head(self):
         assert merge_slot.WAITING_OPENER == (
             "⏳ Merge gate: waiting for the merge slot @")

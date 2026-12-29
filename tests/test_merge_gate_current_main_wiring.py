@@ -1029,7 +1029,8 @@ def off_run(test, script, declaration, stage, main, path):
 def without_the_review_look(calls):
     """The records are older than the question whether a review is running, which only
     reads (DRE-14311, test_merge_gate_asks_before_an_update.py)."""
-    return [c for c in calls if not any("/actions/workflows/" in a for a in c)]
+    return [c for c in calls if not any(f"/actions/workflows/qa-review.yml/runs?{key}=" in a
+                                        for a in c for key in ("created", "head_sha"))]
 
 
 def off_key(declaration, stage, main, path):
