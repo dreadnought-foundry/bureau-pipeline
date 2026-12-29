@@ -7101,14 +7101,21 @@ def _review_nudge_draft_index(bodies: list[str], head: str) -> int:
 #: Green Light, where marking it ready IS that decision.
 HELD_BRANCH_DRAFT_OPENING = "OPENED AS A DRAFT BY THE SWEEP"
 
-#: The pull request's body and every `ConvertToDraftEvent`'s actor, in one read.
-#: A pull request converted to draft more than a page's worth of times is not
-#: read as whole (`hasNextPage`), and so is never an orphan.
+#: The pull request label that says a draft waits on purpose (DRE-14328).
+DRAFT_WAITS_LABEL = "on-hold"
+
+#: The pull request's body, its labels and every `ConvertToDraftEvent`'s actor, in
+#: one read. More of either than one page holds is not read as whole
+#: (`hasNextPage`), and so is never an orphan.
 _DRAFT_TIMELINE_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       body
+      labels(first: 100) {
+        pageInfo { hasNextPage }
+        nodes { name }
+      }
       timelineItems(itemTypes: [CONVERT_TO_DRAFT_EVENT], first: 100) {
         pageInfo { hasNextPage }
         nodes { ... on ConvertToDraftEvent { actor { login } } }
@@ -7151,9 +7158,22 @@ def orphan_draft_already_picked_up(card: dict, number: int | None) -> bool:
     return any(line.search(body) for body in card_comment_bodies(card))
 
 
-def _draft_body_and_converters(number: int) -> tuple[str, list[str | None]]:
-    """The pull request's body and the login of every actor that converted it
-    to draft (None for an actor GitHub no longer names). Raises
+def _draft_labels(number: int, pull: dict) -> set[str]:
+    """The names of the pull request's labels, in lower case. Raises
+    ReconcileReadError unless GitHub answered all of them."""
+    labels = pull.get("labels")
+    if (isinstance(labels, dict) and isinstance(labels.get("nodes"), list)
+            and (labels.get("pageInfo") or {}).get("hasNextPage") is False):
+        names = [(node or {}).get("name") for node in labels["nodes"]]
+        if all(isinstance(name, str) for name in names):
+            return {name.lower() for name in names}
+    raise ReconcileReadError(f"PR #{number}'s labels could not be read whole")
+
+
+def _draft_body_converters_and_labels(
+        number: int) -> tuple[str, list[str | None], set[str]]:
+    """The pull request's body, the login of every actor that converted it to
+    draft (None for an actor GitHub no longer names) and its labels. Raises
     ReconcileReadError when the answer cannot be read whole."""
     owner, _, name = REPO.partition("/")
     out = gh_read("api", "graphql", "-f", f"query={_DRAFT_TIMELINE_QUERY}",
@@ -7173,13 +7193,14 @@ def _draft_body_and_converters(number: int) -> tuple[str, list[str | None]]:
             raise TypeError(f"nodes is {type(nodes).__name__}, not a list")
         actors = [((node or {}).get("actor") or {}).get("login") for node in nodes]
         body = pull.get("body") or ""
+        labels = _draft_labels(number, pull)
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         # Every read of the answer sits inside this one guard: a connection
         # GitHub answered null, or any other shape, refuses this card rather
         # than ending the sweep for every card.
         raise ReconcileReadError(
             f"PR #{number}'s timeline answered an unreadable shape ({e})") from e
-    return body, actors
+    return body, actors, labels
 
 
 def held_for_a_check(card: dict) -> bool | None:
@@ -7238,6 +7259,7 @@ def orphan_draft_refusal(card: dict, pr: dict) -> str:
     back from a critic that has started) nor an open `🔬 proof-waiting` hold, nor this pull request's
     own `orphan-draft-ready` line, so a draft is picked up once and a second
     trip to draft keeps the ordinary note; no person converted it to draft;
+    it doesn't carry `DRAFT_WAITS_LABEL` (DRE-14328, read live);
     and it is not the sweep's held-branch draft. The cheap tests go
     first, so a person's draft costs no request. Every read that fails is a
     refusal, and is recorded on `_read_failures`."""
@@ -7287,10 +7309,12 @@ def orphan_draft_refusal(card: dict, pr: dict) -> str:
     if refusal:
         return refusal
     try:
-        body, converters = _draft_body_and_converters(number)
+        body, converters, pr_labels = _draft_body_converters_and_labels(number)
     except ReconcileReadError as e:
         _read_failures.append(f"{ident} orphan-draft timeline: {e}")
-        return f"its timeline could not be read ({e})"
+        return f"its timeline and labels could not be read ({e})"
+    if DRAFT_WAITS_LABEL in pr_labels:
+        return f"it carries '{DRAFT_WAITS_LABEL}', so it waits on purpose"
     people = [who for who in converters if not is_worker_pool_login(who)]
     if people:
         return f"a person ({people[0] or 'an unnamed account'}) converted it to draft"
