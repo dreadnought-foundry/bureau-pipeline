@@ -483,9 +483,14 @@ error, the script may leave
 ```
 
 `cause` is one line of plain words, cut at 200 characters. `version`, the
-version that was tried, is optional. The file never holds log text, a secret
-or a person's or customer's name, because its line is shown in Slack. With no
-file, or a `cause` that is not one plain line, the post says "The cause isn't known yet."
+version that was tried, is optional. Write each cause as a fixed sentence in
+the script, never as a command's output. The file never holds log text, a key
+or a password, an account number, an email address, or a person's or
+customer's name, because its line is shown in Slack. The post checks for all
+of these but the names, which have no shape to look for (DRE-14581): a cause
+that looks like it holds one is held back, and so is one with nine digits or
+more in a row, a full commit or a run's number included. With no file, a cause
+that was held back, or a `cause` that is not one plain line, the post says "The cause isn't known yet."
 and shows nothing of the file. A script that ended well without a good version
 tag gets a line saying that the release ran and may be live. The second
 failure in a row also says that automatic releases of that part have stopped
@@ -493,6 +498,12 @@ until someone starts one by hand. A release that never started, the refusals
 after that stop, and a rollback by hand post nothing. A surface that declares
 no `kind`, or whose webhook the stub does not pass, gets no post, and no post
 changes what the release itself answered.
+
+**A release that is cut off says so too (DRE-14581).** When the release job
+runs out of its time, is canceled, or is killed while the surface's script is
+running, the line says that the release was cut off and that it isn't known
+how far it got, and shows no cause. A job stopped before its script started
+posts nothing, and neither does a machine that disappears with the job.
 
 **The worker App pair is optional too, and it is what lets a tag cover a
 workflow change (DRE-5949).** `BUREAU_APP_ID` and `BUREAU_APP_PRIVATE_KEY` are

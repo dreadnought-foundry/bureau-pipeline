@@ -47,6 +47,15 @@ cause that isn't known yet, and nothing of the file or the log is shown. The
 line never says what state the surface is in: the train does not know, and
 only the script's cause may say it.
 
+A cause or a version that looks like it holds a key, an account number or an
+email address is held back (`may_be_private`, DRE-14581): the line says the
+cause isn't known yet, and the log says only that it was held back.
+
+A release that was cut off while its script was running gets a line that says
+so (DRE-14581). The train leaves the same hand-off, with `started`, just before
+it runs the script and takes it away once the script has ended, so finding it
+here means that nobody knows how far the release got.
+
 THE SUMMARY LINE (DRE-12132)
 ----------------------------
 The second line of every post is one plain `Summary:` line, built only from
@@ -84,6 +93,8 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+import secret_shapes
 
 #: Opens every line this script prints.
 TAG = "release-slack"
@@ -131,6 +142,8 @@ MOST_TITLE = 600
 MOST_FACT = 200
 #: The most characters of a script's own cause a failed release's line shows.
 MOST_CAUSE = 200
+#: The longest cause or version the check for private things reads at all.
+LONGEST_CHECKED = 5_000
 #: The longest a post can be, escaping included: Slack cuts a longer one
 #: itself, link and all. The limits above keep every post under it.
 MOST_POST = 40_000
@@ -152,6 +165,36 @@ RELEASES_STOPPED = ("Automatic releases of this part have stopped until "
                     "someone starts one by hand.")
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
+
+#: A date or a time of day, taken out before the digits are counted, so that
+#: "2026-12-29 18:02:30" is no account number.
+_DATE_OR_TIME = re.compile(
+    r"(?<!\d)(?:\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
+    r"|(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)(?!\d)")
+
+#: What a cause must not hold, beside the shared key shapes
+#: (`secret_shapes.SHAPES`). Wide on purpose: a cause held back by mistake
+#: costs one reading of the run's log, and one let through is in Slack.
+_PRIVATE = (
+    # An account, card or phone number: nine digits or more, in one piece or
+    # in groups with one space, dot or dash between them.
+    re.compile(r"\d(?:[\s._\u2010-\u2015\u2212-]?\d){8,}"),
+    # A cloud resource's name, which holds the account's number.
+    re.compile(r"\barn:", re.I),
+    # An email address, and an address with a sign-in in it.
+    re.compile(r"\S@[^\s@]+\.[^\W\d_]{2,}"),
+    re.compile(r"://[^\s/]*@"),
+    # A Slack webhook's address is itself the key.
+    re.compile(r"hooks\.slack\.com", re.I),
+    # A value named as a secret: `password=…`, `"token": "…"`.
+    re.compile(r"(?:pass(?:word|wd|phrase)|secret|token|credentials?"
+               r"|authorization|key)[\"']?\s*[:=]\s*\S", re.I),
+    # A key of a shape nobody listed: a long run of letters and digits, or a
+    # longer alphabet's with small and capital letters and a digit in it.
+    re.compile(r"(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z0-9]{20,}"),
+    re.compile(r"(?=[\w+/=-]*[a-z])(?=[\w+/=-]*[A-Z])(?=[\w+/=-]*\d)"
+               r"[\w+/=-]{20,}"),
+)
 
 
 def handoff_path(runner_temp, surface: str) -> Path:
@@ -186,6 +229,21 @@ def _one_line(value) -> str:
     plain = all(unicodedata.category(c)[0] != "C"
                 and unicodedata.category(c) not in ("Zl", "Zp") for c in text)
     return text if plain else ""
+
+
+def may_be_private(text: str) -> bool:
+    """Whether `text` looks like it holds a key, an account number or an email
+    address (DRE-14581). A person's or a customer's name has no shape: keeping
+    those out stays with whoever writes the script. A text far too long for a
+    cause is not searched: it is some command's output, and is held back."""
+    if len(text) > LONGEST_CHECKED:
+        return True
+    plain = unicodedata.normalize("NFKC", text)
+    counted = _DATE_OR_TIME.sub(" | ", plain)
+    digits, *others = _PRIVATE
+    return (bool(digits.search(counted))
+            or any(shape.search(plain) for shape in others)
+            or any(shape.search(plain) for shape in secret_shapes.SHAPES.values()))
 
 
 def read_failure(path: Path) -> tuple:
@@ -347,7 +405,11 @@ def failure_message(handoff: dict, cause: str = "", version: str = "") -> str:
     tried, and the version only when the script wrote it; what state the
     surface is in is never said here."""
     part = f"{_fact(handoff.get('product'))} {_fact(handoff.get('surface'))}"
-    if handoff.get("ran") is True:
+    if handoff.get("started") is True:
+        said = [f"{part}: the release was cut off at commit "
+                f"{_fact(handoff.get('commit'))}, so it isn't known how far it "
+                f"got."]
+    elif handoff.get("ran") is True:
         said = [f"{part}: the release ran, but its version tag is missing or "
                 f"wrong, so it may be live."]
     else:
@@ -441,9 +503,20 @@ def run(surface: str, environ, out=print) -> None:
             f"address — {surface} is not posted")
         return
     report = None
-    if failed:
+    if failed and handoff.get("started") is True:
+        # Whatever the script wrote was for another ending than this one.
+        what = "cut-off release"
+        text = failure_message(handoff)
+    elif failed:
         what = "failed release"
         cause, version, why = read_failure(failure_path(temp, surface))
+        if may_be_private(cause):
+            cause, why = "", ("held back: its cause may hold a key, an account "
+                              "number or an email address")
+        if may_be_private(version):
+            version = ""
+            out(f"{TAG}: {surface}'s version was held back: it may hold a key, "
+                f"an account number or an email address")
         if why:
             out(f"{TAG}: {surface}'s {FAILURE_NAME} is {why} — posted without "
                 f"a cause")
