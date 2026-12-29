@@ -262,6 +262,17 @@ class _NoneCarried:
         return None
 
 
+def _no_review_running(monkeypatch) -> None:
+    """The sweep asks GitHub whether a review of a pull request is waiting or
+    running before it starts one or updates the branch (DRE-14286). For the
+    suites that are not about it, none is, at no request.
+    `tests/test_review_running_sweep.py` says what is in the slot."""
+    reconcile = sys.modules.get("reconcile")
+    if getattr(reconcile, "_review_look", None) is not None:
+        clear = reconcile.review_running.Look(reconcile.review_running.CLEAR)
+        monkeypatch.setattr(reconcile, "_review_look", lambda _pr: clear)
+
+
 def _nothing_merged_unread(monkeypatch) -> None:
     """The sweep asks GitHub for the pull requests that merged while a card of theirs
     couldn't be read (DRE-11687). For the suites that run a whole `reconcile.main()`
@@ -525,6 +536,7 @@ def fresh_sweep_board(monkeypatch, tmp_path_factory, _empty_aws_files, request):
     _closed_by_nobody(monkeypatch)
     _joined_by_none(monkeypatch)
     _nothing_merged_unread(monkeypatch)
+    _no_review_running(monkeypatch)
     _auto_start_switch_off(monkeypatch, tmp_path_factory)
     _the_cap_of_fifteen(monkeypatch, tmp_path_factory, request)
     _reset_sweep_board()
