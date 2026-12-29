@@ -938,9 +938,9 @@ def test_the_post_step_never_fails_or_holds_the_release():
     # in the workflows must hold the read door's whole job budget twice over
     # (tests/test_read_door_ask_again.py). The post itself gives up at 10s.
     assert step["timeout-minutes"] == 5
-    # After a failed `Run the surface` too, for the failed release's own line
-    # (DRE-14455, tests/test_release_slack_failure.py).
-    assert step["if"] == "${{ !cancelled() }}"
+    # After a failed `Run the surface` and a stopped job too, for the line each
+    # of them gets (tests/test_release_slack_failure.py and _guard.py).
+    assert step["if"] == "always()"
 
 
 def test_the_post_step_runs_the_script_with_the_surface_through_env():

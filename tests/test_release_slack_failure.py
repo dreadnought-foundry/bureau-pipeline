@@ -148,8 +148,11 @@ class Lap:
         _git(self.repo, "commit", "-qm", "the caller declares itself")
 
     def finished(self, tag="app/v1"):
-        """An earlier release that ended well, and a commit after it."""
-        _git(self.repo, "tag", "-a", tag, "-m", "released", "HEAD")
+        """An earlier release that ended well, and a commit after it. Its tag
+        is dated in the past: two tags cut in one second have no newest."""
+        with self.monkeypatch.context() as earlier:
+            earlier.setenv("GIT_COMMITTER_DATE", "2026-07-15T09:00:00-07:00")
+            _git(self.repo, "tag", "-a", tag, "-m", "released", "HEAD")
         (self.repo / "app" / "main.txt").write_text("next\n")
         _git(self.repo, "add", "-A")
         _git(self.repo, "commit", "-qm", "a change to release")
@@ -485,7 +488,7 @@ def _release_steps():
 def test_the_post_step_also_runs_after_a_failed_release():
     (step,) = [s for s in _release_steps()
                if s.get("name") == "Post the release to Slack"]
-    assert step["if"] == "${{ !cancelled() }}"
+    assert step["if"] == "always()"
     assert step["continue-on-error"] is True
     # The release's own step keeps its result: nothing makes it forgiving.
     (surface,) = [s for s in _release_steps()
