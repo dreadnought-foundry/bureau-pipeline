@@ -588,7 +588,7 @@ class TestAPersonsDraftIsNeverTouched:
             "nodes": ["not a node"]}}}}},
     ])
     def test_a_timeline_of_the_wrong_shape_is_refused_not_a_crash(self, payload):
-        # `_draft_body_and_converters` promises ReconcileReadError for any
+        # `_draft_body_converters_and_labels` promises ReconcileReadError for any
         # answer it cannot read whole; an AttributeError would end the sweep
         # for every card instead of refusing this one.
         world = _case_1()
