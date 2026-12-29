@@ -5,14 +5,18 @@ A private fix says on GitHub only "Security fix, details in chat". Its tester
 and its reviewer still read everything, and the merge gate still decides on
 their verdicts, but their comments, their copies on the card and the medic's
 words name what they found. So on a private fix each of them says the verdict,
-one fixed sentence and a link to the run, and nothing else.
+one fixed sentence and a link to the run, and nothing else. What the check found goes on
+the card (DRE-13906, `tell_card`), where no run of ours reads it back.
 
 THIS FILE IS THE ONE PLACE THAT HOLDS THE RULE. Everything else asks it:
 
   * `qa-review.yml` and `verify.yml` settle the question once, early
     (`settle`), and hand the answer to every step after it as PRIVATE_CASE;
   * `post_verdict.sh` and the tester's posting step ask once more just before
-    they post, then `shorten` the comment and skip the card's copy. A status the
+    they post, put what was found on the card, then `shorten` the comment. When the
+    card doesn't take it, no verdict is posted and the check goes red (`unwritten`),
+    and the merge step merges nothing until a newer verdict (`told`). When the card or
+    the pull request can't be read, there is no verdict either. A status the
     pipeline wrote itself ("could not run") holds no findings and stays whole,
     because the sweep reads the cause off it;
   * `check_critic_result.py` and `verdict_evidence.py` keep the review's own
@@ -22,13 +26,15 @@ THIS FILE IS THE ONE PLACE THAT HOLDS THE RULE. Everything else asks it:
     words, `agent-fix.yml` doesn't start, and the sweep sends no fixer. While the
     pull request is open, the sweep keeps one open card for it, and a note on the
     pull request names each version;
-  * the sweep asks once per commit for a red review that couldn't read the card
-    or the pull request (`unread`, `reread_note`);
+  * the sweep starts a review without a verdict again, once per commit, as it does
+    after any crash. A red verdict from before that rule which couldn't read the card
+    or the pull request is asked for once too (`unread`, `reread_note`);
   * `medic.yml` puts fixed words in place of the diagnosis (`quiet-medic`).
 
 docs/private-fixes.md says what the person who opens one does.
 
-WHICH PULL REQUEST. The words count in the title, in the text, or on the card,
+WHICH PULL REQUEST. The card's label `private-fix` counts (DRE-13906), and so do
+the words. They count in the title, in the text, or on the card,
 in any capitals and with any punctuation between them: somebody who forgets
 them in one place has usually written them in another. When one of the three
 can't be read, the answer is "can't tell", and that is treated like a private
@@ -53,6 +59,7 @@ import re
 import shutil
 import subprocess  # nosec B404 - fixed-arg calls to the gh CLI only
 import sys
+import tempfile
 import time
 import urllib.parse
 from pathlib import Path
@@ -60,12 +67,20 @@ from typing import Any, Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import private_finding  # noqa: E402
+
 ORDINARY = "no"
 PRIVATE = "private"
 CARD_UNREAD = "card-unread"
 PULL_UNREAD = "pull-unread"
 CARD_MISSING = "card-missing"
 RUN_UNNAMED = "run-unnamed"
+#: Of a comment, never of a pull request: the card didn't take what was found.
+CARD_UNWRITTEN = "card-unwritten"
+#: The card's label that says it is a private fix.
+LABEL = "private-fix"
+#: The most characters of a finding in one comment, well under what Linear takes.
+CARD_PART = 30_000
 CASES = (ORDINARY, PRIVATE, CARD_UNREAD, PULL_UNREAD, CARD_MISSING, RUN_UNNAMED)
 
 #: What `read_card` answers when Linear says there is no such card. It is an
@@ -84,11 +99,12 @@ WAITS = (10, 20, 30, 60)
 _WORDS = re.compile(r"security[\W_]+fix[\W_]+details[\W_]+in[\W_]+chat", re.I)
 _CARD = re.compile(r"DRE-[0-9]+", re.I)
 
-_PASSED = "Private fix. Details are in chat."
-_NOT_PASSED = ("Private fix. The check didn't pass. The run is linked here, but it doesn't "
-               "show the reason. Run the same check on your own Mac. {run}")
-_NO_VERDICT = ("Private fix. The check didn't finish, so there is no verdict. "
-               "Run the review again. {run}")
+_PASSED = "Private fix. What the check found is on the card."
+_NOT_PASSED = "Private fix. The check didn't pass. The reason is on the card. {run}"
+_NO_VERDICT = ("Private fix. The check didn't finish, so there is no verdict. The reason is "
+               "on the card. Run the review again. {run}")
+_UNWRITTEN = ("Private fix. What the check found couldn't be written on the card, so there is "
+              "no verdict. Run the check again. {run}")
 #: The hidden line under a shortened comment's first line. Every reader goes by it
 #: and never by the sentence, which any review may quote (`mark_of`).
 _MARK = "<!-- private-fix-comment: {case} -->"
@@ -145,6 +161,8 @@ def _card_case(card: dict | None) -> str:
         return CARD_MISSING
     if not isinstance(card, dict) or "title" not in card or "description" not in card:
         return CARD_UNREAD
+    if LABEL in (card.get("labels") or []):
+        return PRIVATE
     words = f"{card['title'] or ''}\n\n{card['description'] or ''}"
     return PRIVATE if says_so(words) else ORDINARY
 
@@ -258,15 +276,14 @@ def _snapshot(path: str) -> dict | None:
     return taken if taken is not None and "title" in taken else None
 
 
-def once_more(settled: str, repo: str, pr: str, card: str) -> str:
+def once_more(settled: str, repo: str, pr: str, card: str, *, patient: bool = True) -> str:
     """The answer just before a comment is posted, which can be an hour after it
-    was settled. Words added in the meantime count, and an outage that is over
-    gives an ordinary pull request its findings. An outage that began in the
-    meantime doesn't take them away again."""
+    was settled. What was added in the meantime counts, and an outage that is over
+    gives an ordinary pull request its findings. What can't be read by then, after
+    about two minutes of tries, is "can't tell", whatever the answer was before."""
     if settled == PRIVATE:
         return PRIVATE
-    now = case_of(repo, pr, card)
-    return settled if settled == ORDINARY and now != PRIVATE else now
+    return case_of(repo, pr, card, patient=patient)
 
 
 def decide_run(repo: str, *, event: str, branch: str, default: str, sha: str, card: str,
@@ -429,7 +446,7 @@ def mark_of(body: str | None) -> str:
     reviewing robot's alone."""
     lines = (body or "").splitlines()
     found = _MARKED.fullmatch(lines[2]) if len(lines) > 2 and not lines[1] else None
-    return found.group(1) if found and found.group(1) in CASES[1:] else ""
+    return found.group(1) if found and found.group(1) in (*CASES[1:], CARD_UNWRITTEN) else ""
 
 
 def unread(body: str | None) -> bool:
@@ -446,6 +463,69 @@ def findings_withheld(body: str | None) -> bool:
 def is_short(body: str | None) -> bool:
     """Is this a comment `shorten` wrote, for whichever reason?"""
     return bool(mark_of(body))
+
+
+def tell_card(card: str, found: str) -> bool:
+    """Put what the check found on the card. True only when every part of it is there.
+
+    The words go through a file and never through the log: whatever the comment command
+    says is kept back, because a refusal can quote what it was given."""
+    if not card or not found.strip():
+        return False
+    pieces = [found[i:i + CARD_PART] for i in range(0, len(found), CARD_PART)]
+    here = Path(__file__).resolve().parent
+    for n, piece in enumerate(pieces, 1):
+        with tempfile.TemporaryDirectory() as held:
+            body = Path(held) / "found.md"
+            body.write_text(private_finding.note(piece, n, len(pieces)), encoding="utf-8")
+            try:
+                done = subprocess.run(  # nosec B603 - fixed arguments
+                    [sys.executable, str(here / "linear_ops.py"), "comment", card,
+                     f"--body-file={body}"], capture_output=True, text=True, timeout=120)
+            except (OSError, subprocess.SubprocessError) as e:
+                print(f"private-fix: {card} wasn't told ({type(e).__name__})", file=sys.stderr)
+                return False
+        # A card that takes no more comments ends the command with 0 and no such line.
+        if done.returncode or f"commented on {card}" not in done.stdout:
+            print(f"private-fix: {card} didn't take what the check found "
+                  f"(exit {done.returncode})", file=sys.stderr)
+            return False
+    print(f"private-fix: what the check found is on {card}", file=sys.stderr)
+    return True
+
+
+def unwritten(by: str, run: str, case: str = CARD_UNWRITTEN) -> str:
+    """The comment when what was found can be shown nowhere: no verdict, and why. The
+    card didn't take it, or the card or the pull request couldn't be read."""
+    badge, name, _, what = _KINDS[by]
+    why = _UNREAD[case] + _UNREAD_REST if case in _UNREAD else _UNWRITTEN
+    again = "re-review" if by == "critic" else "re-verify"
+    if case in (CARD_UNREAD, CARD_UNWRITTEN):
+        why = "Waiting for Linear, this isn't a fault in the change. " + why
+    return (f"{badge} {name} could not run (infra error) — {again} needed, this is NOT a "
+            f"{what} rejection.\n\n{_MARK.format(case=case)}\n\n"
+            f"{why.format(run=run).rstrip()}\n")
+
+
+def told(comments: Any, author: str) -> bool:
+    """May this pull request merge, as far as its card goes? No while the newest answer of
+    either check, by `author`, is one its card didn't take. A crash is no answer, and neither
+    is a check that couldn't read the card. `comments` are GitHub's, as pages or as one list."""
+    import merge_gate
+
+    newest: dict[str, str] = {}
+    rows = [c for page in comments for c in (page if isinstance(page, list) else [page])]
+    for row in rows:
+        body = row.get("body") or ""
+        if (row.get("user") or {}).get("login") != author:
+            continue
+        line = body.splitlines()[0] if body.strip() else ""
+        for by, (_, name, words, _what) in _KINDS.items():
+            if merge_gate.opens_with_marker(line, name) and (
+                    merge_gate.verdict_token(line, name) in words
+                    or mark_of(body) and not unread(body)):
+                newest[by] = body
+    return all(mark_of(body) != CARD_UNWRITTEN for body in newest.values())
 
 
 def reread_note(sha: str) -> str:
@@ -558,6 +638,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--whole", action="store_true",
                    help="the pipeline wrote this status itself: say the case, keep the text")
     mode("withheld", "--file", file=True)
+    mode("told", "--comments-file", "--author", comments_file=True, author=True)
     mode("quiet-medic", "--repo", "--event", "--branch", "--default-branch", "--sha", "--card",
          "--workflow", "--title", "--log", "--run-url", "--words", "--report", "--question", "--choices",
          "--github-output", repo=True, words=True, report=True, question=True, choices=True)
@@ -569,9 +650,13 @@ def main(argv: list[str]) -> int:
     if args.mode == "withheld":
         print("true" if findings_withheld(Path(args.file).read_text(encoding="utf-8")) else "false")
         return 0
+    if args.mode == "told":
+        comments = json.loads(Path(args.comments_file).read_text(encoding="utf-8"))
+        print(f"told={'yes' if told(comments, args.author) else 'no'}")
+        return 0
     if args.mode == "shorten":
         settled = settled_case({} if args.settled is None else {CASE_ENV: args.settled})
-        case = once_more(settled, args.repo, args.pr, args.card)
+        case = once_more(settled, args.repo, args.pr, args.card, patient=not args.whole)
         path = Path(args.file)
         if case == ORDINARY:
             said = path.read_bytes().decode("utf-8", errors="surrogateescape")
@@ -580,8 +665,11 @@ def main(argv: list[str]) -> int:
                 path.write_bytes(said.replace(was, f"`{was}`", 1).encode("utf-8", errors="surrogateescape"))
         elif not args.whole:
             body = path.read_text(encoding="utf-8", errors="replace")
-            path.write_text(shorten(body, case, args.run_url,
-                                    lambda: read_change(args.repo, args.pr), by=args.by), encoding="utf-8")
+            short = unwritten(args.by, args.run_url, case) if case in _UNREAD else shorten(
+                body, case, args.run_url, lambda: read_change(args.repo, args.pr), by=args.by)
+            if case == PRIVATE and not tell_card(args.card, body):
+                case, short = CARD_UNWRITTEN, unwritten(args.by, args.run_url)
+            path.write_text(short, encoding="utf-8")
         return _say(case)
 
     kept, files = Path(args.words), (Path(args.report), Path(args.question), Path(args.choices))

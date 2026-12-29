@@ -116,6 +116,7 @@ it and that refusal never fires now. Get it right and the gate is a no-op.
   While Linear can't be read, a live project merges only what a person has checked since the
   label was seen; a prelaunch one goes on unless the
   label was seen before or the change deletes something, and the sweep looks at the card afterward.
+  A pull request whose review couldn't put its result on the card waits in every project.
 
 ## Lifecycle — build by default; escalate by exception (DRE-1655)
 A card flows `Queued → In Progress → In Review → Done`, **unattended** — one

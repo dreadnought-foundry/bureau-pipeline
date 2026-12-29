@@ -120,7 +120,7 @@ def _says_not_serious(verdict: str) -> bool:
 
 
 def decide(real: bool, verdict: str, too_large: str = "",
-           held: bool = False, serious: str = "") -> tuple[str, str, str]:
+           held: bool = False, serious: str = "", held_by: str = "") -> tuple[str, str, str]:
     """(conclusion, title, summary) for the head-bound check.
 
     `real` is check_critic_result.py's answer to "did a genuine review
@@ -137,7 +137,9 @@ def decide(real: bool, verdict: str, too_large: str = "",
     `held` (DRE-8170) is true when the name guard held the critic's
     comment. The verdict file still carries what the critic composed, but
     the pull request was told no verdict stands on this head, so the check
-    says the same and fails closed — never the composed APPROVE.
+    says the same and fails closed — never the composed APPROVE. `held_by`
+    is `card` when the result could be shown neither here nor on the card
+    (DRE-13906), and the name guard isn't blamed for it.
 
     `serious` (DRE-13702) is the word `post_verdict.sh` posted, empty when it
     posted none. A request for changes is neutral instead of red only when the
@@ -153,6 +155,15 @@ def decide(real: bool, verdict: str, too_large: str = "",
             "a code rejection. Split it into smaller pull requests — each "
             "one independently reviewable — and every part gets a full "
             "review.",
+        )
+    if held and held_by == "card":
+        return (
+            "failure",
+            "Waiting to show the review's result — no verdict yet",
+            "The review ran, but its result could be shown neither here nor on "
+            "the card, so no verdict stands on this commit. The review's comment "
+            "says which read or write failed. This is NOT a code rejection. Run "
+            "the review again.",
         )
     if held:
         return (
@@ -279,9 +290,9 @@ def detail_body(*, sha: str, summary: str, run_url: str, event: str,
 def publish(*, repo: str, sha: str, real: bool, verdict: str,
             run_url: str, event: str, carried_from: str = "",
             too_large: str = "", held: bool = False,
-            serious: str = "") -> int:
+            serious: str = "", held_by: str = "") -> int:
     """Create or update the head-bound check. 0 on success."""
-    conclusion, title, summary = decide(real, verdict, too_large, held, serious)
+    conclusion, title, summary = decide(real, verdict, too_large, held, serious, held_by)
     detail = detail_body(sha=sha, summary=summary, run_url=run_url,
                          event=event, carried_from=carried_from)
     payload = json.dumps({
@@ -343,6 +354,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--held", default="",
                     help="`true` when the name guard held the critic's "
                          "comment (DRE-8170) — the check fails closed")
+    ap.add_argument("--held-by", default="",
+                    help="`card` when the result could be shown nowhere "
+                         "(DRE-13906); empty for the name guard")
     ap.add_argument("--serious", default="",
                     help="the `serious:` word that was posted (DRE-13702); "
                          "only `no` makes a request for changes neutral")
@@ -363,6 +377,7 @@ def main(argv: list[str]) -> int:
         too_large=args.too_large,
         held=args.held.strip().lower() == "true",
         serious=args.serious,
+        held_by=args.held_by.strip(),
     )
 
 

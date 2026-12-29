@@ -75,7 +75,8 @@ set -e
 # left alone. The card's copy is built from the same file, after the seam.
 # A held comment also writes `held=true` to the step's outputs, which the
 # "Publish review check" step hands to publish_review_check.py, so the
-# head's check fails closed instead of reporting the composed verdict.
+# head's check fails closed instead of reporting the composed verdict. A result
+# that could be shown nowhere (DRE-13906) writes `held_by=card` beside it.
 #
 # The comment is posted with `gh pr comment`, tried four times, because the
 # merge gate reads it. When the pull request has a card, the same text plus
@@ -557,9 +558,10 @@ if [ "${NAME_GUARD_LIVE:-}" = "true" ]; then
   fi
 fi
 # A private fix (DRE-13620): the comment keeps its verdict and one fixed
-# sentence, and the card gets no copy. A status composed above without a
-# reviewer's words stays whole. If the script can't say, nothing the reviewer
-# wrote is posted. PRIVATE_CASE is not set by a workflow from before the rule.
+# sentence, and the script puts what was found on the card (DRE-13906). When the
+# card doesn't take it, or can't be read, the comment holds no verdict and the check goes red. A
+# status composed above without a reviewer's words stays whole. If the script
+# can't say, nothing the reviewer wrote is posted. PRIVATE_CASE is not set by a workflow from before the rule.
 PRIVATE=no
 if [ -n "${PRIVATE_CASE+set}" ]; then
   WHOLE=--whole
@@ -573,9 +575,13 @@ if [ -n "${PRIVATE_CASE+set}" ]; then
       "🔎 QA Critic could not run (infra error) — re-review needed, this is NOT a code rejection." \
       "The review ran, but the pipeline couldn't tell whether its findings may be shown here, so none are. Run the review again." \
       > /tmp/qa-comment.md
-    HELD=true
-    if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "held=true" >> "$GITHUB_OUTPUT"; fi
   fi
+  # Nothing found can be shown, here or on the card: no verdict, and a red check. A
+  # status without a reviewer's words is no such case.
+  if [ -z "$WHOLE" ]; then case "$PRIVATE" in failed|card-unwritten|card-unread|pull-unread)
+    HELD=true
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then printf 'held=true\nheld_by=card\n' >> "$GITHUB_OUTPUT"; fi ;;
+  esac; fi
 fi
 # Tried four times: the merge gate reads this comment.
 POSTED=""

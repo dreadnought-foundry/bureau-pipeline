@@ -150,6 +150,17 @@ class TestVerdictDecidesTheCheck:
         assert "held at the name guard" in title.lower()
         assert "not a code rejection" in summary.lower()
 
+    def test_a_result_that_could_not_be_shown_does_not_blame_the_name_guard(self):
+        """DRE-13906: the review ran, and its result could be shown neither here
+        nor on the card. The name guard had nothing to do with it."""
+        conclusion, title, summary = prc.decide(
+            real=True, verdict=APPROVE, held=True, held_by="card",
+        )
+        assert conclusion == "failure" and "APPROVE" not in title
+        assert "name guard" not in (title + summary).lower()
+        assert "no verdict" in title and "Run the review again" in summary
+        assert "not a code rejection" in summary.lower()
+
     def test_the_held_flag_reaches_the_check_from_the_command_line(self, tmp_path):
         state = {"calls": [], "post": [], "patch": [], "lookup": "[]"}
         verdict = tmp_path / "qa-verdict.md"
@@ -347,6 +358,11 @@ class TestWorkflowWiring:
         step = _step("publish_review_check.py")
         assert step["env"].get("HELD") == "${{ steps.post.outputs.held }}"
         assert '--held "$HELD"' in step["run"]
+
+    def test_who_held_it_reaches_the_check_too(self):
+        step = _step("publish_review_check.py")
+        assert step["env"].get("HELD_BY") == "${{ steps.post.outputs.held_by }}"
+        assert '--held-by "$HELD_BY"' in step["run"]
 
     def test_it_runs_after_the_verdict_is_posted(self):
         names = [s.get("name", "") for s in _steps()]
