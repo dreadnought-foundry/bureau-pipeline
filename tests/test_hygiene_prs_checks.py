@@ -68,7 +68,81 @@ def fixture() -> dict:
     # head is already on its base branch — 0 commits ahead.
     p = next(p for p in doc["prs"][PORTICO] if p["number"] == 105)
     doc["gh"][_ahead(PORTICO, p["baseRefName"], p["headRefOid"])] = "0\n"
+    _nothing_newer(doc)
     return doc
+
+
+#: What the lane reads before a restart (DRE-14271), for the fixture's runs: the
+#: only other run is the green one that proves the flake, and no base branch
+#: ever changed. The recorded board names no times, so these are made up.
+_AT = "2026-09-30T18:00:00Z"
+
+
+class reads:
+    """The reads the look makes, written out: the replay fails without the
+    change on what the lane does, not on a name it lacks."""
+
+    @staticmethod
+    def run(repo, run_id):
+        return f"gh api repos/{repo}/actions/runs/{run_id}"
+
+    @staticmethod
+    def jobs(repo, run_id):
+        return f"gh api repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"
+
+    @staticmethod
+    def pull(repo, number):
+        return f"gh api repos/{repo}/pulls/{number}"
+
+    @staticmethod
+    def base(repo, branch):
+        return f"gh api repos/{repo}/git/matching-refs/heads/{branch} --jq .[].ref"
+
+    @staticmethod
+    def moves(repo, number):
+        return (f"gh api --paginate repos/{repo}/issues/{number}/timeline?per_page=100 --jq "
+                '.[] | select(.event == "base_ref_changed" or '
+                '.event == "automatic_base_change_succeeded") | .created_at')
+
+    @staticmethod
+    def at_head(repo, workflow, head):
+        return (f"gh api repos/{repo}/actions/workflows/{workflow}/runs"
+                f"?head_sha={head}&per_page=100")
+
+    @staticmethod
+    def by_hand(repo, workflow):
+        return (f"gh api repos/{repo}/actions/workflows/{workflow}/runs"
+                "?event=workflow_dispatch&per_page=100")
+
+
+def _nothing_newer(doc):
+    for repo, number, workflow, red, green, check in (
+            (PORTICO, 101, 7, 91001, 91002, "web-tests"), (PORTICO, 101, 8, 91003, 91004, "e2e"),
+            (PORTICO, 102, 7, 91011, None, "api-tests"),
+            (PORTICO, 103, 7, 91021, None, "web-tests"),
+            (PIPELINE, 104, 7, 91033, 91034, "tests")):
+        head = pull(doc, repo, number)["headRefOid"]
+        for run_id, ended in ((red, "failure"), (green, "success")):
+            if run_id is not None:
+                doc["gh"][reads.jobs(repo, run_id)] = json.dumps({"total_count": 1, "jobs": [{
+                    "name": check, "conclusion": ended,
+                    "steps": [{"name": "Run tests", "conclusion": ended}]}]})
+        # The green run is the younger one, as its number says.
+        runs = [{"id": i, "status": "completed", "conclusion": ended, "head_sha": head,
+                 "workflow_id": workflow, "created_at": at, "run_started_at": at,
+                 "run_attempt": 1}
+                for i, ended, at in ((green, "success", "2026-09-30T18:01:00Z"),
+                                     (red, "failure", _AT)) if i is not None]
+        doc["gh"][reads.run(repo, red)] = json.dumps(runs[-1])
+        none = json.dumps({"total_count": 0, "workflow_runs": []})
+        listed = json.dumps({"total_count": len(runs), "workflow_runs": runs})
+        doc["gh"][reads.moves(repo, number)] = ""
+        doc["gh"][reads.base(repo, "main")] = "refs/heads/main\n"
+        doc["gh"][reads.pull(repo, number)] = json.dumps({
+            "state": "open", "head": {"sha": head}, "base": {"ref": "main"}})
+        for sha in (head, "d" * 40):
+            doc["gh"][reads.at_head(repo, workflow, sha)] = listed
+        doc["gh"][reads.by_hand(repo, workflow)] = none
 
 
 class FakeGh:
@@ -88,7 +162,7 @@ class FakeGh:
         answer = self.answers[key]
         if isinstance(answer, BaseException):
             raise answer  # a read that failed the way `gh` fails in the run
-        return answer
+        return answer() if callable(answer) else answer
 
     def __call__(self, argv):
         self.calls.append(list(argv))
@@ -304,6 +378,8 @@ class TestTheSpentRerun:
         doc = fixture()
         p = pull(doc, PIPELINE, 104)
         p["headRefOid"] = "d" * 40  # the same runs, on a head the receipt never named
+        doc["gh"][reads.pull(PIPELINE, 104)] = json.dumps({
+            "state": "open", "head": {"sha": "d" * 40}, "base": {"ref": "main"}})
         rows = json.loads(doc["gh"][_runs(PIPELINE, "agent/DRE-4104-retry-bound")])
         for r in rows:
             r["headSha"] = "d" * 40
@@ -606,6 +682,8 @@ class TestStaleOrAbsentData:
     def test_an_empty_run_list_still_reads_the_log(self, listed):
         doc = fixture()
         doc["gh"][_runs(PORTICO, "agent/DRE-4101-search-tables")] = listed
+        doc["gh"][reads.at_head(PORTICO, 7, pull(doc, PORTICO, 101)["headRefOid"])] = (
+            json.dumps({"total_count": 0, "workflow_runs": []}))
         doc["gh"][_log(PORTICO, 91001)] = UPSTREAM
         items, *_ = run(doc)
         [action] = actions(items, f"{PORTICO}#101")
