@@ -94,6 +94,9 @@ class FixtureGh:
             # The drawing reader's declaration read (DRE-10898): the fixture's
             # repos declare no drawings, which `_gh_subprocess` says this way.
             raise RuntimeError(f"{key} exited 1: gh: Not Found (HTTP 404)")
+        if key not in self.answers and "review.yml/runs?" in key:
+            # The look before a branch update (DRE-14286): no review is there.
+            return json.dumps({"total_count": 0, "workflow_runs": []})
         if key not in self.answers:
             raise AssertionError(f"the fixture's gh map has no answer for {key!r}")
         return self.answers[key]

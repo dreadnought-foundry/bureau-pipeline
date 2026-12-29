@@ -2727,6 +2727,28 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "so the reviewer takes the one second look",
+      "kind": "undeclared-act",
+      "means": "The sweep starts the second look a fix agent's evidence was waiting for (DRE-14286), once no review is in the pull request's slot. The evidence is quoted under `refuted-finding @<sha8>`.",
+      "why": "The act is `fix-finding-refuted`, which the registry already declares, and the registry pins ONE `emits` site per act: the fix run's own report. This is the same second look taken later by the sweep, under the same key, so the cap and qa-review.yml read it alike."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "_post_pr_note(pr[\"number\"], failed)",
+      "kind": "not-an-act",
+      "means": "The second look of DRE-14286 could not be started. The first time the evidence goes back in line under `refutation-waits @<sha8>`; the second time the pull request gets a 🛑 note that asks a person.",
+      "why": "Nothing was sent, moved or held on the card: the failed start is already a write failure that turns the sweep red, and this comment says on the pull request what happens next."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
+      "anchor": "--body-file /tmp/fix-refutation-waits.md",
+      "step": "Report",
+      "kind": "not-an-act",
+      "means": "The fix agent answered the finding with evidence while a review was waiting or running for the same pull request (DRE-14286). The evidence is posted under `refutation-waits @<sha8>` and no review is started.",
+      "why": "Waiting is not an act: nothing is sent, moved or held for a person, and the second look isn't spent. The next fix round or the sweep takes it, and either posts the `refuted-finding @<sha8>` receipt that spends it."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "sent back to the merge gate — {why}.",
       "kind": "undeclared-act",
       "means": "An approved, verified, green, CLEAN pull request the gate has not merged is sent back to the merge gate once per head (DRE-9123): as soon as its checks finish green on a head the gate refreshed, otherwise once its last check finished REGATE_MINUTES ago. Its first line, `🔁 regate @<head>:`, is the once-per-head key `_regate_reason` reads.",
@@ -2773,6 +2795,13 @@
       "kind": "not-an-act",
       "means": "A review-lane card whose open pull request is a draft is nudged by neither budget, because the critic skips drafts by design (DRE-5801) and the gate never merges one; the sweep says so once per head under `review-nudge-draft @<head>`, and the review budget for that head restarts from zero once the pull request is marked ready (DRE-6423).",
       "why": "Nothing was done, so nothing is announced as done: the comment records that the sweep deliberately did not act, and why. Its key carries no `(` after the head, so it is never read as a `review-nudge` or `gate-nudge` spend; the sweep posts it again only once a receipt for the head stands after it, which means the pull request was ready since."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "f\"🧹 Reconcile: {key} — PR #{pr['number']}: {look.why}. {what}\"",
+      "kind": "not-an-act",
+      "means": "A step of the sweep would start a review while one is in the pull request's review slot (DRE-14286). The card is told once per head and reason, under `review-wait <reason> @<head>`: `waiting`, the review has waited more than 90 minutes for a machine and is left in line; `unread`, whether a review is running could not be read for two quiet hours, so none is started; `hung`, the review has run past its own limit and is replaced.",
+      "why": "It explains why the sweep did not act, or why it is about to: the restart itself posts its own receipt. The key is read back off the card so each reason is said once per head, and it is not a `review-nudge`, so nothing is spent."
     },
     {
       "file": "scripts/reconcile.py",

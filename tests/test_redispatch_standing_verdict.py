@@ -154,7 +154,7 @@ class StandingVerdictSweepTest(unittest.TestCase):
                     mock.patch.object(reconcile, "gh_dispatch",
                                       side_effect=lambda *a: calls.append(a)), \
                     mock.patch.object(reconcile, "_post_pr_note",
-                                      side_effect=lambda n, b: notes.append((n, b))), \
+                                      side_effect=lambda n, b: notes.append((n, b)) or True), \
                     mock.patch.object(reconcile, "card_parked_for_human",
                                       return_value=parked):
                 log = _capture(reconcile.redispatch_standing_verdicts)
@@ -491,7 +491,7 @@ class WiringTest(unittest.TestCase):
 
     def test_the_route_reads_the_pr_not_the_run_listing(self):
         src = inspect.getsource(reconcile.redispatch_standing_verdicts)
-        self.assertTrue("pr\", \"list" in src, "the route never lists the PRs")
+        self.assertTrue("_every_open_pr(" in src, "the route never lists the PRs")
         # `run list` appears only inside the shared busy-guard, never here.
         self.assertFalse("run\", \"list" in src, "the route reads the run listing")
 
@@ -501,7 +501,7 @@ class WiringTest(unittest.TestCase):
         # what the sweep does for a stuck PR now has a fourth answer.
         page = (ROOT / "docs" / "held-pr-recovery.md").read_text()
         for route in ("approved-but-red", "dead-fix-run", "answered-blocker",
-                      "standing-verdict", "evicted-verdict:"):
+                      "standing-verdict", "evicted-verdict:", "second look: "):
             self.assertTrue(route in page,
                             f"docs/held-pr-recovery.md never names {route}")
 

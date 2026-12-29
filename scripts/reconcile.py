@@ -284,6 +284,7 @@ import review_rerun  # noqa: E402
 import review_cap_question  # noqa: E402
 # DRE-10708: a review that could not run, re-sent once its cause clears.
 import review_resend  # noqa: E402
+import review_running  # noqa: E402 — DRE-14286: is a review waiting or running?
 # DRE-2676: ONE source for "what is a dependency" — the formal `blocks`
 # relations are the gate, the description's declaring lines are evidence, and a
 # claim the board does not corroborate is a defect in the card.
@@ -1749,6 +1750,57 @@ def review_workflow() -> str:
     dependabot reviews (DRE-2047) silently never fire.
     """
     return "pr-review.yml" if REPO_SLUG == "bureau-pipeline" else "qa-review.yml"
+
+
+def _review_look(pr: dict) -> review_running.Look:
+    """Is a review of this pull request waiting or running, read now? The runs
+    are read with the sign-in that may read them (`gh_actions_read`)."""
+    return review_running.look(
+        lambda argv: gh_actions_read(*argv[1:]), REPO, review_workflow(),
+        number=pr["number"], branch=pr["headRefName"], head=pr["headRefOid"],
+        now=datetime.now(UTC))
+
+
+#: Opens a card's note about a review in the slot, with the head it is about.
+#: Said once per head and reason, read back off the card's own comments.
+REVIEW_WAIT_KEY = "review-wait"
+
+
+def _review_in_the_way(pr: dict, step: str, ident: str | None = None,
+                       bodies: list[str] | None = None) -> bool:
+    """Whether `step` has to leave this pull request alone for this pass (DRE-14286).
+
+    Whatever starts a review or moves a branch takes the pull request's one
+    review slot, and cancels what is in it. So each step that does asks here,
+    right before it acts, and True means it does nothing. The log says why.
+
+    `ident` is the card to tell, once, when a hung review is about to be
+    replaced. `bodies` is given by the In Review reminder alone, which reaches a
+    card only after two quiet hours: that is what "held up for two hours" is
+    measured on, for every step that waits for a card's pull request, so the
+    note about a long wait or an answer nobody can read is its to post."""
+    look = _review_look(pr)
+    if look.kind == review_running.CLEAR:
+        return False
+    head = pr["headRefOid"]
+    then = "nothing is done on this pass" if look.holds else "going ahead"
+    print(f"{REVIEW_WAIT_KEY}: {step} — PR #{pr['number']} {head[:8]}: {look.why}; {then}")
+    if look.kind == review_running.UNREAD:
+        _read_failures.append(f"{step} — PR #{pr['number']}: {look.why}")
+    long_wait = bodies is not None and (look.note_due or look.kind == review_running.UNREAD)
+    if not ident or not (look.kind == review_running.HUNG or long_wait):
+        return look.holds
+    key = f"{REVIEW_WAIT_KEY} {look.kind} @{head}"
+    if not any(key in body for body in bodies or ()):
+        what = ("It is replaced by a new one." if not look.holds else
+                "No other review is started, because that would cancel it or put it at the "
+                "back of the line. The sweep looks again on each pass.")
+        if look.kind == review_running.WAITING:
+            what += (" If it should not be waited for any longer, somebody who may cancel runs "
+                     f"has to cancel run {look.run}.")
+        linear_ops.cmd_comment(
+            ident, f"🧹 Reconcile: {key} — PR #{pr['number']}: {look.why}. {what}")
+    return look.holds
 
 
 def fix_workflow() -> str:
@@ -14555,6 +14607,8 @@ def _refresh_one_merge_ref(pr: dict, decision,
         print(_server_merge_unknown_line(number, answer,
                                          "the merge ref is not refreshed"))
         return True
+    if _review_in_the_way(pr, "the branch update"):
+        return True
     print(
         f"stale-merge-ref: PR #{number} {head[:8]} — {decision.reason}; "
         f"refreshing the merge ref onto `main` {decision.main_sha[:8]}"
@@ -16966,6 +17020,64 @@ def retry_dead_fix_runs() -> None:
         return  # one dispatch per sweep; the busy-guard handles the rest
 
 
+#: What `report_fix_result.sh` ends a refutation with when a review was in the
+#: way of the second look, and what it ends one with that spent it.
+REFUTATION_WAITS_KEY = "refutation-waits @"
+REFUTATION_SPENT_KEY = "refuted-finding @"
+#: Where the evidence ends in a refutation that waits, in the script's words.
+REFUTATION_WAITS_TAIL = "\n\nNothing was pushed. The reviewer's second look at this commit"
+
+
+def _since_the_newest_review(pr: dict) -> list[dict]:
+    """What was said after the critic's newest verdict. Its note that a review
+    could not run is no verdict, and the Verifier's word is no review."""
+    comments = pr.get("comments") or []
+    spoke = [c for c in critic_comments(pr) if merge_gate.verdict_token(
+        merge_gate.first_line(c.get("body") or ""), merge_gate.CRITIC_MARKER)]
+    at = next((i for i, c in enumerate(comments) if spoke and c is spoke[-1]), -1)
+    return comments[at + 1:]
+
+
+def _take_waiting_second_look(pr: dict, since: list[dict]) -> bool:
+    """Start the second look a fix agent's evidence still waits for (DRE-14286).
+
+    `since` is what was said after the newest review, so one that has spoken
+    since leaves the look to the next fix round. True when the evidence
+    is this head's and its look isn't spent, whether or not it could start now.
+    The evidence goes back on the thread under the key that spends the look
+    before the review starts: the review reads it there, and nothing starts a
+    second one. A start that fails is put back in line once; after that a
+    person is asked, on the pull request."""
+    sha8 = (pr.get("headRefOid") or "")[:8]
+    said = [c.get("body") or "" for c in since if is_worker_bot_comment(c)]
+    spent = [body for body in said if f"{REFUTATION_SPENT_KEY}{sha8}" in body]
+    waiting = [body for body in said
+               if f"{REFUTATION_WAITS_KEY}{sha8}" in body and body not in spent]
+    if not sha8 or len(waiting) <= len(spent):
+        return False
+    if _review_in_the_way(pr, "the fix agent's second look"):
+        return True
+    evidence = waiting[-1].split(REFUTATION_WAITS_TAIL)[0]
+    quoted = "\n".join(f"> {line}".rstrip() for line in evidence.splitlines())
+    if not _post_pr_note(pr["number"], (
+            "🔧 No review is in the way any more, so the reviewer takes the one second look "
+            f"at this commit now, with the fix agent's evidence:\n\n{quoted}\n\n"
+            f"{REFUTATION_SPENT_KEY}{sha8}")):
+        return True
+    print(f"second look: PR #{pr['number']} {sha8} — starting {review_workflow()}")
+    if _nudge(review_workflow(), pr["number"]):
+        return True
+    if spent:
+        failed = ("🛑 The reviewer's second look at this commit could not be started, twice. "
+                  "A person has to start it: on this repository's Actions page, choose QA Review, "
+                  f"press Run workflow and enter pull request number {pr['number']}.")
+    else:
+        failed = (f"{evidence}{REFUTATION_WAITS_TAIL} could not be started, so the sweep "
+                  f"tries once more.\n\n{REFUTATION_WAITS_KEY}{sha8}")
+    _post_pr_note(pr["number"], failed)
+    return True
+
+
 def redispatch_standing_verdicts() -> None:
     """DRE-3130: re-dispatch the fix agent for a PR carrying a REQUEST_CHANGES
     verdict on its current head that nobody is working — or, since DRE-5230,
@@ -17018,14 +17130,23 @@ def redispatch_standing_verdicts() -> None:
     # Unreadable answers BUSY (gh_actions_read): the App token 403s on this
     # API, and the old `or "[]"` turned that into "nothing running" — the
     # backoff failed OPEN at every one of these sites.
+    #
+    # Every open pull request, each with its whole thread (DRE-7510): the newest
+    # 30 leave the older ones waiting for good, and a receipt past the first 100
+    # comments would be missed on every pass, so each would start another run.
+    # One whose thread could not be read is left alone and is on the rail.
+    #
+    # The second looks first: they take the review's slot, not the fix lane, so a
+    # fix run on another pull request does not hold them. They reach every branch
+    # the fix agent works on, and whichever verdict its evidence answers (DRE-14286).
+    prs = [pr for pr in _every_open_pr("standing-verdict") or ()
+           if pr.get("mergeStateStatus") != "DIRTY" and not pr.get(THREAD_UNREADABLE)
+           and not (fix_eligible(pr["headRefName"])
+                    and _take_waiting_second_look(pr, _since_the_newest_review(pr)))]
     if _actions_runs_busy(fix_workflow()):
         return
-    prs = json.loads(_gh_as_reader(
-        "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
-        "--json", "number,headRefName,headRefOid,mergeStateStatus,comments",
-    ) or "[]")
     for pr in prs:
-        if not card_branch(pr["headRefName"]) or pr.get("mergeStateStatus") == "DIRTY":
+        if not card_branch(pr["headRefName"]):
             continue
         comments = pr.get("comments") or []
         standing = None
@@ -18634,6 +18755,8 @@ def review_dependabot_prs() -> None:
         eligible.append(pr)
     eligible.sort(key=lambda p: p["number"])  # oldest first — drain in arrival order
     for pr in eligible[:DEPENDABOT_DISPATCH_CAP]:
+        if _review_in_the_way(pr, "Dependabot's review"):
+            continue
         resend = resends.get(pr["number"])
         if resend is not None:
             k = _worker_receipt_count(
@@ -20581,6 +20704,10 @@ def recover_crashed_reviews() -> None:
     from_a_hold = {pr["number"] for pr, _ in released}
     eligible.sort(key=lambda p: p["number"])  # oldest first — drain in arrival order
     for pr in eligible[:CRASHED_REVIEW_SWEEP_CAP]:
+        # `in_flight` was read once, before this loop: a review may have started since.
+        if _review_in_the_way(pr, "the crashed review's restart",
+                              branch_card(pr["headRefName"])):
+            continue
         if pr["number"] in rereads:
             print(f"{private_fix.REREAD_TAG}: PR #{pr['number']} head {pr['headRefOid'][:8]} — "
                   "the review couldn't read the card or the pull request; asking for it once more")
@@ -22479,6 +22606,7 @@ def recover_limit_deaths() -> None:
             rerun=lambda run_id: gh_dispatch(
                 "run", "rerun", run_id, "--failed", "--repo", REPO) is None,
             move=move, dispatch=redispatch, cards=cards, wall_down_at=wall_down_at,
+            review_waits=_card_review_waits,
         ):
             acted = True
             print(line)
@@ -22502,6 +22630,16 @@ def recover_limit_deaths() -> None:
     except Exception as e:  # noqa: BLE001 — a backstop never aborts the sweep
         _ledger_unread.append(f"recover_limit_deaths ({type(e).__name__})")
         print(f"limit-recovery: skipped this pass ({type(e).__name__}: {e})", file=sys.stderr)
+
+
+def _card_review_waits(card: dict) -> str:
+    """Why this card's review isn't restarted on this pass, or "" (DRE-14286).
+    A card with no open pull request has no review slot to protect."""
+    pr = pr_for(card["identifier"])
+    if pr is None or pr.get("state") != "OPEN":
+        return ""
+    held = _review_in_the_way(pr, f"the restart for {card['identifier']}", card["identifier"])
+    return f"a review of PR #{pr['number']} is in the way" if held else ""
 
 
 def _wall_down_at(prs: list[dict] | None) -> datetime | None:
@@ -24577,6 +24715,8 @@ def main(
                     )
             elif state == "In Progress" and is_open:
                 linear_ops.cmd_advance(ident, REVIEW_LANE, "In Progress")
+                if _review_in_the_way(pr, f"the review of {ident}", ident):
+                    continue
                 if _nudge(review_workflow(), pr["number"]):
                     linear_ops.cmd_comment(
                         ident,
@@ -24731,6 +24871,9 @@ def main(
                     # review_workflow(), not a hardcoded qa-review.yml: in the
                     # self-host repo that filename is the reusable and the
                     # dispatch would 422 silently into _write_failures (DRE-2047).
+                    if _review_in_the_way(pr, f"the reminder for {ident}", ident,
+                                          card_comment_bodies(card)):
+                        continue
                     if _nudge(review_workflow(), pr["number"]):
                         linear_ops.cmd_comment(
                             ident,

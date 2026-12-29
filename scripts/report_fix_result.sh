@@ -96,7 +96,10 @@ set -e
 #    - Refutation: the agent answered the finding with evidence. The
 #      first one on this head posts `fix-finding-refuted`, then
 #      dispatches the critic once more on DISPATCH_TOKEN (pr-review.yml
-#      in this repo, qa-review.yml elsewhere). If the dispatch fails, it
+#      in this repo, qa-review.yml elsewhere). While a review is waiting
+#      or running it only posts the evidence, under `refutation-waits`
+#      and without the key that spends the second look; the next round or
+#      the sweep takes it (DRE-14286). If the dispatch fails, it
 #      posts `fix-attempt-disputed` naming `actions: write` and the stub
 #      that grants it, deletes the `fix-finding-refuted` comment by the id
 #      its post printed (a refused delete is a warning), and parks the
@@ -851,7 +854,36 @@ $FORMAT"
 $REFUTED_TAIL
 
 $REFUTE_KEY"
+  # pr-review.yml in this repo, where qa-review.yml cannot be dispatched (DRE-2056).
+  REVIEW_WF=qa-review.yml
+  FIX_STUB=.github/workflows/agent-fix.yml
+  if [ "$REPO" = "dreadnought-foundry/bureau-pipeline" ]; then
+    REVIEW_WF=pr-review.yml
+    FIX_STUB=.github/workflows/self-agent-fix.yml
+  fi
+  # A review started now would cancel one that is waiting or running (DRE-14286).
+  # Only `go` goes: no answer at all is a wait.
+  REVIEW_SLOT=go
   if [ -z "${PRIOR:-}" ]; then
+    REVIEW_BRANCH=$(gh pr view "$PR" --repo "$REPO" --json headRefName --jq .headRefName 2>/dev/null || true)
+    REVIEW_SLOT=$(GH_TOKEN="$DISPATCH_TOKEN" python3 .bureau-pipeline/scripts/review_running.py \
+      --repo "$REPO" --workflow "$REVIEW_WF" --number "$PR" --branch "$REVIEW_BRANCH" --head "$PRE_SHA" \
+      || echo "wait: the look for a running review failed")
+    REVIEW_SLOT=$(printf '%s\n' "$REVIEW_SLOT" | head -1)
+    echo "second look: ${REVIEW_SLOT:-no answer}"
+  fi
+  if [ "$REVIEW_SLOT" != "go" ]; then
+    # The evidence, without the key that spends the second look. The opening is
+    # the run's own report, and neither an attempt nor a blocker.
+    printf '%s' "🔧 Evidence from fix attempt $ATTEMPT against the reviewer's finding: $REFUTATION
+
+Nothing was pushed. The reviewer's second look at this commit isn't started now, because it would cancel a review that is waiting or running (${REVIEW_SLOT#wait: }). It isn't used up: if that review blocks again, the next fix round still has it, and if no verdict comes, the sweep starts it with the evidence above.
+
+refutation-waits @$SHA8" > /tmp/fix-refutation-waits.md
+    printf '\n\n%s\n' "$ANSWERS" >> /tmp/fix-refutation-waits.md
+    gh pr comment "$PR" --repo $REPO \
+      --body-file /tmp/fix-refutation-waits.md
+  elif [ -z "${PRIOR:-}" ]; then
     printf '%s' "$REFUTED_BODY" | python3 .bureau-pipeline/scripts/pipeline_act.py receipt fix-finding-refuted \
       --body-file=- --out /tmp/act-fix-refuted.md \
       || printf '%s' "$REFUTED_BODY" > /tmp/act-fix-refuted.md
@@ -863,13 +895,6 @@ $REFUTE_KEY"
     printf '%s\n' "$REFUTED_URL"
     # Its id, so a refused dispatch can take the promise back (DRE-3576).
     REFUTED_ID=$(printf '%s\n' "$REFUTED_URL" | sed -n 's/.*#issuecomment-\([0-9][0-9]*\).*/\1/p' | tail -1)
-    # pr-review.yml in this repo, where qa-review.yml cannot be dispatched (DRE-2056).
-    REVIEW_WF=qa-review.yml
-    FIX_STUB=.github/workflows/agent-fix.yml
-    if [ "$REPO" = "dreadnought-foundry/bureau-pipeline" ]; then
-      REVIEW_WF=pr-review.yml
-      FIX_STUB=.github/workflows/self-agent-fix.yml
-    fi
     # The workflow's own token: the App token holds no Actions permission (DRE-1254).
     if GH_TOKEN="$DISPATCH_TOKEN" gh workflow run "$REVIEW_WF" \
          --repo "$REPO" \

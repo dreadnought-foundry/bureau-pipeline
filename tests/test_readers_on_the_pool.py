@@ -795,7 +795,8 @@ MOVED_SILENT_READS = {
     "fix_approved_but_red": 2,
     "_pr_thread": 1,
     "unstick_conflicts": 2,
-    # DRE-10707: the refresh lists through `_every_open_pr`.
+    # DRE-10707, DRE-14286: the refresh and `redispatch_standing_verdicts` list
+    # through `_every_open_pr`.
     "_every_open_pr": 1,
     "_repush_refusal": 1,
     "resync_desynced_heads": 1,
@@ -804,7 +805,6 @@ MOVED_SILENT_READS = {
     "pr_head_refs": 1,
     "merged_prs": 1,
     "retry_dead_fix_runs": 1,
-    "redispatch_standing_verdicts": 1,
     "restart_answered_blockers": 1,
     "review_dependabot_prs": 1,
     "_dependabot_pr_listing": 1,
@@ -1165,7 +1165,8 @@ class SweepReadsOnThePoolTest(unittest.TestCase):
         for fn, count in MOVED_SILENT_READS.items():
             with self.subTest(function=fn):
                 self.assertEqual(found.get(fn, 0), count)
-        self.assertEqual(sum(MOVED_SILENT_READS.values()), 32)
+        # 32 until DRE-14286, when two listings became one shared read.
+        self.assertEqual(sum(MOVED_SILENT_READS.values()), 31)
 
     def test_the_writes_named_by_the_card_are_still_gh(self):
         writes = {fn for fn, _, args in _calls_by_function("gh")
