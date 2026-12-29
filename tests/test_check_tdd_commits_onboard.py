@@ -91,6 +91,10 @@ def mirror(path, slugs, logic="route", begin=BEGIN, end=END):
         return (f"// {begin}\nexport const SLUGS = {slugs!r};\n// {end}\n"
                 f"export function {logic}(s: string) "
                 f"{{ return SLUGS.includes(s); }}\n")
+    if path == VALIDATE_CARD:
+        repos = {slug: f"dreadnought-foundry/{slug}" for slug in slugs}
+        return (f"# {begin}\n_FALLBACK_REPO_MAP = {repos!r}\n# {end}\n\n\n"
+                f"def {logic}(s):\n    return s in _FALLBACK_REPO_MAP\n")
     if path.endswith(".py"):
         return (f"# {begin}\nSLUGS = {slugs!r}\n# {end}\n\n\n"
                 f"def {logic}(s):\n    return s in SLUGS\n")
