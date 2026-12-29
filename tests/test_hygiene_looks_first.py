@@ -232,13 +232,37 @@ class TestANewerAttempt:
         ("completed", "success", 1), ("in_progress", None, 0), ("completed", "failure", 0)])
     def test_the_younger_green_run_that_is_the_proof_stops_nothing_unless_it_runs_again(
             self, status, conclusion, restarted):
-        """The merge step still reads the older red one, so it is restarted as
-        before; the proof has ended, and nothing of it can be cut off."""
+        """The proof has ended, and nothing of it can be cut off. The merge step
+        still counts an older red run of every check but the review's own, whose
+        runs it leaves out (`merge_gate._counted`), so the red one is restarted."""
         doc = world(moved="", step=CHECKOUT, green_step="success")
         doc["gh"][reads.at_head(HELM, WORKFLOW, HEAD)] = listing(
             a_run(SKIPPED, status=status, conclusion=conclusion, created=BY_HAND))
         items, *_ = base.run(doc)
         assert len(restarts(items)) == restarted
+
+    @pytest.mark.parametrize("later,restarted", [
+        (("completed", "success"), 1), (("completed", "skipped"), 1),
+        (("in_progress", None), 0), (("completed", "failure"), 0),
+        (("completed", "cancelled"), 0)])
+    def test_beside_a_proof_only_a_later_run_that_goes_or_failed_stops_it(self, later, restarted):
+        """A second green run, or one GitHub skipped because only the text was
+        edited, has ended and says nothing against the proof."""
+        doc = world(moved="", step=CHECKOUT, green_step="success",
+                    at_head=[a_run(99, status=later[0], conclusion=later[1], created=BY_HAND)])
+        items, *_ = base.run(doc)
+        assert len(restarts(items)) == restarted
+
+    def test_a_skipped_run_stops_nothing_without_a_proof_either(self):
+        skipped = a_run(99, conclusion="skipped", created=BY_HAND)
+        items, *_ = base.run(world(log=base.UPSTREAM, moved="", at_head=[skipped]))
+        assert len(restarts(items)) == 1
+
+    @pytest.mark.parametrize("title", ["Fix the list of #206", "CI #206", "QA Review of #206"])
+    def test_a_title_that_only_ends_in_a_number_names_no_change(self, title):
+        """Only the workflow's own name and a number do."""
+        row = the_row(world(log=base.UPSTREAM, moved="", hand=[by_hand(title=title)]))
+        assert str(HAND) in row.why
 
     def test_a_younger_green_run_that_is_not_the_proof_stops_it(self):
         newer = a_run(99, created=BY_HAND)
@@ -377,10 +401,10 @@ class TestTheLineThatCountsTheLooks:
     says in one line what its looks found."""
 
     TAKEN = {"owner": "dreadnought-foundry", "taken_at": "2026-12-29T01:00:43Z"}
-    CANNOT = "WARNING: the cleanup can't look."
+    CANNOT = "WARNING: the cleanup can't look for dreadnought-foundry."
 
-    def _ledger(self, *looks, actions=()):
-        return {**self.TAKEN,
+    def _ledger(self, *looks, actions=(), owner=TAKEN["owner"]):
+        return {**self.TAKEN, "owner": owner,
                 "actions": [{"lane": lane.LANE, "target": TARGET, "act": act, "cause": "c",
                              "evidence": [], "writes": [], "outcome": outcome}
                             for act, outcome in actions],
@@ -404,9 +428,34 @@ class TestTheLineThatCountsTheLooks:
         assert hygiene.restarts_line([self._ledger(hygiene.UNREAD, hygiene.UNREAD)]) == (
             f"{self.CANNOT} Restarts: 2 looked at, 0 restarted, 2 not: 2 couldn't be read.")
 
-    def test_one_look_that_worked_ends_the_warning(self):
+    def test_one_look_that_worked_ends_the_warning_for_its_own_owner_only(self):
+        """Each owner is read with its own sign-in, so one that works says
+        nothing about another."""
         assert not hygiene.restarts_line(
-            [self._ledger(hygiene.UNREAD), self._ledger("newer run")]).startswith("WARNING")
+            [self._ledger(hygiene.UNREAD, "newer run")]).startswith("WARNING")
+        works = self._ledger("newer run", owner="EveryBite")
+        assert hygiene.restarts_line([self._ledger(hygiene.UNREAD), works]).startswith(
+            f"{self.CANNOT} Restarts: 2 looked at")
+        both = [self._ledger(hygiene.UNREAD), self._ledger(hygiene.UNREAD, owner="EveryBite")]
+        assert "can't look for EveryBite, dreadnought-foundry." in hygiene.restarts_line(both)
+
+    def test_a_second_owner_that_begins_to_fail_is_not_nothing_changed(self):
+        def digest(look):
+            return hygiene.render_summary([self._ledger(hygiene.UNREAD), self._ledger(
+                look, owner="EveryBite")], base.NOW).split()[3]
+        assert digest("newer run") != digest(hygiene.UNREAD)
+
+    def test_a_log_that_could_not_be_read_is_never_nothing_to_look_at(self):
+        assert hygiene.restarts_line([self._ledger(hygiene.LOG_UNREAD, None)]) == (
+            "Restarts: none looked at, and 1 log couldn't be read.")
+        assert hygiene.restarts_line(
+            [self._ledger(hygiene.LOG_UNREAD, hygiene.LOG_UNREAD, "newer run")]) == (
+            "Restarts: 1 looked at, 0 restarted, 1 not: 1 newer run. 2 logs couldn't be read.")
+
+    def test_a_list_of_runs_that_cannot_be_read_is_a_look_that_could_not_be_made(self):
+        doc = world(log=base.UPSTREAM, moved="")
+        doc["gh"][key(lane.run_list_argv(HELM, BRANCH))] = RuntimeError("HTTP 403")
+        assert the_row(doc).look == hygiene.UNREAD
 
     def test_the_summary_carries_it_for_all_owners_together(self):
         ledgers = [self._ledger(hygiene.UNREAD), self._ledger("newer run")]
@@ -430,7 +479,7 @@ class TestTheLineThatCountsTheLooks:
         """GitHub gives no log while a run still goes, and that says nothing
         about whether the cleanup may read the rest."""
         row = the_row(world(log=RuntimeError("logs will be available when it is complete")))
-        assert row.why.startswith("could not read the log") and row.look is None
+        assert row.why.startswith("could not read the log") and row.look == hygiene.LOG_UNREAD
 
     def test_the_run_prints_it(self, monkeypatch, tmp_path, capsys):
         ledger = self._ledger(hygiene.UNREAD)
