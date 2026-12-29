@@ -56,6 +56,11 @@ def test_each_start_in_the_sweep_asks_or_says_why_not(name):
     assert asks != (name in WITHOUT), f"{name}: ask first, or name the reason in WITHOUT"
 
 
+def test_both_starts_in_the_main_pass_ask():
+    """It is one long function, so one question there could stand for two starts."""
+    assert len(STARTS.findall(FOUND["main"])) == FOUND["main"].count(ASKS) == 2
+
+
 def test_no_reason_outlives_its_step():
     assert set(WITHOUT) <= set(FOUND)
 

@@ -11,6 +11,9 @@ Run: python3 -m pytest tests/test_second_look_waits_for_a_review.py -v
 """
 from __future__ import annotations
 
+import json
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -68,6 +71,15 @@ class TestTheFixAgentsReport:
         prior = [refuted.comment("agent-bureau-bot[bot]", f"x\n\n{refuted.REFUTE_KEY}")]
         calls, _, bodies = report(tmp_path, monkeypatch, "running", prior)
         assert refuted.dispatches(calls) == [] and "SECOND refutation" in bodies[0]
+
+
+def test_a_branch_that_could_not_be_read_is_a_wait(monkeypatch, capsys):
+    """With no branch, a review a push started could not be told apart."""
+    monkeypatch.setattr(rr, "look", lambda *_a, **_k: rr.Look(rr.CLEAR))
+    asked = ["--repo", "o/r", "--workflow", "qa-review.yml", "--number", "1", "--head", "a" * 40]
+    for branch, says in (("", "wait: "), ("agent/x", "go")):
+        assert rr.main([*asked, "--branch", branch]) == 0
+        assert capsys.readouterr().out.startswith(says)
 
 
 class TestTheSweepTakesTheLookOnce:
@@ -140,6 +152,45 @@ class TestTheSweepTakesTheLookOnce:
         again = standing.comment(standing.QA_BOT, standing.verdict_body(), 5)
         calls, notes, _ = self.sweep(self.waits(), again)
         assert calls == [] and notes == []
+
+    def look_at(self, *thread, **pull):
+        pr = {**standing.pr_payload(list(thread)), **pull}
+        calls, _, _ = standing.StandingVerdictSweepTest().sweep([pr])
+        return [c for c in calls if reconcile.review_workflow() in c]
+
+    @pytest.mark.parametrize("branch", ["repair/main-red-1", "bot/onboard-acme"])
+    def test_every_branch_the_fix_agent_works_on_is_reached(self, branch):
+        assert len(self.look_at(*standing.STANDING, self.waits(), headRefName=branch)) == 1
+
+    @pytest.mark.parametrize("line", [
+        f"🔎 {merge_gate.CRITIC_MARKER} — VERDICT: REQUEST_CHANGES cause:defect serious:no "
+        f"@{standing.HEAD}",
+        f"🔎 {merge_gate.VERIFIER_MARKER} — VERDICT: FAIL @{standing.HEAD}"])
+    def test_whatever_verdict_the_evidence_answers_is_reached(self, line):
+        verdict = standing.comment(standing.QA_BOT, line, 42)
+        assert len(self.look_at(verdict, self.waits())) == 1
+
+    @pytest.mark.parametrize("line", [
+        f"🔎 {merge_gate.VERIFIER_MARKER} — VERDICT: PASS @{standing.HEAD}",
+        f"🔎 {merge_gate.CRITIC_MARKER} — the review could not run"])
+    def test_a_later_word_that_is_no_review_does_not_end_the_wait(self, line):
+        later = standing.comment(standing.QA_BOT, line, 5)
+        assert len(self.look_at(*standing.STANDING, self.waits(), later)) == 1
+
+    def test_a_pull_request_in_conflict_is_left_to_the_conflict_round(self):
+        assert not self.look_at(*standing.STANDING, self.waits(), mergeStateStatus="DIRTY")
+
+    def test_the_review_reads_the_note(self):
+        """Through the review's own filter, taken from its file."""
+        _, notes, _ = self.sweep(self.waits())
+        [expr] = [e for e in re.findall(r"jq -r --arg sha8 \"\$SHA8\" '([^']*)'",
+                                        refuted.workflow_src(refuted.QA_REVIEW))
+                  if "refuted-finding" in e]
+        thread = [[refuted.comment("agent-bureau-bot[bot]", body)
+                   for body in (self.waits()["body"], notes[0][1])]]
+        read = subprocess.run(["jq", "-r", "--arg", "sha8", self.SHA8, expr],
+                              input=json.dumps(thread), capture_output=True, text=True, check=True)
+        assert read.stdout.strip() == notes[0][1].strip()
 
     def test_a_planted_note_or_one_for_another_commit_starts_nothing(self):
         for note in (self.waits(login="somebody"), self.waits(sha8="0" * 8)):

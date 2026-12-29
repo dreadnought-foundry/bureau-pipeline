@@ -75,13 +75,21 @@ def test_nothing_in_the_slot_updates_it_as_before(monkeypatch):
 @pytest.mark.parametrize("answer", [
     pytest.param([a_run()], id="waiting"),
     pytest.param([a_run(event="workflow_dispatch", head_branch="main",
-                        display_title="QA Review")], id="by-hand"),
-    pytest.param(RuntimeError("gh exited 1: HTTP 502"), id="unread")])
+                        display_title="QA Review")], id="by-hand")])
 def test_a_review_in_the_slot_leaves_one_log_line_and_no_more(monkeypatch, capsys, answer):
     ledger, sent, _ = leg(monkeypatch, answer)
     assert sent == [] and ledger["actions"] == [] and ledger["left"] == []
     lines = [ln for ln in capsys.readouterr().out.splitlines() if "#2801" in ln]
     assert len(lines) == 1 and lines[0].startswith("waits: ")
+
+
+def test_an_answer_that_could_not_be_read_is_named_in_the_report(monkeypatch):
+    """Else a cleanup that lost its right to read would wait for ever, unseen."""
+    ledger, sent, _ = leg(monkeypatch, RuntimeError("gh exited 1: HTTP 502"))
+    assert sent == [] and ledger["actions"] == []
+    [row] = ledger["left"]
+    assert row["target"].endswith("#2801") and "could not read" in row["why"]
+    assert "look" not in row, "it is no look before a restart"
 
 
 def test_a_review_of_another_change_holds_nothing(monkeypatch):
