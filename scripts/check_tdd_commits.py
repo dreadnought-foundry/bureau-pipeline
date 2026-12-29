@@ -406,9 +406,23 @@ _GENERATED_REGION_PROOFS = {
 # one of its entry lines looks like. A path that isn't here is code.
 _PYTHON_REPO_ENTRY = re.compile(
     r'    "[a-z0-9][a-z0-9-]*": "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",')
+_PYTHON_SLUG_ENTRY = re.compile(r'    "[a-z0-9][a-z0-9-]*",')
+_TYPESCRIPT_REPO_ENTRY = re.compile(
+    r"  (?:[a-z][a-z0-9]*|'[a-z0-9][a-z0-9-]*'): "
+    r"'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',")
 _GENERATED_LITERALS = {
     "scripts/validate_card.py": (
         "_FALLBACK_REPO_MAP = {", _PYTHON_REPO_ENTRY),
+    # agent-bureau's mirrors, as its `scripts/sync_repo_mirrors.py` writes them.
+    "console/backend/sources.py": ("REPOS = {", _PYTHON_REPO_ENTRY),
+    "cloud/relay-gh/normalize.py": ("REPOS = {", _PYTHON_REPO_ENTRY),
+    "demo/demo_library.py": ("VALID_SLUGS = {", _PYTHON_SLUG_ENTRY),
+    "console/web/src/components/wizard/new-agent/repos.ts": (
+        "export const REPO_MAP: Record<string, string> = {",
+        _TYPESCRIPT_REPO_ENTRY),
+    "console/web/src/components/flyout/cardMeta.ts": (
+        "const REPO_OWNERS: Record<string, string> = {",
+        _TYPESCRIPT_REPO_ENTRY),
 }
 
 
@@ -776,39 +790,6 @@ def is_docs_only_python_change(before: str | None, after: str | None) -> bool:
     return tokens_before == tokens_after
 
 
-def _outside_generated_regions(
-    source: str, begin: str = _BEGIN_GENERATED, end: str = _END_GENERATED
-) -> list[str] | None:
-    """Every line of `source` that is NOT inside a generated region, with the
-    marker lines kept, or None if there is no usable region.
-
-    None on two shapes, both fail-closed: a file with no `BEGIN generated`
-    line at all (nothing here is generated), and a region whose END marker is
-    missing (an unterminated region would otherwise swallow the rest of the
-    file and exempt every line below the marker).
-
-    Keeping the markers in the returned list is what makes an edit to a marker
-    a difference: the markers delimit the proof, so a moved one describes a
-    region the generator never wrote."""
-    lines = source.splitlines()
-    outside: list[str] = []
-    inside = False
-    saw_region = False
-    for line in lines:
-        if inside:
-            if end in line:
-                inside = False
-                outside.append(line)
-            continue
-        outside.append(line)
-        if begin in line:
-            inside = True
-            saw_region = True
-    if inside or not saw_region:
-        return None
-    return outside
-
-
 def _around_generated_literal(
     path: str, source: str, begin: str, end: str
 ) -> list[str] | None:
@@ -885,15 +866,16 @@ def is_routing_mirror_change(
     path: str, before: str | None, after: str | None
 ) -> bool:
     """True iff `path` is a routing path (DRE-7209) whose two versions differ
-    ONLY inside its `BEGIN generated repo mirror` regions — the lines
-    agent-bureau's `make sync-mirrors CHECK=1` proves.
+    ONLY in the entries of the repo list inside its `BEGIN generated repo
+    mirror` region — the lines agent-bureau's `make sync-mirrors CHECK=1`
+    proves (`_around_generated_literal`).
 
     `is_generated_region_change` with the onboarding set in place of
     `_GENERATED_REGION_PROOFS` and the repo-mirror markers in place of the
     generic ones, and the same fail-closed edges: a path outside the set, a
     missing counterpart, Python that will not parse on either side, a missing
-    or unterminated region, and a line changed outside a region or on a
-    marker are all False. Non-`.py` mirrors (the `.ts` ones) are compared by
+    or unterminated region, a region that holds more than the list, and a line
+    changed outside the region or on a marker are all False. Non-`.py` mirrors (the `.ts` ones) are compared by
     lines alone; nothing here parses them. A fact file that is not a mirror
     (`_ROUTING_FACT_FILES`) is always False: nothing proves a region in it."""
     if path not in ONBOARD_ROUTING_PATHS or path in _ROUTING_FACT_FILES:
@@ -904,59 +886,10 @@ def is_routing_mirror_change(
         _executable_shape(before) is None or _executable_shape(after) is None
     ):
         return False
-    outside_before = _outside_generated_regions(
-        before, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
-    if outside_before is None:
-        return False
-    outside_after = _outside_generated_regions(
-        after, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
-    if outside_after is None:
-        return False
-    return outside_before == outside_after
-
-
-def _repo_mirror_split(lines: list[str]):
-    """`lines` cut at their repo-mirror regions: (the chunks outside them,
-    marker lines included, the chunks inside them), one more outside chunk
-    than inside — or None for a region with no END marker."""
-    outside: list[list[str]] = [[]]
-    inside: list[list[str]] = []
-    in_region = False
-    for line in lines:
-        if in_region:
-            if _END_REPO_MIRROR in line:
-                in_region = False
-                outside.append([line])
-            else:
-                inside[-1].append(line)
-            continue
-        outside[-1].append(line)
-        if _BEGIN_REPO_MIRROR in line:
-            in_region = True
-            inside.append([])
-    if in_region:
-        return None
-    return outside, inside
-
-
-def _with_mirror_regions_of(after: str, before: str) -> list[str] | None:
-    """`after`'s lines with every repo-mirror region holding `before`'s lines
-    again, region for region — the file as it would read had its mirror not
-    been regenerated — or None when either side has an unterminated region or
-    the two hold different numbers of them. The markers stay `after`'s, so a
-    moved marker is still a changed line."""
-    split_after = _repo_mirror_split(after.splitlines())
-    split_before = _repo_mirror_split(before.splitlines())
-    if split_after is None or split_before is None:
-        return None
-    outside_after, inside_after = split_after
-    _, inside_before = split_before
-    if len(inside_after) != len(inside_before):
-        return None
-    lines = list(outside_after[0])
-    for region, rest in zip(inside_before, outside_after[1:]):
-        lines += region + rest
-    return lines
+    around = _around_generated_literal(
+        path, before, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
+    return around is not None and around == _around_generated_literal(
+        path, after, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
 
 
 def _str_constant(node) -> bool:
@@ -1160,9 +1093,9 @@ def is_routing_entry_change(
         `"<slug>": ("<owner id>", "<repo id>")`;
       * `console/backend/sources.py` — one `PROJECT_IDENTITIES` entry,
         `"<slug>": {"name": ..., "client": ...}`. The file is also a slug
-        mirror and the step writes it once, so its repo-mirror regions are
-        put back to `before`'s first — the region is `is_routing_mirror_change`'s
-        to prove, and everything outside it must be the entry alone;
+        mirror and the step writes it once, so its repo list's entries are
+        left out of both versions first — they are `is_routing_mirror_change`'s
+        to prove, and everything else must be the entry alone;
       * `console/backend/runner-routing.json` — one new repo under `repos`;
       * `console/backend/org-tenants.json` — one new org under `orgs`,
         `"<org lowercased>": "<tenant slug>"`, `_comment` and every other
@@ -1188,12 +1121,15 @@ def is_routing_entry_change(
     if literal is None:
         return False
     if path in _ROUTING_FACT_FILES:
-        after_lines = after.splitlines()
+        before_lines, after_lines = before.split("\n"), after.split("\n")
     else:
-        after_lines = _with_mirror_regions_of(after, before)
-        if after_lines is None:
+        before_lines = _around_generated_literal(
+            path, before, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
+        after_lines = _around_generated_literal(
+            path, after, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
+        if before_lines is None or after_lines is None:
             return False
-    return _adds_one_dict_entry(before.splitlines(), after_lines, *literal)
+    return _adds_one_dict_entry(before_lines, after_lines, *literal)
 
 
 def is_routing_entry_removal(
