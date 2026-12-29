@@ -43,7 +43,7 @@ CLI — each command prints `key=value` lines and exits 0 on every answer
         holder=<N> head= claimed= generation= [stale=<why>]
         holder=<N> head= claimed= generation= staleness=unreadable: <why>
         holder=none | holder=unreadable
-    waiting-note --head SHA --holder <M|none>
+    waiting-note --head SHA --holder <M|none|review>
     merged-prs --compare-file FILE          prs=<N>,<M>
     clash --repo R --pr N --head SHA --check-runs-file F
           --workflow-runs-file F --review-workflows PATHS
@@ -81,6 +81,8 @@ PRUNE_MAX = 10
 #: The opener of the gate's waiting note, up to the head it names.
 WAITING_OPENER = "⏳ Merge gate: waiting for the merge slot @"
 _MAIN_UNREADABLE = "main could not be read after the slot was claimed"
+#: The `holder` of a slot given back so that a review isn't cut off (DRE-14311).
+REVIEW = "review"
 
 _GENERATION = re.compile(r"[1-9][0-9]*")
 _TIME = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
@@ -259,9 +261,12 @@ def waiting_marker(head: str) -> str:
 def waiting_note(head: str, holder) -> str:
     """The gate's one-line note for a pull request the slot stopped. `holder`
     None is the note posted when the gate's re-read of `main` after a claim
-    failed and it gave the slot back (DRE-10712)."""
+    failed and it gave the slot back (DRE-10712); `REVIEW` the one posted when
+    it gave the slot back for a review."""
     if holder is None:
         return f"{waiting_marker(head)} — {_MAIN_UNREADABLE}"
+    if holder == REVIEW:
+        return f"{waiting_marker(head)} — a review of this pull request goes first"
     return f"{waiting_marker(head)} — held by #{int(holder)}"
 
 
@@ -583,6 +588,8 @@ def _sha(value: str) -> str:
 
 
 def _holder(value: str):
+    if value == REVIEW:
+        return REVIEW
     return None if value == "none" else _pr_number(value)
 
 

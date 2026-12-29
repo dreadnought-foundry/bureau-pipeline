@@ -10,7 +10,8 @@ The answer never blocks for good. The review's job is stopped by its own limit
 after 65 minutes, so one that has had its machine for more than `COUNTS_FOR`
 minutes is hung and holds nothing. One that still waits for a machine is never
 replaced, since a new one would only go to the back of the line; past the same
-time a note is due.
+time a note is due. And one that GitHub never started, queued with no job at all
+for more than `NEVER_STARTED_AFTER` minutes, holds nothing.
 
 A run started by hand is listed under the default branch, and only its title can
 name its pull request ("QA Review #1940"). One whose title names none may be for
@@ -33,10 +34,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 CLEAR, RUNNING, WAITING, HUNG, UNREAD = "clear", "running", "waiting", "hung", "unread"
+NEVER_STARTED = "never started"
 
 #: Minutes a running review counts for, from when its job got a machine; and
 #: minutes a waiting one waits before a note is due.
 COUNTS_FOR = 90
+#: Minutes a queued run may have no job. The number and its reason are
+#: `stranded_fix.DEAD_QUEUED_RUN_MINUTES`' (DRE-9773), and so is the limit to
+#: `queued`: a run in any other status may rightly have no job yet.
+NEVER_STARTED_AFTER = 30
 #: Runs made in this many hours are listed. An older run that was started again
 #: keeps its old time, and is found by the pull request's head instead.
 HOURS_BACK = 24
@@ -96,7 +102,7 @@ def look(read: Callable[[list], str | None], repo: str, workflow: str, *,
         found = [_one(read, repo, run, now) for run in live.values()]
     except _Unread as e:
         return Look(UNREAD, f"could not read {e}")
-    for kind in (RUNNING, WAITING, HUNG):
+    for kind in (RUNNING, WAITING, HUNG, NEVER_STARTED):
         for one in found:
             if one.kind == kind:
                 return one
@@ -114,15 +120,23 @@ def _one(read: Callable, repo: str, run: dict, now: datetime) -> Look:
     ident = run["id"]
     whose = ("; it was started by hand and its title names no pull request, so it may be "
              "for another" if run["event"] == "workflow_dispatch" and titled(run) is None else "")
+    waited = _minutes(run.get("run_started_at") or run["created_at"], now, ident)
+    late = run["status"] == "queued" and waited > NEVER_STARTED_AFTER
     started = None
-    if run["status"] == "in_progress":
-        page = _page(read, f"repos/{repo}/actions/runs/{ident}/jobs?per_page=100",
-                     f"the jobs of run {ident}", "jobs")
+    if run["status"] == "in_progress" or late:
+        what = f"the jobs of run {ident}"
+        page = _page(read, f"repos/{repo}/actions/runs/{ident}/jobs?per_page=100", what, "jobs")
+        if late and not page["jobs"]:
+            if page["total_count"]:
+                raise _Unread(what)
+            return Look(NEVER_STARTED, f"GitHub never started the review in run {ident}: it has "
+                                       f"been queued for {waited} minutes with no job{whose}",
+                        ident, waited)
         started = min((job["started_at"] for job in page["jobs"]
                        if job.get("status") == "in_progress" and job.get("started_at")),
                       default=None)
     if started is None:
-        minutes = _minutes(run.get("run_started_at") or run["created_at"], now, ident)
+        minutes = waited
         return Look(WAITING, f"the review in run {ident} has waited {minutes} minutes for a "
                              f"machine{whose}", ident, minutes)
     minutes = _minutes(started, now, ident)
@@ -181,7 +195,8 @@ def _gh(argv: list) -> str | None:
 
 def main(argv: list | None = None) -> int:
     """For the shell steps: one line, `wait: <why>` or `go`. A caller that gets
-    neither waits, so a crash here is never read as "no review"."""
+    neither waits, so a crash here is never read as "no review". A run that was
+    passed over is named on the log."""
     parser = argparse.ArgumentParser(description=main.__doc__)
     for name in ("--repo", "--workflow", "--branch", "--head"):
         parser.add_argument(name, required=True)
@@ -192,6 +207,8 @@ def main(argv: list | None = None) -> int:
         return 0
     found = look(_gh, args.repo, args.workflow, number=args.number, branch=args.branch,
                  head=args.head, now=datetime.now(UTC))
+    if found.kind in (HUNG, NEVER_STARTED):
+        print(f"passed over: {found.why}", file=sys.stderr)
     print(f"wait: {found.why}" if found.holds else "go")
     return 0
 

@@ -1534,7 +1534,7 @@ review_goes_first() {
     echo "merge slot: release for the review — slot=$gave"
     if [ "$gave" = released ]; then
       sweep_wake
-      printf '%s' "$(python3 "$SLOT_SCRIPT" waiting-note --head "$SHA" --holder none)" > /tmp/current-main-note.md
+      printf '%s' "$(python3 "$SLOT_SCRIPT" waiting-note --head "$SHA" --holder review)" > /tmp/current-main-note.md
       current_main_note "$(python3 -I -c 'import sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_slot; print(merge_slot.waiting_marker(sys.argv[1]))' "$SHA")"
     fi
     CM_LINE="waiting — a review goes first (${said:-no answer})"
