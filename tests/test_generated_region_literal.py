@@ -64,14 +64,26 @@ def test_a_region_that_holds_more_than_the_literal_is_code(before, after):
     source('    "shop": print(),\n'),
     source('    **OTHERS,\n'),
     source('    "shop": f"{LIMIT}",\n'),
+    source('    "shop": set(),\n'),
+    source('    "shop": 5,\n'),
+    source('    5: "example/shop",\n'),
 ])
 def test_the_literal_keeps_its_name_and_plain_values(after):
     assert judged(source(), after) == "code"
 
 
-def test_every_listed_file_names_its_literal_and_holds_it():
-    assert set(tdd._GENERATED_LITERALS) == set(tdd._GENERATED_REGION_PROOFS)
-    for path, name in tdd._GENERATED_LITERALS.items():
+@pytest.mark.parametrize("mark", ["\x0c", "\u2028"])
+def test_a_line_ends_only_where_python_ends_it(mark):
+    joined = source(below=f"# why{mark}LIMIT = 5\n")
+    apart = source(below="# why\nLIMIT = 5\n")
+    assert judged(joined, apart) == "code"
+    assert judged(apart, joined) == "code"
+    assert judged(joined, source(TWO, below=f"# why{mark}LIMIT = 5\n")) == "docs"
+
+
+def test_every_listed_file_holds_its_literal():
+    assert set(tdd._GENERATED_REGION_PROOFS) <= set(tdd._GENERATED_LITERALS)
+    for path in tdd._GENERATED_REGION_PROOFS:
         text = (ROOT / path).read_text(encoding="utf-8")
         assert tdd._around_generated_literal(
-            text, tdd._BEGIN_GENERATED, tdd._END_GENERATED, name) is not None, path
+            path, text, tdd._BEGIN_GENERATED, tdd._END_GENERATED) is not None, path
