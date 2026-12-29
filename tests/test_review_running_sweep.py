@@ -105,6 +105,7 @@ class TestTheReminder:
         for _ in range(3):
             sweep(board, _pr())
         assert len(board.comments) == 1 and LONG_WAIT.why in board.comments[0]
+        assert f"cancel run {LONG_WAIT.run}" in board.comments[0]
         sweep(board, _pr(head=NEW_HEAD))
         assert len(board.comments) == 2
 

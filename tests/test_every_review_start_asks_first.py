@@ -65,12 +65,38 @@ def test_no_reason_outlives_its_step():
     assert set(WITHOUT) <= set(FOUND)
 
 
-#: Every other script that starts a review -> what holds it, or why nothing does.
-ELSEWHERE = {
-    "design_answer.py": "the CEO's answer is new to a review that is running, so that one is "
-                        "replaced on purpose",
-    "report_fix_result.sh": "asks `review_running.py`",
+#: The one start that replaces a running review on purpose. There is no second.
+ON_PURPOSE = {
+    "design_answer.py": "a review that began without the CEO's answer is meant to be replaced",
 }
+#: Every other script that starts a review -> what holds it, or why nothing does.
+ELSEWHERE = {**ON_PURPOSE, "report_fix_result.sh": "asks `review_running.py`"}
+
+#: File -> how many commands in it start a run again or update a branch, and
+#: what holds them. The first two are known gaps, each with its owner.
+AGAIN = {
+    "medic.yml": (2, "NOT YET: both of the medic's restarts are changed by DRE-14206"),
+    "evaluate_and_merge.sh": (2, "NOT YET: the merge gate's own branch updates"),
+    "hygiene.py": (4, "two commands and their two checks; the cleanup looks right before each"),
+    "hung_job.py": (1, "the pipeline's own tests on the default branch, never a review"),
+    "merged_review_resend.py": (1, "a merged pull request, which has no open review to cut off"),
+}
+AGAIN_COMMAND = re.compile(
+    r'"run", "rerun"|/update-branch"|rerun-failed-jobs"|gh run rerun ["$]')
+
+
+def test_only_one_start_replaces_a_running_review_on_purpose():
+    assert list(ON_PURPOSE) == ["design_answer.py"]
+    source = (SCRIPTS / "design_answer.py").read_text(encoding="utf-8")
+    assert source.count('"workflow", "run", workflow') == 1
+
+
+def test_every_other_restart_and_branch_update_is_named():
+    files = [*SCRIPTS.glob("*.py"), *SCRIPTS.glob("*.sh"),
+             *(SCRIPTS.parent / ".github" / "workflows").glob("*.yml")]
+    found = {path.name: n for path in files if path.name != "reconcile.py"
+             and (n := len(AGAIN_COMMAND.findall(path.read_text(encoding="utf-8"))))}
+    assert found == {name: count for name, (count, _why) in AGAIN.items()}
 
 
 def test_every_other_script_that_starts_a_review_is_named():
