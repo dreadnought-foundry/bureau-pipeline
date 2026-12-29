@@ -1023,7 +1023,13 @@ def off_run(test, script, declaration, stage, main, path):
         fx["pr_files"] = MIGRATION_PR
     ev = w.evaluate(246, **fx)
     td = str(w.td)
-    return [[a.replace(td, "<TD>") for a in c] for c in ev.calls], ev
+    return [[a.replace(td, "<TD>") for a in c] for c in without_the_review_look(ev.calls)], ev
+
+
+def without_the_review_look(calls):
+    """The records are older than the question whether a review is running, which only
+    reads (DRE-14311, test_merge_gate_asks_before_an_update.py)."""
+    return [c for c in calls if not any("/actions/workflows/" in a for a in c)]
 
 
 def off_key(declaration, stage, main, path):

@@ -36,7 +36,7 @@ GOLDEN = ROOT / "tests" / "fixtures" / "merge_set_off_calls.json"
 sys.path.insert(0, str(ROOT / "tests"))
 
 from test_merge_gate_current_main_wiring import (  # noqa: E402
-    H, H3, OTHER, RUNNING, UNIT_RED, World, approve, verifier_fail,
+    H, H3, OTHER, RUNNING, UNIT_RED, World, approve, verifier_fail, without_the_review_look,
 )
 from test_merge_gate_red_main_hold import answer  # noqa: E402
 
@@ -192,7 +192,7 @@ def walk(test, declaration, stage, path):
     for ev in PATHS[path](w):
         read, wakes = steady(w), w.dispatches()
         steps.append({
-            "calls": [[read(a) for a in c] for c in ev.calls],
+            "calls": [[read(a) for a in c] for c in without_the_review_look(ev.calls)],
             "wakes": wakes[sent:],
             "current-main": [read(ln) for ln in ev.cm_lines],
             "exit": ev.proc.returncode})
