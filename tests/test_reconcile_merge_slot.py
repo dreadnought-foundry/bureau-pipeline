@@ -278,6 +278,16 @@ def test_a_free_slot_goes_to_the_longest_waiting_pull_request_only(switch_on, ca
     assert "holder=none" in line and "2 waiting" in line and "#245" in line, line
 
 
+def test_one_that_waited_for_its_review_keeps_its_turn(switch_on):
+    """DRE-14311: it gave the slot back so that a review isn't cut off."""
+    waiting = _waiting(HEAD_245, AT_1000, holder="review")
+    fake = _hand(Fake(prs=[
+        _pr(245, HEAD_245, comments=[waiting]),
+        _pr(246, HEAD_246, comments=[_waiting(HEAD_246, AT_1005)]),
+    ]))
+    assert fake.dispatched == [245]
+
+
 def test_a_red_main_repair_goes_first(switch_on):
     """ACCEPTANCE: `repair/` #250, waiting since 10:20, goes before `agent/`
     #245, waiting since 10:00."""

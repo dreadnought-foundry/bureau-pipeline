@@ -117,7 +117,9 @@ set -e
 #     test one side added names a file the other changed since the last test
 #     run: `refresh` updates the branch from the base and posts one note, per
 #     base tip for a fork and once per pull request for new tests, `wait`
-#     stops, `proceed` goes on.
+#     stops, `proceed` goes on. While a review of this pull request waits or
+#     runs, or that can't be read, the branch isn't updated and the step exits
+#     0 without merging (DRE-14311).
 #  7. Moves the card to In Review if it is still In Progress, merges pinned to
 #     the evaluated head, and comments the merge on the card. An epic is never
 #     moved: a branch named for one merges with the epic left in its lane, so
@@ -127,7 +129,8 @@ set -e
 #     is the one read from here. One refused with the head unmoved is a
 #     real failure, explained and red, unless GitHub's text says the head
 #     branch is out of date: then the branch is updated from the base once per
-#     base tip, one note says so, and the step exits 0 without merging.
+#     base tip, one note says so, and the step exits 0 without merging. That
+#     update waits for a review the same way as step 6's.
 #  8. Last of all, after every other after-merge write, runs
 #     scripts/branch_cleanup.py on the merged branch. No merge call carries
 #     --delete-branch: deleting a branch through the API makes GitHub close
@@ -582,8 +585,9 @@ set -e
 # DRE-10897 (2026-12-22). GitHub's server-side merge settles a declared
 #   drawing both sides changed line by line, the loss conflict_paths.py
 #   (DRE-10607) exists to prevent, and none of the gate's four server-side
-#   merges read the declaration. Each now calls server_merge_guard first, the
-#   script's one call of server_merge_check.py (DRE-10895). A declined one is
+#   merges read the declaration. Each now calls server_merge_guard right
+#   before it, the script's one call of server_merge_check.py (DRE-10895);
+#   the two branch updates ask about a review before that (DRE-14311). A declined one is
 #   left to the conflict round, which merges in a checkout by the
 #   declaration: the fix loop reads `declined` as DIRTY (DRE-10896). The slot
 #   is released before that dispatch, because the round's merge commit has
@@ -598,6 +602,14 @@ set -e
 #   a live one, until a person's account marks the pull request ready. It is
 #   asked only once the gate has decided to merge, one Linear read and, for a
 #   labeled card, one GitHub read. The sweep then makes the draft.
+# DRE-14311 (2026-12-29). A branch update makes a new commit, and that cuts off
+#   the review running on the old one: the reading is lost, and a whole new
+#   round follows. So review_goes_first asks review_running.py before each of
+#   the two updates, and only a clear "no" goes on. It comes before
+#   server_merge_guard, because a declined guard sends the fix agent, whose
+#   commit would cut the review off as well. The guard before the merge itself
+#   is unchanged: no branch is updated there, and an approved pull request
+#   doesn't wait for a second review.
 
 set -euo pipefail
 
@@ -1529,6 +1541,41 @@ server_merge_guard() {
   exit 0
 }
 
+# A new commit cuts off a review of the old one, so each of the two branch updates
+# asks before it (DRE-14311, review_running.py), and before server_merge_guard, which
+# sends the fix agent when it declines. Only `go` goes: a review that
+# waits or runs, a list that can't be read and no answer at all update nothing. The
+# slot goes back with a waiting note, which keeps this one's turn for the sweep. That
+# note has its own opener (`merge_slot.REVIEW_OPENER`) and its whole line as the marker,
+# so it and the slot's other waiting notes at this head neither swallow nor delete each
+# other. An empty marker would match every comment of the
+# gate's own, so with no line nothing is posted. The runs are read with the workflow's
+# own token: the qa-bot App has no right to them.
+review_goes_first() {
+  local said gave note
+  said=$(GH_TOKEN="$WORKFLOW_TOKEN" python3 .bureau-pipeline/scripts/review_running.py \
+    --repo "$REPO_FULL" --number "$PR" --branch "$BRANCH" --head "$SHA" \
+    || echo "wait: the look for a running review failed")
+  said=$(printf '%s\n' "$said" | head -1)
+  [ "$said" = go ] && return 0
+  said=${said#wait: }
+  echo "update-branch: PR #$PR isn't updated now, because it would cut off a review (${said:-no answer}); the next evaluation decides again"
+  if [ "$CURRENT_MAIN" = on ]; then
+    gave=$(slot_release)
+    echo "merge slot: release for the review — slot=$gave"
+    if [ "$gave" = released ]; then
+      sweep_wake
+      note=$(python3 "$SLOT_SCRIPT" waiting-note --head "$SHA" --holder review || true)
+      if [ -n "$note" ]; then
+        printf '%s' "$note" > /tmp/current-main-note.md
+        current_main_note "$note"
+      fi
+    fi
+    CM_LINE="waiting — a review goes first (${said:-no answer})"
+  fi
+  exit 0
+}
+
 [ "$DECISION" = "merge" ] || exit 0
 
 # The slot, then main read again (DRE-10712). Every branch the gate merges
@@ -1668,6 +1715,7 @@ if [ "$REFRESH" = "refresh" ]; then
   # One PUT for every rule, bound to the evaluated head. It merges the base in
   # on GitHub's servers — the fork refresh and the current-main refresh both —
   # so the guard asks first (DRE-10897).
+  review_goes_first
   server_merge_guard
   if gh api -X PUT "repos/$REPO_FULL/pulls/$PR/update-branch" -f expected_head_sha="$SHA" >/dev/null; then
     if [ "$REFRESH_RULE" = "current-main" ]; then
@@ -1792,6 +1840,7 @@ if ! gh pr merge "$PR" "$MERGE_METHOD" --match-head-commit "$SHA" 2>/tmp/merge-e
       else
         # The update merges the base in on GitHub's servers: asked first, after
         # the tip and receipt checks (DRE-10897).
+        review_goes_first
         server_merge_guard
         if gh api -X PUT "repos/$REPO_FULL/pulls/$PR/update-branch" -f expected_head_sha="$SHA" >/dev/null 2>/tmp/update-error.txt; then
           printf '♻️ %s — GitHub refused the merge because the head branch is out of date.\n\n%s\n' "$UPDATE_MARK" \

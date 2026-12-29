@@ -368,6 +368,8 @@ if args[0] == "api":
                 fail()
             emit(fx["since_run"])
         emit(fx["compare"])
+    if "/actions/workflows/" in path:  # DRE-14311: no review is waiting or running
+        emit({"total_count": 0, "workflow_runs": []})
     if "actions/runs" in path:
         if fx["workflow_runs"] is None:
             fail()
@@ -727,10 +729,13 @@ class TheAnchorIsTheLastTestRunTest(unittest.TestCase):
 
     def assert_two_extra_reads(self, result):
         # Every read beyond today's, leaving out the refresh's own writes:
-        # the update and the note (gate_note.py's post and re-read).
+        # the update and the note (gate_note.py's post and re-read), and the look
+        # for a running review before it (DRE-14311, review_running.py).
         extra = [c for c in result.calls
                  if c not in todays_calls(base_advance=True)
                  and c not in result.puts
+                 and not any(f"/actions/workflows/pr-review.yml/runs?{key}=" in a
+                             for a in c for key in ("created", "head_sha"))
                  and not any(f"/issues/{PR}/comments" in a for a in c)]
         self.assertEqual(
             extra,
