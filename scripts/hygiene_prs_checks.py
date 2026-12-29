@@ -21,7 +21,16 @@ two acts, never a third:
    head is a new run id, so a new cause, and the key alone would re-run it —
    the row is `Left` instead.
 
-2. **A moot or superseded pull request is closed, with the evidence.** The
+   And it looks first (DRE-14271). On 2026-12-28 it restarted a review that had
+   failed because its base branch was gone, on the proof of a green run that had
+   skipped the review, and so canceled the one a person had started since. Now a
+   green run proves a flake only when it passed the very steps the red one
+   failed, and nothing is restarted when a newer attempt of the check is
+   waiting, running or finished, or when the base branch changed or is gone. It
+   looks when it plans and again right before the restart. A look that can't be
+   made, or a list that may be cut short, restarts nothing.
+
+2.**A moot or superseded pull request is closed, with the evidence.** The
    card its branch names has a newer pull request that merged (`card_pr.find`,
    through `ctx.gh`), or the card is `Canceled` or `Duplicate`. Newer means a
    higher number: the card search sees only `agent/<card>` branches, so a
@@ -55,6 +64,8 @@ import json
 import os
 import re
 import sys
+from datetime import datetime, timedelta
+from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import card_pr  # noqa: E402 — the one "which pull request is this card's" seam
@@ -98,6 +109,44 @@ def run_list_argv(repo: str, branch: str) -> list:
 
 def run_log_argv(repo: str, run_id: int | str) -> list:
     return ["gh", "run", "view", str(run_id), "--repo", repo, "--log-failed"]
+
+
+def run_argv(repo: str, run_id: int | str) -> list:
+    return ["gh", "api", f"repos/{repo}/actions/runs/{run_id}"]
+
+
+def jobs_argv(repo: str, run_id: int | str) -> list:
+    return ["gh", "api", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100"]
+
+
+def pull_argv(repo: str, number: int | str) -> list:
+    return ["gh", "api", f"repos/{repo}/pulls/{number}"]
+
+
+def base_argv(repo: str, branch: str) -> list:
+    """The branches whose names begin like this one. An empty list, not an
+    error, when there is none, so "gone" and "unread" stay apart."""
+    return ["gh", "api", f"repos/{repo}/git/matching-refs/heads/{quote(branch)}",
+            "--jq", ".[].ref"]
+
+
+def base_moves_argv(repo: str, number: int | str) -> list:
+    """When the pull request's base branch changed, one time a line."""
+    return ["gh", "api", "--paginate", f"repos/{repo}/issues/{number}/timeline?per_page=100",
+            "--jq", '.[] | select(.event == "base_ref_changed" or '
+                    '.event == "automatic_base_change_succeeded") | .created_at']
+
+
+def head_runs_argv(repo: str, workflow: int | str, head: str) -> list:
+    return ["gh", "api",
+            f"repos/{repo}/actions/workflows/{workflow}/runs?head_sha={head}&per_page=100"]
+
+
+def hand_runs_argv(repo: str, workflow: int | str) -> list:
+    """The runs started by hand, which GitHub lists under the default branch
+    whatever pull request they are for."""
+    return ["gh", "api", f"repos/{repo}/actions/workflows/{workflow}/runs"
+                         "?event=workflow_dispatch&per_page=100"]
 
 
 def ahead_argv(repo: str, base: str, head: str) -> list:
@@ -194,20 +243,147 @@ def _spent(pull: dict, sha7: str) -> bool:
     return False
 
 
+def _json(ctx: hygiene.Context, argv: list, what: str, *needs: str) -> dict:
+    """An object carrying every one of `needs`, or `Unreadable`."""
+    try:
+        found = json.loads(_read(ctx, argv, what) or "null")
+    except ValueError as e:
+        raise Unreadable(what, e) from e
+    missing = [n for n in needs if not isinstance(found, dict) or found.get(n) is None]
+    if missing:
+        raise Unreadable(what, ValueError(f"the answer names no {', '.join(missing)}"))
+    return found
+
+
+def _job(ctx: hygiene.Context, repo: str, run_id: str, check: str) -> dict:
+    """The job of that name in the run's newest attempt, {} when it has none."""
+    jobs = _json(ctx, jobs_argv(repo, run_id), f"the jobs of run {run_id}", "jobs")["jobs"]
+    return next((j for j in jobs if j.get("name") == check), {})
+
+
+def _did_the_work(red: dict, green: dict) -> bool:
+    """Did the green job pass every step the red one failed? A review of a draft
+    is green with every step that reviews skipped, and proves nothing."""
+    failed = [s.get("name") for s in red.get("steps") or []
+              if s.get("conclusion") in ("failure", "timed_out", "cancelled")]
+    passed = {s.get("name") for s in green.get("steps") or [] if s.get("conclusion") == GREEN}
+    return bool(failed) and green.get("conclusion") == GREEN and passed.issuperset(failed)
+
+
+def _newer(ctx: hygiene.Context, repo: str, argv: list, what: str, run_id: str,
+           started: str, proof: str | None = None) -> dict | None:
+    """A run on this list, other than `run_id`, that has not ended or began after
+    `started`; None when there is none. The green run that proves the flake is
+    not one of them while it stands as it was read: ended, and green."""
+    page = _json(ctx, argv, what, "total_count", "workflow_runs")
+    runs = page["workflow_runs"]
+    for r in runs:
+        if str(r.get("id")) == run_id:
+            continue
+        if not r.get("status") or not r.get("created_at"):
+            raise Unreadable(what, ValueError("a run on the list names no status or time"))
+        if (str(r.get("id")) == proof and r["status"] == "completed"
+                and r.get("conclusion") == GREEN):
+            continue
+        if (r["status"] != "completed"
+                or (r.get("run_started_at") or r["created_at"]) >= started):
+            return r
+    if page["total_count"] > len(runs):  # newest first: the rest are older
+        day_before = (_when(started, what) - timedelta(days=1))
+        if not runs or _when(runs[-1]["created_at"], what) > day_before:
+            raise Unreadable(what, ValueError(
+                f"only {len(runs)} of {page['total_count']} runs were listed, and they "
+                "reach back less than a day, so one that still runs could be missing"))
+    return None
+
+
+def _when(stamp: str, what: str) -> datetime:
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except (ValueError, AttributeError) as e:
+        raise Unreadable(what, e) from e
+
+
+def _standing(ctx: hygiene.Context, repo: str, pull: dict, check: str,
+              run_id: str, proof: str | None = None) -> tuple[str | None, str]:
+    """(why this red run may not be restarted, or None; what the look read, to
+    compare with the next one). DRE-14271: a restart takes the slot its check
+    shares with every other run for the pull request, so it cancels a newer one."""
+    number, head = pull["number"], pull["headRefOid"]
+    now = _json(ctx, pull_argv(repo, number), f"#{number} as it stands", "state", "head", "base")
+    if now["state"] != "open" or (now["head"] or {}).get("sha") != head:
+        return f"#{number} was closed or moved on from head {head[:7]}", ""
+    own = _json(ctx, run_argv(repo, run_id), f"run {run_id}",
+                "status", "created_at", "run_started_at", "run_attempt", "workflow_id")
+    if own["status"] != "completed" or own.get("conclusion") == GREEN:
+        return f"{check} was already started again in run {run_id}", ""
+    seen = f"attempt {own['run_attempt']}"
+    branch = (now["base"] or {}).get("ref") or ""
+    what = f"whether the base branch {branch} is there"
+    if not branch:
+        raise Unreadable(what, ValueError("the pull request names no base branch"))
+    if f"refs/heads/{branch}" not in _read(ctx, base_argv(repo, branch), what).split():
+        return f"the base branch {branch} is gone, so run {run_id} can't work again", seen
+    what = f"when #{number}'s base branch changed"
+    for moved in _read(ctx, base_moves_argv(repo, number), what).split():
+        if _when(moved, what) >= _when(own["created_at"], what):
+            return (f"the base branch changed after run {run_id} was made, and a restart "
+                    "keeps the old one"), seen
+    started, workflow = own["run_started_at"], own["workflow_id"]
+    run = _newer(ctx, repo, head_runs_argv(repo, workflow, head),
+                 f"the runs of {check} at head {head[:7]}", run_id, started, proof)
+    if run is not None:
+        return f"a newer or unfinished attempt of {check} is there: run {run['id']}", seen
+    run = _newer(ctx, repo, hand_runs_argv(repo, workflow),
+                 f"the runs of {check} started by hand", run_id, started)
+    if run is not None:  # GitHub lists it under the default branch and names no change
+        return (f"run {run['id']} of {check} was started by hand, by a person or by the "
+                "pipeline, and is newer or unfinished, and GitHub doesn't say which pull "
+                "request it is for"), seen
+    return None, seen
+
+
+def _stands_back(repo: str, pull: dict, why: str) -> hygiene.Left:
+    return hygiene.Left(
+        lane=LANE, target=_target(repo, pull), why=why,
+        recommendation="nothing was restarted — start the check by hand only when no run of "
+                       "it for this pull request is waiting or running",
+    )
+
+
+def _still(ctx: hygiene.Context, repo: str, pull: dict, check: str, run_id: str, seen: str,
+           proof: str | None):
+    """The same look again, made by the core right before the restart is sent."""
+    def look() -> hygiene.Left | None:
+        try:
+            why, now = _standing(ctx, repo, pull, check, run_id, proof)
+        except Unreadable as e:
+            return _unreadable(repo, pull, e)
+        if why is None and now != seen:
+            why = f"{check} was already started again in run {run_id}"
+        return None if why is None else _stands_back(repo, pull, why)
+    return look
+
+
 def _proof(ctx: hygiene.Context, repo: str, head: str, runs: list,
            check: str, run_id: str, workflow: str | None) -> tuple | None:
-    """(cause tail, evidence) proving this red run a flake, or None."""
+    """(cause tail, evidence, the green run or None) proving this red run a
+    flake, or None."""
     own = next((r for r in runs if str(r.get("databaseId")) == run_id), None)
     name = (own or {}).get("name") or workflow
+    red = None
     for r in runs:
         if (str(r.get("databaseId")) != run_id and r.get("name") == name
                 and r.get("headSha") == head and r.get("conclusion") == GREEN):
             green = str(r["databaseId"])
-            return f"green in run {green}", [f"run {run_id}", f"run {green}"]
+            red = _job(ctx, repo, run_id, check) if red is None else red
+            if not _did_the_work(red, _job(ctx, repo, green, check)):
+                continue
+            return f"green in run {green}", [f"run {run_id}", f"run {green}"], green
     log = _read(ctx, run_log_argv(repo, run_id), f"the log of run {run_id}")
     for signature, matches in SIGNATURES:
         if matches(log):
-            return signature, [f"run {run_id}", f"log {signature}"]
+            return signature, [f"run {run_id}", f"log {signature}"], None
     return None
 
 
@@ -223,6 +399,7 @@ def _flaky(ctx: hygiene.Context, repo: str, pull: dict):
         runs = json.loads(_read(ctx, run_list_argv(repo, branch), what) or "[]")
     except ValueError as e:  # a payload that is not JSON is unreadable, not empty
         raise Unreadable(what, e) from e
+    stood_back = None
     for check, run_id, workflow in red:
         proof = _proof(ctx, repo, head, runs, check, run_id, workflow)
         if proof is None:
@@ -234,7 +411,11 @@ def _flaky(ctx: hygiene.Context, repo: str, pull: dict):
                 recommendation=f"read the run — {check} is red again in run {run_id} "
                                "after this head's one rerun",
             )
-        tail, evidence = proof
+        tail, evidence, green = proof
+        why, seen = _standing(ctx, repo, pull, check, run_id, green)
+        if why is not None:
+            stood_back = stood_back or _stands_back(repo, pull, why)
+            continue  # another red check on this head may still be a fluke
         cause = f"{check} red in run {run_id}, {tail} at head {sha7}"
         evidence = [*evidence, f"check {check}", f"head {sha7}"]
         act = "hygiene-check-rerun"
@@ -243,8 +424,9 @@ def _flaky(ctx: hygiene.Context, repo: str, pull: dict):
             writes=[hygiene.gh_rerun(repo, run_id),
                     hygiene.gh_pr_comment(repo, pull["number"],
                                           hygiene.receipt(act, cause, evidence, ctx.now))],
+            still=_still(ctx, repo, pull, check, run_id, seen, green),
         )
-    return None
+    return stood_back
 
 
 # --------------------------------------------------------------------------- #

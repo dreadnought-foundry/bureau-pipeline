@@ -350,6 +350,10 @@ class Action:
     cause: str
     evidence: list
     writes: list
+    # One more look right before the first write (DRE-14271): the leg plans every
+    # project before it acts on any. It answers None to go on, or the `Left` row
+    # that takes the action's place.
+    still: Callable | None = None
 
 
 @dataclass
@@ -966,6 +970,10 @@ def run_leg(board_doc: dict, ctx: Context) -> dict:
     ledger_actions = []
     for action in actions:
         outcome = _execute(board, action, ctx)
+        if isinstance(outcome, Left):  # its second look said no: nothing was sent
+            print(f"left: {outcome.target} — {outcome.why}")
+            items.append(outcome)
+            continue
         ledger_actions.append({
             "lane": action.lane, "target": action.target, "act": action.act,
             "cause": action.cause, "evidence": list(action.evidence),
@@ -979,7 +987,7 @@ def run_leg(board_doc: dict, ctx: Context) -> dict:
     }
 
 
-def _execute(board: Board, action: Action, ctx: Context) -> str:
+def _execute(board: Board, action: Action, ctx: Context) -> str | Left:
     if _suppressed(board, action):
         print(f"suppressed: {action.target} {TAGS[action.act]} — {action.cause}")
         return "suppressed"
@@ -987,6 +995,10 @@ def _execute(board: Board, action: Action, ctx: Context) -> str:
         for write in action.writes:
             print(f"would: {write.describe()}")
         return "would"
+    if action.still is not None:
+        left = action.still()
+        if left is not None:
+            return left
     for write in action.writes:
         try:
             guard(write, ctx)
