@@ -3272,6 +3272,14 @@
     },
     {
       "file": ".github/workflows/merge-gate.yml",
+      "anchor": "--body-file /tmp/review-first-note.md",
+      "step": "Evaluate and merge",
+      "kind": "undeclared-act",
+      "means": "In a prelaunch repo this PR touches something outside the folders the project opened, so the gate waits for the critic's APPROVE; it says so once per head.",
+      "why": "A status note, not an act: it records a wait the gate already decided, and has the same standing as the gate's hold note beside it, which shipped as no registry row either. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change. It is posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the marker is the head, so a trailer is a change to that idempotence key, and the card that converts the human note owns this one with it."
+    },
+    {
+      "file": ".github/workflows/merge-gate.yml",
       "anchor": "--body-file /tmp/red-main-held-note.md",
       "step": "Evaluate and merge",
       "kind": "undeclared-act",

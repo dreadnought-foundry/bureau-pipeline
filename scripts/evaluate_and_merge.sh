@@ -621,10 +621,17 @@ STAGE_CHANGE_TAG=stage-changed
 # The note a merge that skipped the review leaves, once per head (DRE-10719).
 prelaunch_note() {
   local tag=$PRELAUNCH_MERGE_TAG
-  printf '%s @%s — merged on its green build without waiting for review, because %s is prelaunch (standards/release-stage.md).\n\n%s\n' \
-    "$tag" "$SHA" "$REPO_FULL" \
-    "The review follows after the merge. If it asks for changes, its findings become one follow-up card, which blocks nothing." \
-    > /tmp/prelaunch-body.md
+  if [ "${REVIEW_FIRST:-}" = no-serious-fault ]; then
+    printf '%s @%s — merged on its green build after a review that names no serious fault, because %s is prelaunch (standards/release-stage.md).\n\n%s\n' \
+      "$tag" "$SHA" "$REPO_FULL" \
+      "The review's findings become one follow-up card, which blocks nothing." \
+      > /tmp/prelaunch-body.md
+  else
+    printf '%s @%s — merged on its green build without waiting for review, because %s is prelaunch (standards/release-stage.md).\n\n%s\n' \
+      "$tag" "$SHA" "$REPO_FULL" \
+      "The review follows after the merge. If it asks for changes, its findings become one follow-up card, which blocks nothing." \
+      > /tmp/prelaunch-body.md
+  fi
   python3 .bureau-pipeline/scripts/pipeline_act.py receipt prelaunch-merge \
     --body-file /tmp/prelaunch-body.md --out /tmp/prelaunch-note.md || return 1
   python3 .bureau-pipeline/scripts/gate_note.py \
@@ -676,6 +683,8 @@ merged() {
   fi
   MERGED_HOW="CI green + critic APPROVE"
   [ "$SKIPPED_REVIEW" = yes ] && MERGED_HOW="CI green, prelaunch: merged before the review"
+  [ "$SKIPPED_REVIEW" = yes ] && [ "${REVIEW_FIRST:-}" = no-serious-fault ] \
+    && MERGED_HOW="CI green + a review that names no serious fault"
   # A set's member finished again (DRE-12939): the run that stopped may have told its card.
   if [ "${MERGE_SET_AGAIN:-}" = yes ] && [ -n "$CARD" ] && [[ "$(python3 .bureau-pipeline/scripts/linear_ops.py \
       count-comments "$CARD" "🔀 Auto-merged by qa-bot: $MERGED_HOW. PR: $PR_URL" 2>/dev/null)" =~ ^[1-9] ]]; then
@@ -998,11 +1007,11 @@ python3 .bureau-pipeline/scripts/proof_record.py gather \
 RELEASE_PATH=.github/bureau/release.json
 STAGE_CHANGE=no
 STAGE_CHANGE_ARGS=()
-# One side of the pull request's release.json, decoded into $2: prints
-# present, absent (GitHub's 404) or unreadable.
+# One side of the pull request's release.json, or of the file $3 names,
+# decoded into $2: prints present, absent (GitHub's 404) or unreadable.
 release_at() {
   rm -f "$2"
-  if gh api "repos/$REPO_FULL/contents/$RELEASE_PATH?ref=$1" > "$2.raw" 2>"$2.err"; then
+  if gh api "repos/$REPO_FULL/contents/${3:-$RELEASE_PATH}?ref=$1" > "$2.raw" 2>"$2.err"; then
     python3 -I -c 'import base64, json, sys; open(sys.argv[2], "wb").write(base64.b64decode(json.load(open(sys.argv[1]))["content"]))' "$2.raw" "$2" 2>/dev/null \
       && echo present || echo unreadable
   elif grep -q 'HTTP 404' "$2.err"; then
@@ -1057,6 +1066,30 @@ print("yes" if release_stage.changes_stage(*sides) else "no")' \
   fi
 fi
 
+# Whether this change waits for an approving review in a prelaunch project
+# (standards/release-stage.md), by the settings on the default branch: it does
+# when it touches anything outside the folders the project opened. Empty asks
+# for no review. The compare record is already here, so the one read this makes
+# is the change's own version of the settings, and only for a change to that
+# file where the setting is off.
+MERGE_SETTINGS=.github/bureau/merge-recheck.json
+review_first() {
+  python3 .bureau-pipeline/scripts/order_sensitive_refresh.py review-first \
+    --declaration-file "$MERGE_SETTINGS" --compare-file /tmp/compare.json "$@" 2>/dev/null \
+    || echo 'review_first=unreadable'
+}
+REVIEW_FIRST=$(review_first)
+if [ "$REVIEW_FIRST" = review_first=ask ]; then
+  case "$(release_at "$SHA" /tmp/merge-settings-after.json "$MERGE_SETTINGS")" in
+    present|absent) REVIEW_FIRST=$(review_first --proposed-file /tmp/merge-settings-after.json) ;;
+    *) REVIEW_FIRST=review_first=unreadable ;;
+  esac
+fi
+case "$REVIEW_FIRST" in
+  review_first=*) REVIEW_FIRST=${REVIEW_FIRST#review_first=} ;;
+  *) REVIEW_FIRST=unreadable ;;
+esac
+
 # Empty until the scope second look below fills it (DRE-7165).
 SCOPE_ARGS=()
 # Empty until the stage look below reads the stage (DRE-10719).
@@ -1084,6 +1117,7 @@ gate_decision() {
     --proof-record-file /tmp/proof-record.json \
     --base-ref "$BASE" \
     --default-branch "$DEFAULT_BRANCH" \
+    "--review-first=$REVIEW_FIRST" \
     ${COMMENTS_ARGS[@]+"${COMMENTS_ARGS[@]}"} \
     ${FILES_ARGS[@]+"${FILES_ARGS[@]}"} \
     ${SCOPE_ARGS[@]+"${SCOPE_ARGS[@]}"} \
@@ -1285,7 +1319,7 @@ CM_LINE="waiting — decided $DECISION: $(reason_of /tmp/gate-decision)"
 if [ "$MERGE_SET_MODE" = check ]; then
   SKIPPED_REVIEW=no
   grep -qx 'skipped_review=true' /tmp/gate-decision && SKIPPED_REVIEW=yes
-  declare -p SHA BRANCH BASE CARD PR_URL SKIPPED_REVIEW STAGE_CHANGE > "$MERGE_SET_FACTS"
+  declare -p SHA BRANCH BASE CARD PR_URL SKIPPED_REVIEW STAGE_CHANGE REVIEW_FIRST > "$MERGE_SET_FACTS"
   printf '%s\n' "$DECISION" > "$MERGE_SET_SAYS"
   exit 0
 fi
@@ -1326,6 +1360,28 @@ elif [ -n "$STANDING_HOLD" ]; then
   else
     echo "red-main hold on $STANDING_HOLD still stands: main reads ${MAIN:-unread}"
   fi
+fi
+
+# That wait for the review, said once per version. A `hold` says its reason in
+# the hold note below.
+if [ "$DECISION" = wait ] && grep -q '^reason=this change needs its review first' /tmp/gate-decision; then
+  REVIEW_MARK="Merge gate: review first @$SHA"
+  WHERE="This change touches something outside the folders it opened in \`$MERGE_SETTINGS\`."
+  [ "$REVIEW_FIRST" != unreadable ] \
+    || WHERE="Whether this change stays inside the folders it opened in \`$MERGE_SETTINGS\` could not be read."
+  UNTIL="has approved this version"
+  [ "$REVIEW_FIRST" != no-serious-fault ] \
+    || UNTIL="of this version has finished and names no serious fault"
+  printf '⏸️ %s\n\n%s\n' "$REVIEW_MARK" \
+    "This project has a change wait for its review. $WHERE It merges once the review $UNTIL. The review also has to say that it read every file: \`files-not-read: none\`. If it left that line out, start QA Review again by hand; nothing else does. If it names a number, split the change." \
+    > /tmp/review-first-note.md
+  python3 .bureau-pipeline/scripts/gate_note.py \
+    --repo "$REPO_FULL" \
+    --pr "$PR" \
+    --author "$QA_LOGIN" \
+    --marker "$REVIEW_MARK" \
+    --body-file /tmp/review-first-note.md \
+    || echo "the review-first note did not post — the wait stands; the next evaluation tries again"
 fi
 
 # The slot given back on a stop (DRE-10712), before any arm runs: a hold, a

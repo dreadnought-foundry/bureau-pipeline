@@ -51,12 +51,38 @@ malformed, or a read that failed. Every doubt reads `live`, the full gate.
   serious fault"). The critic's request for changes says `serious:yes` or
   `serious:no` right after its cause. Serious means a security gap, lost or
   wrong data, one company seeing another's data, a broken main flow, or a
-  database step that cannot be undone. `serious:yes`, a missing word and a
+  database step that cannot be undone. So is any fault that could make an
+  allergen answer, a "free from" claim or a nutrition number wrong, or that
+  touches a wall between customers. `serious:yes`, a missing word and a
   word nobody can read hold until a newer verdict replaces that one. So do a
   crashed review and a pull request too large to review, by their red check.
   With `serious:no` nothing waits and no fix run starts. The word is posted
   only on an ordinary `agent/` branch that leaves
   `.github/bureau/release.json` alone (`scripts/serious_word.py`).
+- **A project can have its changes wait for the review, except in folders it
+  opens.** It sets `"review_first_except": ["docs/"]` in its
+  `.github/bureau/merge-recheck.json`, each folder from the repo's root and with
+  a slash at the end. From then on a change merges on green only when every path
+  it touches is inside an open folder, upper and lower case included, and a
+  moved file counts at its old and its new path. Every other change needs the
+  critic's APPROVE for its version, as in a `live` repo, and a request for
+  changes on it carries no `serious:` word, so the fix run starts. An empty list
+  opens nothing. A new folder, or one misspelled in the list, waits. So does a
+  change to that settings file, the one that switches this on included, a list
+  that is not in this form, and a change whose files cannot all be read. The
+  list is read from the default branch. A project without the setting merges as
+  before.
+  Beside the list it can say what it accepts. `"approve"` is what it gets
+  without the word. With `"review_first_accepts": "no serious fault"`, a
+  finished review of that very version that says `serious:no` is enough as well:
+  the change merges, and the findings become a card. A missing review, one of an
+  earlier version, `serious:yes` and a missing word still wait. A change to the
+  settings file needs the APPROVE either way.
+  Under either word the review also has to say that it read every file, with
+  `files-not-read: none` on a line of its own (`briefs/critic.md`). Without that
+  line it counts as unfinished, and the change waits.
+  The price: a `repair/` of a red `main` waits for its review as well, and until
+  it merges the red `main` holds every other change in the project.
 - **A Verifier FAIL of the head still holds.** The gate never merges past a
   Verifier verdict for the head it would merge that does not pass. A Verifier
   verdict for an earlier head, or none, is not waited for: the Verifier checks
