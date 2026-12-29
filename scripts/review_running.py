@@ -23,11 +23,14 @@ the text, or None when the read failed. This module writes nothing.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import re
+import subprocess  # nosec B404
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 CLEAR, RUNNING, WAITING, HUNG, UNREAD = "clear", "running", "waiting", "hung", "unread"
 
@@ -159,3 +162,27 @@ def _runs(read: Callable, path: str, what: str) -> list:
     if len(out) < page["total_count"]:
         raise _Unread(f"{what}: only {len(out)} of {page['total_count']} were listed")
     return list(out.values())
+
+
+def _gh(argv: list) -> str | None:
+    """One read on this process's own GH_TOKEN; None when it failed."""
+    done = subprocess.run(argv, capture_output=True, text=True, check=False)  # nosec B603 B607
+    return done.stdout if done.returncode == 0 else None
+
+
+def main(argv: list | None = None) -> int:
+    """For the shell steps: one line, `wait: <why>` or `go`. A caller that gets
+    neither waits, so a crash here is never read as "no review"."""
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    for name in ("--repo", "--workflow", "--branch", "--head"):
+        parser.add_argument(name, required=True)
+    parser.add_argument("--number", type=int, required=True)
+    args = parser.parse_args(argv)
+    found = look(_gh, args.repo, args.workflow, number=args.number, branch=args.branch,
+                 head=args.head, now=datetime.now(UTC))
+    print(f"wait: {found.why}" if found.holds else "go")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

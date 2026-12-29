@@ -17017,6 +17017,53 @@ def retry_dead_fix_runs() -> None:
         return  # one dispatch per sweep; the busy-guard handles the rest
 
 
+#: What `report_fix_result.sh` ends a refutation with when a review was in the
+#: way of the second look, and what it ends one with that spent it.
+REFUTATION_WAITS_KEY = "refutation-waits @"
+REFUTATION_SPENT_KEY = "refuted-finding @"
+#: Where the evidence ends in a refutation that waits, in the script's words.
+REFUTATION_WAITS_TAIL = "\n\nNothing was pushed. The reviewer's second look at this commit"
+
+
+def _take_waiting_second_look(pr: dict, since: list[dict]) -> bool:
+    """Start the second look a fix agent's evidence still waits for (DRE-14286).
+
+    `since` is what was said after the newest verdict, so a review that has
+    spoken since leaves the look to the next fix round. True when the evidence
+    is this head's and its look isn't spent, whether or not it could start now.
+    The evidence goes back on the thread under the key that spends the look
+    before the review starts: the review reads it there, and nothing starts a
+    second one. A start that fails is put back in line once; after that a
+    person is asked, on the pull request."""
+    sha8 = (pr.get("headRefOid") or "")[:8]
+    said = [c.get("body") or "" for c in since if is_worker_bot_comment(c)]
+    spent = [body for body in said if f"{REFUTATION_SPENT_KEY}{sha8}" in body]
+    waiting = [body for body in said
+               if f"{REFUTATION_WAITS_KEY}{sha8}" in body and body not in spent]
+    if not sha8 or len(waiting) <= len(spent):
+        return False
+    if _review_in_the_way(pr, "the fix agent's second look"):
+        return True
+    evidence = waiting[-1].split(REFUTATION_WAITS_TAIL)[0]
+    quoted = "\n".join(f"> {line}".rstrip() for line in evidence.splitlines())
+    if not _post_pr_note(pr["number"], (
+            "🔧 No review is in the way any more, so the reviewer takes the one second look "
+            f"at this commit now, with the fix agent's evidence:\n\n{quoted}\n\n"
+            f"{REFUTATION_SPENT_KEY}{sha8}")):
+        return True
+    print(f"second look: PR #{pr['number']} {sha8} — starting {review_workflow()}")
+    if _nudge(review_workflow(), pr["number"]):
+        return True
+    if spent:
+        failed = ("🛑 The reviewer's second look at this commit could not be started, twice. "
+                  "Somebody has to start the review, or answer the finding here.")
+    else:
+        failed = (f"{evidence}{REFUTATION_WAITS_TAIL} could not be started, so the sweep "
+                  f"tries once more.\n\n{REFUTATION_WAITS_KEY}{sha8}")
+    _post_pr_note(pr["number"], failed)
+    return True
+
+
 def redispatch_standing_verdicts() -> None:
     """DRE-3130: re-dispatch the fix agent for a PR carrying a REQUEST_CHANGES
     verdict on its current head that nobody is working — or, since DRE-5230,
@@ -17098,6 +17145,8 @@ def redispatch_standing_verdicts() -> None:
             if merge_gate.verdict_sha(line) != (pr.get("headRefOid") or ""):
                 continue
             at = next((i for i, c in enumerate(comments) if c is newest), -1)
+            if token == "REQUEST_CHANGES" and _take_waiting_second_look(pr, comments[at + 1:]):
+                continue
             if any(is_fix_loop_word(c) for c in comments[at + 1:]):
                 continue  # the loop already spoke about this verdict
             when = newest.get("createdAt")

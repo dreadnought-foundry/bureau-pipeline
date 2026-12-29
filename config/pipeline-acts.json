@@ -2727,6 +2727,28 @@
     },
     {
       "file": "scripts/reconcile.py",
+      "anchor": "so the reviewer takes the one second look",
+      "kind": "undeclared-act",
+      "means": "The sweep starts the second look a fix agent's evidence was waiting for (DRE-14286), once no review is in the pull request's slot. The evidence is quoted under `refuted-finding @<sha8>`.",
+      "why": "The act is `fix-finding-refuted`, which the registry already declares, and the registry pins ONE `emits` site per act: the fix run's own report. This is the same second look taken later by the sweep, under the same key, so the cap and qa-review.yml read it alike."
+    },
+    {
+      "file": "scripts/reconcile.py",
+      "anchor": "_post_pr_note(pr[\"number\"], failed)",
+      "kind": "not-an-act",
+      "means": "The second look of DRE-14286 could not be started. The first time the evidence goes back in line under `refutation-waits @<sha8>`; the second time the pull request gets a 🛑 note that asks a person.",
+      "why": "Nothing was sent, moved or held on the card: the failed start is already a write failure that turns the sweep red, and this comment says on the pull request what happens next."
+    },
+    {
+      "file": ".github/workflows/agent-fix.yml",
+      "anchor": "--body-file /tmp/fix-refutation-waits.md",
+      "step": "Report",
+      "kind": "not-an-act",
+      "means": "The fix agent answered the finding with evidence while a review was waiting or running for the same pull request (DRE-14286). The evidence is posted under `refutation-waits @<sha8>` and no review is started.",
+      "why": "Waiting is not an act: nothing is sent, moved or held for a person, and the second look isn't spent. The next fix round or the sweep takes it, and either posts the `refuted-finding @<sha8>` receipt that spends it."
+    },
+    {
+      "file": "scripts/reconcile.py",
       "anchor": "sent back to the merge gate — {why}.",
       "kind": "undeclared-act",
       "means": "An approved, verified, green, CLEAN pull request the gate has not merged is sent back to the merge gate once per head (DRE-9123): as soon as its checks finish green on a head the gate refreshed, otherwise once its last check finished REGATE_MINUTES ago. Its first line, `🔁 regate @<head>:`, is the once-per-head key `_regate_reason` reads.",
