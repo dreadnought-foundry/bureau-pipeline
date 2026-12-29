@@ -1165,7 +1165,8 @@ class SweepReadsOnThePoolTest(unittest.TestCase):
         for fn, count in MOVED_SILENT_READS.items():
             with self.subTest(function=fn):
                 self.assertEqual(found.get(fn, 0), count)
-        self.assertEqual(sum(MOVED_SILENT_READS.values()), 32)
+        # 32 until DRE-14286, when two listings became one shared read.
+        self.assertEqual(sum(MOVED_SILENT_READS.values()), 31)
 
     def test_the_writes_named_by_the_card_are_still_gh(self):
         writes = {fn for fn, _, args in _calls_by_function("gh")
