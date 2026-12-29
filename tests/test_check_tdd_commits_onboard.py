@@ -82,24 +82,36 @@ BEGIN = "--- BEGIN generated repo mirror (from config/repo-map.json) ---"
 END = "--- END generated repo mirror ---"
 
 
+# What the generator writes into each mirror: the list's opening line, and one
+# entry line.
+PYTHON_ROW = '    "{slug}": "dreadnought-foundry/{slug}",\n'
+TS_ROW = "  {slug}: 'dreadnought-foundry/{slug}',\n"
+LITERALS = {
+    VALIDATE_CARD: ("_FALLBACK_REPO_MAP = {", PYTHON_ROW),
+    "console/backend/sources.py": ("REPOS = {", PYTHON_ROW),
+    "cloud/relay-gh/normalize.py": ("REPOS = {", PYTHON_ROW),
+    "demo/demo_library.py": ("VALID_SLUGS = {", '    "{slug}",\n'),
+    "console/web/src/components/wizard/new-agent/repos.ts": (
+        "export const REPO_MAP: Record<string, string> = {", TS_ROW),
+    "console/web/src/components/flyout/cardMeta.ts": (
+        "const REPO_OWNERS: Record<string, string> = {", TS_ROW),
+}
+
+
 def mirror(path, slugs, logic="route", begin=BEGIN, end=END):
     """A slug mirror the way agent-bureau's generator leaves one: authored
     code around a marked region holding the slug list, in the file's own
     comment syntax. `logic` names the authored function, so changing it is
     an edit outside the region."""
+    if path not in LITERALS:
+        return f'{{"slugs": {list(slugs)!r}}}\n'.replace("'", '"')
+    opening, row = LITERALS[path]
+    rows = "".join(row.format(slug=slug) for slug in slugs)
     if path.endswith(".ts"):
-        return (f"// {begin}\nexport const SLUGS = {slugs!r};\n// {end}\n"
-                f"export function {logic}(s: string) "
-                f"{{ return SLUGS.includes(s); }}\n")
-    if path == VALIDATE_CARD:
-        rows = "".join(
-            f'    "{slug}": "dreadnought-foundry/{slug}",\n' for slug in slugs)
-        return (f"# {begin}\n_FALLBACK_REPO_MAP = {{\n{rows}}}\n# {end}\n\n\n"
-                f"def {logic}(s):\n    return s in _FALLBACK_REPO_MAP\n")
-    if path.endswith(".py"):
-        return (f"# {begin}\nSLUGS = {slugs!r}\n# {end}\n\n\n"
-                f"def {logic}(s):\n    return s in SLUGS\n")
-    return f'{{"slugs": {list(slugs)!r}}}\n'.replace("'", '"')
+        return (f"// {begin}\n{opening}\n{rows}}}\n// {end}\n"
+                f"export function {logic}(s: string) {{ return s; }}\n")
+    return (f"# {begin}\n{opening}\n{rows}}}\n# {end}\n\n\n"
+            f"def {logic}(s):\n    return s\n")
 
 
 BEFORE = ["atlas"]
@@ -231,6 +243,46 @@ class RoutingClassificationTest(unittest.TestCase):
             for p in paths
         })])[0]
         self.assertEqual(tdd._code_paths(c), list(paths))
+
+    def assert_code(self, path, before, after):
+        c = tdd.mark_routing_paths(
+            [commit((path,), sources={path: (before, after)})])[0]
+        self.assertEqual(tdd._code_paths(c), [path])
+
+    def test_a_region_that_holds_more_than_the_list_is_code(self):
+        for path in CODE_ROUTING:
+            comment = "//" if path.endswith(".ts") else "#"
+            closing = f"{comment} {END}\n"
+            limit = "const LIMIT = {}\n" if path.endswith(".ts") else "LIMIT = {}\n"
+            with self.subTest(path=path):
+                text = mirror(path, BEFORE)
+                self.assert_code(
+                    path, text.replace(closing, limit.format(5) + closing),
+                    text.replace(closing, limit.format(6) + closing))
+                self.assert_code(
+                    path, text.replace(closing, "") + limit.format(5) + closing,
+                    text.replace(closing, "") + limit.format(6) + closing)
+
+    def test_an_entry_that_is_not_plain_text_is_code(self):
+        for path in CODE_ROUTING:
+            entry = LITERALS[path][1].format(slug="atlas")
+            with self.subTest(path=path):
+                text = mirror(path, BEFORE)
+                self.assert_code(path, text, text.replace(
+                    entry, "    [route()]: 'x/y',\n" if path.endswith(".ts")
+                    else entry.replace(",", " + str(),")))
+
+    def test_a_line_ends_only_at_a_line_feed(self):
+        for path in CODE_ROUTING:
+            comment, limit = (("//", "const LIMIT = 5") if path.endswith(".ts")
+                              else ("#", "LIMIT = 5"))
+            for mark in ("\x0c", "\u2028"):
+                with self.subTest(path=path, mark=mark):
+                    joined = f"{comment} why{mark}{limit}\n"
+                    apart = f"{comment} why\n{limit}\n"
+                    text = mirror(path, BEFORE)
+                    self.assert_code(path, text + joined, text + apart)
+                    self.assert_code(path, text + apart, text + joined)
 
     def test_a_new_or_deleted_routing_file_is_code(self):
         for path in CODE_ROUTING:
