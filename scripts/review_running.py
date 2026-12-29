@@ -39,7 +39,9 @@ COUNTS_FOR = 90
 HOURS_BACK = 24
 MAX_PAGES = 10
 
-_TITLED = re.compile(r" #(\d+)$")
+#: The review workflow's name plus the number, and no other title that happens
+#: to end in one. The callers' file is named this in every project.
+_TITLED = re.compile(r"QA Review #(\d+)")
 
 
 @dataclass(frozen=True)
@@ -64,7 +66,7 @@ class _Unread(Exception):
 
 def titled(run: dict) -> int | None:
     """The number of the pull request the run's title names, or None."""
-    match = _TITLED.search(run.get("display_title") or "")
+    match = _TITLED.fullmatch(run.get("display_title") or "")
     return int(match.group(1)) if match else None
 
 
