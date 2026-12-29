@@ -143,6 +143,7 @@ conflict sweep, and dispatches at most once per sweep.
 | dead-fix-run | The last fix run died of a model/API error, ran out of turns, or lost its machine (the worker bot's `fix-run-runner-lost` comment, DRE-6572, dispatched only once it is 10 minutes old so the runner's own retry goes first), and its trigger was consumed | `dead fix run: …` |
 | answered-blocker | An operator decision landed after the loop's last 🛑 blocker | `answered blocker: …` |
 | standing-verdict | A blocking verdict — the critic's REQUEST_CHANGES or, since DRE-5230, the Verifier's FAIL — binds the current head, is over 20 minutes old, and no worker-bot comment is newer than it — the fix run it should have started never arrived | `evicted-verdict: …` |
+| second-look | The fix agent answered a finding with evidence while a review was still running, so the reviewer's second look had to wait (a `refutation-waits` comment on this commit), and no review is running or waiting now. A start that fails is tried once more; after that a 🛑 note asks a person to start QA Review by hand | `second look: …` |
 | committed-not-pushed | The last fix run finished its fix and GitHub refused the push (the worker bot's `fix-run-committed-not-pushed` comment, DRE-6351), the branch is still at the head that comment names, 30 minutes have passed, and no more than one such comment stands for that head — the delivery of the saved commits never landed | `committed-not-pushed: …` |
 
 **The fourth is DRE-3130,** and it exists because the third-party failure it

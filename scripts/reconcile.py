@@ -1795,6 +1795,9 @@ def _review_in_the_way(pr: dict, step: str, ident: str | None = None,
         what = ("It is replaced by a new one." if not look.holds else
                 "No other review is started, because that would cancel it or put it at the "
                 "back of the line. The sweep looks again on each pass.")
+        if look.kind == review_running.WAITING:
+            what += (" If it should not be waited for any longer, somebody who may cancel runs "
+                     f"has to cancel run {look.run}.")
         linear_ops.cmd_comment(
             ident, f"🧹 Reconcile: {key} — PR #{pr['number']}: {look.why}. {what}")
     return look.holds
@@ -17066,7 +17069,8 @@ def _take_waiting_second_look(pr: dict, since: list[dict]) -> bool:
         return True
     if spent:
         failed = ("🛑 The reviewer's second look at this commit could not be started, twice. "
-                  "Somebody has to start the review, or answer the finding here.")
+                  "A person has to start it: on this repository's Actions page, choose QA Review, "
+                  f"press Run workflow and enter pull request number {pr['number']}.")
     else:
         failed = (f"{evidence}{REFUTATION_WAITS_TAIL} could not be started, so the sweep "
                   f"tries once more.\n\n{REFUTATION_WAITS_KEY}{sha8}")
@@ -17126,20 +17130,22 @@ def redispatch_standing_verdicts() -> None:
     # Unreadable answers BUSY (gh_actions_read): the App token 403s on this
     # API, and the old `or "[]"` turned that into "nothing running" — the
     # backoff failed OPEN at every one of these sites.
+    #
+    # Every open pull request, each with its whole thread (DRE-7510): the newest
+    # 30 leave the older ones waiting for good, and a receipt past the first 100
+    # comments would be missed on every pass, so each would start another run.
+    # One whose thread could not be read is left alone and is on the rail.
+    #
+    # The second looks first: they take the review's slot, not the fix lane, so a
+    # fix run on another pull request does not hold them. They reach every branch
+    # the fix agent works on, and whichever verdict its evidence answers (DRE-14286).
+    prs = [pr for pr in _every_open_pr("standing-verdict") or ()
+           if pr.get("mergeStateStatus") != "DIRTY" and not pr.get(THREAD_UNREADABLE)
+           and not (fix_eligible(pr["headRefName"])
+                    and _take_waiting_second_look(pr, _since_the_newest_review(pr)))]
     if _actions_runs_busy(fix_workflow()):
         return
-    prs = json.loads(_gh_as_reader(
-        "pr", "list", "--repo", REPO, "--state", "open", "--limit", "30",
-        "--json", "number,headRefName,headRefOid,mergeStateStatus,comments",
-    ) or "[]")
     for pr in prs:
-        if pr.get("mergeStateStatus") == "DIRTY":
-            continue
-        # Every branch the fix agent works on, and whichever verdict its evidence
-        # answers: wider than the rest of this route (DRE-14286).
-        if (fix_eligible(pr["headRefName"])
-                and _take_waiting_second_look(pr, _since_the_newest_review(pr))):
-            continue
         if not card_branch(pr["headRefName"]):
             continue
         comments = pr.get("comments") or []
