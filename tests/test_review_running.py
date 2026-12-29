@@ -96,6 +96,7 @@ class TestNothingInTheSlot:
 class TestARunningReview:
     @pytest.mark.parametrize("run", [
         a_run(), by_hand(title="QA Review #168"), by_hand(), by_hand(title="QA Review #"),
+        by_hand(title="Again, for DRE-1 #206"),  # a number, but not the review's own title
         a_run(head="c" * 40)])  # a push has not taken the slot over yet
     def test_it_holds_and_is_named(self, run):
         found = look(GitHub(run))
