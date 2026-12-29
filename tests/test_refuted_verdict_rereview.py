@@ -129,6 +129,7 @@ GH_STUB = '''#!/usr/bin/env python3
 """Stand-in for `gh`: serves the comments API from a fixture, runs the
 workflow's REAL jq filters, and records every write."""
 import json, os, subprocess, sys
+from datetime import datetime, timezone
 
 args = sys.argv[1:]
 comments = json.load(open(os.environ["GH_COMMENTS"]))
@@ -155,6 +156,20 @@ elif args[:2] == ["pr", "view"]:
 elif args[:2] == ["workflow", "run"]:
     record()
     sys.exit(int(os.environ.get("GH_DISPATCH_RC", "0")))
+elif args[0] == "api" and "/actions/" in args[-1]:
+    # What is in the review slot (DRE-14286): GH_RUNS names it, none by default.
+    kind = os.environ.get("GH_RUNS", "none")
+    if kind == "unread":
+        sys.exit(1)
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if "/jobs" in args[-1]:
+        print(json.dumps({"total_count": 1, "jobs": [
+            {"status": "in_progress", "started_at": now}]}))
+        sys.exit(0)
+    runs = [] if kind == "none" else [{
+        "id": 7, "event": "workflow_dispatch", "display_title": "QA Review",
+        "status": "in_progress" if kind == "running" else "queued", "created_at": now}]
+    print(json.dumps({"total_count": len(runs), "workflow_runs": runs}))
 elif args[0] == "api":
     payload = [comments] if "--slurp" in args else comments
     if "--jq" in args:
@@ -186,7 +201,7 @@ def run_report(td: str, comments: list, repo: str = REPO, card: str = CARD,
     pipeline = os.path.join(td, ".bureau-pipeline")
     os.makedirs(os.path.join(pipeline, "scripts"), exist_ok=True)
     for name in ("fix_context.py", "pipeline_act.py", "lane_contract.py",
-                 "fix_handoff.py"):
+                 "fix_handoff.py", "review_running.py"):
         os.symlink(os.path.join(SCRIPTS, name),
                    os.path.join(pipeline, "scripts", name))
     os.symlink(os.path.join(ROOT, "config"), os.path.join(pipeline, "config"))
