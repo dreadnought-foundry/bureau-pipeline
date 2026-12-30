@@ -65,6 +65,7 @@ malformed, or a read that failed. Every doubt reads `live`, the full gate.
   findings of a merged one become one follow-up card that blocks nothing.
 - **CI runs only the suites a pull request's paths can reach**, keeping the
   cross-checks where one area's files gate another's.
+- **Tests and switches by stage:** `standards/test-switch-rollout.md`.
 - **A red `main` names the merge that broke it and its author.**
 - **While `main` is red and its repair is in flight, the gate merges the
   repair and nothing else**, so the repair lands before any other change
@@ -141,4 +142,5 @@ Every change is announced by the gate when it merges.
 ## `live`
 
 `live` is today's gate, unchanged: green checks and the critic's approval
-before the merge.
+before the merge. Once groups of changes are built, a group passes every
+test before it merges: see `standards/test-switch-rollout.md`.
