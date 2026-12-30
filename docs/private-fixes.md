@@ -5,7 +5,8 @@ merge gate work as they do for any pull request. Their comments give the verdict
 and a link to the run. What they found is on the card, in a comment that opens `🔒 private-finding:`.
 
 In a project without customers, the verdict also keeps `serious:no` when the reviewer wrote it, so the
-merge step goes on as it does for any change (DRE-13702).
+merge step goes on as it does for any change (DRE-13702). The word goes, and the merge step waits, when
+the card the branch names doesn't exist.
 
 ## What you do
 
