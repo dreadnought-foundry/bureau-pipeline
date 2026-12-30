@@ -156,6 +156,18 @@ def test_the_merge_step_goes_on_after_nothing_serious_as_it_does_on_any_change(c
         assert merge_gate.evaluate_serious([{"body": body, "user": {"login": "qa"}}], "qa") is None
 
 
+@pytest.mark.parametrize("case", [c for c in pf.CASES if c not in (pf.ORDINARY, pf.PRIVATE)])
+def test_the_merge_step_waits_when_what_was_found_is_on_no_card(case):
+    """The branch names a card that doesn't exist, or nobody could read it."""
+    import merge_gate
+
+    full = _verdict("REQUEST_CHANGES", " cause:unmet-criteria serious:no")
+    short = pf.shorten(full, case, RUN)
+    assert "serious" not in short and REASON not in short
+    held = merge_gate.evaluate_serious([{"body": short, "user": {"login": "qa"}}], "qa")
+    assert held is not None and held.action == "hold"
+
+
 @pytest.mark.parametrize("extra", [
     " cause:defect serious:yes",
     " cause:defect",
