@@ -22,8 +22,11 @@ Integration tests at night are decided for DeltaSolv. Elsewhere they're proposed
 and so are the nightly practice of going back and the weekly run.
 
 - **Merging on the small run is decided for DeltaSolv.** Another repo needs the CEO's yes.
-- **The run after each merge stays as it is** until the CEO decides whether a
-  release waits for the full run.
+- **A DeltaSolv release goes out right after the small run,** until its first
+  customer works in it daily. From then on it waits for every test. Decided, not
+  switched on: first somebody counts the faults the small run would have let
+  through. If the hourly run finds a fault, no release goes out until it's
+  repaired. Until all that is built, and in every other repo, nothing changes.
 - **Critical areas (proposed list):** sign-in, permissions, the wall between
   customers' data, money, data saved or lost, release and going back, imports.
 - **How to narrow a run:** the five rules in `standards/engineering.md`, "CI:
@@ -37,10 +40,9 @@ and so are the nightly practice of going back and the weekly run.
 
 ## Switches
 
-**`prelaunch`:** decided for one app only, named in the decision record: features
-ship on. Any other repo asks the CEO first. A switch that lets something delete
-data, send messages or charge money always starts off, and only the CEO turns it
-on. (Proposed; hold to it until the CEO decides.)
+**`prelaunch`:** new features ship switched on, in every repo except this one,
+bureau-pipeline. A switch that lets something be deleted for good, sends messages
+to people or charges money always starts off, and only the CEO turns it on.
 
 **`live`:** every new feature ships switched off, and the CEO turns it on in
 stages: off, our own company, a named group of companies, everyone. (The stages
