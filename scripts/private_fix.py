@@ -361,9 +361,12 @@ def _first_line(line: str, by: str) -> tuple[str, str]:
             cause = verdict_cause.verdict_cause(line)
             sha = merge_gate.verdict_sha(line)
             content = _CONTENT.search(line)
+            # The merge step goes on after `serious:no` alone (DRE-13702).
+            small = verdict_cause.verdict_serious(line) == "no"
             return "".join((
                 f"{badge} {name} — VERDICT: {verdict}",
                 f" {verdict_cause.CAUSE_PREFIX}{cause}" if cause else "",
+                f" {verdict_cause.SERIOUS_PREFIX}no" if small else "",
                 f" @{sha}" if sha else "",
                 f" content:{content.group(1)}" if content else "")), verdict
     badge, name, _, what = _KINDS[by]
