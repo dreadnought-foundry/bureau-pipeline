@@ -31,6 +31,12 @@ case. An hourly bucket that is genuinely empty will NOT clear in that minute,
 and that is the case the caller is meant to STOP on — loudly, with the reason
 named, and never with a substitute that reads as data.
 
+A question GitHub never answers is retried too (DRE-14296). Each attempt ends
+at `TIMEOUT_SECONDS`, and one that ran out of time is asked again inside the
+same three attempts and the same waits. It is not a rate-limit refusal, so
+`rate_limited` stays False. `ask` is the same limit for a caller that asks once
+and has its own answer for a failed read: the four in `reconcile.py`.
+
 The CLI
 -------
     gh_read_retry.py [--out FILE] gh api --paginate --slurp "repos/o/r/issues/N/comments?per_page=100"
@@ -46,6 +52,8 @@ every guard that greps for one (tests/test_comment_record_pagination.py).
     the command and the throttle, exit 75 — EX_TEMPFAIL, the code the sweep
     already uses for a quota exhaustion (`reconcile.RATE_LIMITED_EXIT`,
     DRE-2923). Under `bash -e` that stops the step where it stands.
+  - a question that ran out of time on every attempt: one line on stderr
+    saying so, exit 1.
   - any other failure: gh's stderr, exit 1, no wait.
   - GitHub's error body NEVER reaches stdout. That body on the data channel
     is the whole of the incident.
@@ -88,6 +96,28 @@ if gh_calls is not None:
 ATTEMPTS = 3
 BACKOFF_SECONDS = (15, 45)
 
+#: How long one question to GitHub may go unanswered (DRE-14296) — the one
+#: limit, for `read`'s attempts and for `ask`. Without it one unanswered
+#: question held the sweep until its job's 10-minute limit.
+#:
+#: Why 60: a question that runs out of time on all three attempts costs
+#: 3 × 60 s and the 60 s of waits, 4 minutes, which leaves the job 6. On
+#: 2026-12-31 eight sweeps of this repository took 3 to 5 minutes from start to
+#: finish. And the longest paged read still fits: the slowest measured that day,
+#: a listing of 1,000 workflow runs (ten pages), took 19 s, and the sweep's own
+#: listings took 5 s or less.
+TIMEOUT_SECONDS = 60
+
+#: The exit code given to a question that ran out of time, `timeout(1)`'s own;
+#: `gh` never exits with it.
+TIMED_OUT = 124
+
+#: What every line this module logs opens with, and the words a line about a
+#: question that ran out of time contains. The epic's proof reads both, and
+#: `config/proof-reach.json` declares the tag.
+LOG_PREFIX = "gh-read:"
+RAN_OUT = "ran out of time"
+
 #: The sweep's own exit code for a quota exhaustion (DRE-2923): 75 is
 #: EX_TEMPFAIL, "the failure is temporary, try again later". Declared here
 #: rather than imported from reconcile so a workflow step does not pay for a
@@ -126,7 +156,8 @@ class GhReadError(RuntimeError):
 
     `rate_limited` says which: True is a refusal that persisted past every
     attempt (or past the caller's budget), False is anything else, which was
-    not retried at all.
+    not retried at all — except a question that ran out of time, which was,
+    and whose `returncode` is `TIMED_OUT`.
     """
 
     def __init__(self, message: str, *, returncode: int, stderr: str, rate_limited: bool):
@@ -134,6 +165,46 @@ class GhReadError(RuntimeError):
         self.returncode = returncode
         self.stderr = stderr
         self.rate_limited = rate_limited
+
+
+def _to_stderr(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+def _attempt(args: Sequence[str], env: dict | None) -> subprocess.CompletedProcess:
+    """`gh <args>` once, ended at `TIMEOUT_SECONDS`. One that ran out of time
+    is a failed process (`TIMED_OUT`) with no stdout: whatever `gh` had printed
+    by then is part of an answer, and part of an answer is not one."""
+    try:
+        return subprocess.run(  # nosec B603 B607 — fixed-arg gh call, shell=False
+            ["gh", *args], capture_output=True, text=True, check=False, env=env,
+            timeout=TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as e:
+        return subprocess.CompletedProcess(
+            ["gh", *args], TIMED_OUT, stdout="",
+            stderr=f"{RAN_OUT}: no answer in {e.timeout:g}s",
+        )
+
+
+def ask(
+    args: Sequence[str],
+    *,
+    env: dict | None = None,
+    log: Callable[[str], None] = _to_stderr,
+) -> subprocess.CompletedProcess:
+    """Run `gh <args>` ONCE under the limit and return the finished process,
+    for a caller with its own answer for a failed read (DRE-14296).
+
+    A question that ran out of time comes back as any failed `gh` does — a
+    non-zero `returncode`, the reason on `stderr`, nothing on `stdout` — after
+    one line to `log`. That is stderr by default, because some of these callers
+    are silent by design and none expects a line on stdout.
+    """
+    p = _attempt(args, env)
+    if p.returncode == TIMED_OUT:
+        log(f"{LOG_PREFIX} `gh {' '.join(args)}` {p.stderr} — not asked again")
+    return p
 
 
 def read(
@@ -144,7 +215,8 @@ def read(
     env: dict | None = None,
 ) -> str:
     """Run `gh <args>` and return its stdout (stripped), retrying a brief
-    rate-limit refusal; raise GhReadError otherwise.
+    rate-limit refusal and a question that ran out of time; raise GhReadError
+    otherwise.
 
     `may_retry` is the caller's own bound on top of the per-read one — the
     sweep spends a per-process budget through it (DRE-4109's second bound,
@@ -154,7 +226,8 @@ def read(
     needs no such bound.
 
     `log` receives ONE line per retry, naming the command and `attempt N of
-    3` — the whole of the visibility the CEO asked for in place of a card.
+    3` — the whole of the visibility the CEO asked for in place of a card. A
+    question that ran out of time gets its line on the last attempt too.
 
     `env` is the environment `gh` runs in — None is the process's own, as
     before. The sweep passes one with `GH_TOKEN` swapped for its pool-selected
@@ -165,27 +238,32 @@ def read(
     cmd = "gh " + " ".join(args)
     waits = backoff_seconds()
     for attempt in range(1, ATTEMPTS + 1):
-        p = subprocess.run(  # nosec B603 B607 — fixed-arg gh call, shell=False
-            ["gh", *args], capture_output=True, text=True, check=False, env=env
-        )
+        p = _attempt(args, env)
         if p.returncode == 0:
             return p.stdout.strip()
         stderr = p.stderr.strip()
-        throttled = is_rate_limit_refusal(stderr)
-        retryable = throttled and attempt < ATTEMPTS
+        timed_out = p.returncode == TIMED_OUT
+        throttled = not timed_out and is_rate_limit_refusal(stderr)
+        retryable = (throttled or timed_out) and attempt < ATTEMPTS
         if retryable and may_retry is not None and not may_retry():
             retryable = False
+        wait = waits[min(attempt - 1, len(waits) - 1)]
+        if timed_out:
+            log(
+                f"{LOG_PREFIX} `{cmd}` {stderr} on attempt {attempt} of {ATTEMPTS} — "
+                + (f"retrying in {wait:g}s" if retryable else "not asked again")
+            )
         if not retryable:
             raise GhReadError(
                 f"{cmd} failed rc={p.returncode}: {stderr[:400]}",
                 returncode=p.returncode, stderr=stderr, rate_limited=throttled,
             )
-        wait = waits[min(attempt - 1, len(waits) - 1)]
-        log(
-            f"gh-read: GitHub refused `{cmd}` for rate limit on "
-            f"attempt {attempt} of {ATTEMPTS} — retrying in {wait:g}s: "
-            f"{stderr[:200]}"
-        )
+        if throttled:
+            log(
+                f"{LOG_PREFIX} GitHub refused `{cmd}` for rate limit on "
+                f"attempt {attempt} of {ATTEMPTS} — retrying in {wait:g}s: "
+                f"{stderr[:200]}"
+            )
         time.sleep(wait)
     # Unreachable: the final attempt either returns or raises above. Kept so
     # the function has no implicit `return None` for a caller to act on.
@@ -215,16 +293,13 @@ def main(argv: list[str] | None = None) -> int:
     gh_args = command[1:]
     cmd = "gh " + " ".join(gh_args)
 
-    def to_log(line: str) -> None:
-        print(line, file=sys.stderr, flush=True)
-
     try:
-        answer = read(gh_args, log=to_log)
+        answer = read(gh_args, log=_to_stderr)
     except GhReadError as e:
         if e.rate_limited:
             waited = sum(backoff_seconds()[: ATTEMPTS - 1])
             print(
-                f"gh-read: GitHub is still refusing `{cmd}` for rate limit after "
+                f"{LOG_PREFIX} GitHub is still refusing `{cmd}` for rate limit after "
                 f"{ATTEMPTS} attempts ({waited:g}s of waiting) — the App "
                 "installation's hourly quota is empty, not blipping. This is a "
                 "throttle on an outside service, not a defect on the branch: "
@@ -233,8 +308,17 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return RATE_LIMITED_EXIT
+        if e.returncode == TIMED_OUT:
+            print(
+                f"{LOG_PREFIX} `{cmd}` {e.stderr}, asked {ATTEMPTS} times at most — "
+                "GitHub did not answer, which is an outside service and not a "
+                "defect on the branch: nothing was read, so this step stops here "
+                "rather than deciding on data it does not have.",
+                file=sys.stderr,
+            )
+            return 1
         print(
-            f"gh-read: `{cmd}` failed rc={e.returncode} — not a rate limit, so it "
+            f"{LOG_PREFIX} `{cmd}` failed rc={e.returncode} — not a rate limit, so it "
             f"was not retried: {e.stderr[:400]}",
             file=sys.stderr,
         )

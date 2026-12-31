@@ -552,6 +552,12 @@
       "printed_by": ".github/actions/pytest-temp-in-memory/pytest_temp.py",
       "constant": "TAG",
       "when": "every job that calls the shared action pytest-temp-in-memory since DRE-10849: one line in the log of the step `Keep pytest's temp folder in memory`, `pytest-temp: in-memory root=<dir> free_mb=<n>` or `pytest-temp: on-disk reason=<reason>`"
+    },
+    {
+      "tag": "gh-read:",
+      "printed_by": "scripts/gh_read_retry.py",
+      "constant": "LOG_PREFIX",
+      "when": "since DRE-14296, in the run's log of any step that asks GitHub through `gh_read_retry` (the reconcile run's `Sweep` step among them), one line each time a question ran out of time, with the question and how long it waited: ``gh-read: `gh <question>` ran out of time: no answer in <n>s on attempt <k> of 3 — retrying in <w>s`` (or `— not asked again`), and with no attempt number for the sweep's reads that are asked once; the same tag opens the rate-limit retry lines, which do not carry those words"
     }
   ],
   "causes": [
