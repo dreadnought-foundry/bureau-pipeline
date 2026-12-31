@@ -79,6 +79,25 @@ class TheSettingTest(unittest.TestCase):
             with self.subTest(bad):
                 self.assertIsNone(settings.open_folders(bad))
 
+    def test_a_misspelled_name_is_unreadable_never_no_setting(self):
+        for name in ("review_first_excepts", "reveiw_first_except", "review-first-except",
+                     "reviewFirstExcept", "REVIEW_FIRST_EXCEPT", "review_except",
+                     "review_first_accept"):
+            for beside in (OFF, ON):
+                with self.subTest(name, beside=beside):
+                    declaration = {**beside, name: [OPEN]}
+                    self.assertIsNone(settings.open_folders(declaration))
+                    self.assertEqual(settings.review_first(declaration, changed(FREE)),
+                                     settings.REVIEW_UNREADABLE)
+                    self.assertEqual(settings.review_first(OFF, changed(SETTINGS), declaration),
+                                     ELSEWHERE, "the change that brings it in waits too")
+
+    def test_no_other_name_is_taken_for_a_misspelled_one(self):
+        others = {"$schema_note": "x", "merge_sets": 4, "order_sensitive_paths": [],
+                  "recheck_new_tests": True, "require_current_main": True, "a_new_setting": 1}
+        self.assertIs(settings.open_folders(others), settings.REVIEW_OFF)
+        self.assertEqual(settings.open_folders({**others, KEY: [OPEN]}), [OPEN])
+
 
 # --------------------------------------------------------------------------
 # 2. Whether a change waits
@@ -249,6 +268,7 @@ class TheDecisionTest(unittest.TestCase):
         self.assertIn("outside the folders", merge_gate.review_first_reason(ELSEWHERE))
         self.assertIn("could not be read",
                       merge_gate.review_first_reason(settings.REVIEW_UNREADABLE))
+        self.assertIn("misspelled", merge_gate.review_first_reason(settings.REVIEW_UNREADABLE))
 
     def test_with_an_approval_it_merges(self):
         d = decide([full(critic("APPROVE"))], stage=PRELAUNCH, review_first=ELSEWHERE)
@@ -304,11 +324,13 @@ class TheDecisionTest(unittest.TestCase):
                    review_first=ELSEWHERE, comments_unread=True)
         self.assertEqual(d.action, "wait", d.reason)
         self.assertIn(merge_gate.REVIEW_FIRST_WORDS, d.reason)
+        self.assertIn("comments could not be read", d.reason)
 
     def test_a_settings_file_with_this_setting_alone_has_no_ordered_folders(self):
         for alone in ({KEY: []}, {KEY: [OPEN]}):
             self.assertEqual(settings._read_declaration(alone), [])
-        for malformed in ({}, {"order_sensitive_paths": "docs/", KEY: []}):
+        for malformed in ({}, {"order_sensitive_paths": "docs/", KEY: []},
+                          {"order_sensitve_paths": ["alembic/"], KEY: []}):
             self.assertIsNone(settings._read_declaration(malformed))
 
     def test_an_approved_one_still_waits_while_main_is_red(self):
