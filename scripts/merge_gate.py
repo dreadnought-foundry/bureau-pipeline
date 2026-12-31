@@ -2686,6 +2686,8 @@ def _decide(
         # This takes back only the leave to skip the review. Every
         # other prelaunch rule, a red main's hold included, still decides.
         blocked.reason = f"{review_first_reason(review_first)}: {blocked.reason}"
+        if comments_unread:  # a newer verdict may stand where nobody could look
+            blocked.action = "wait"
         return _noted(blocked)
     if prelaunch and review_first and not read_every_file(critic.get("body")):
         return _noted(Decision(

@@ -426,10 +426,11 @@ def review_first(declaration, compare, proposed=None) -> str:
 
 def _read_declaration(declaration, switch=False):
     """The declared prefixes, or None if the declaration is malformed. With
-    the switch on, absent prefixes are an empty list."""
+    the switch on, or beside the review's own setting, absent prefixes are an
+    empty list."""
     if not isinstance(declaration, dict):
         return None
-    if switch and DECLARATION_KEY not in declaration:
+    if DECLARATION_KEY not in declaration and (switch or OPEN_KEY in declaration):
         return []
     paths = declaration.get(DECLARATION_KEY)
     if not isinstance(paths, list):
