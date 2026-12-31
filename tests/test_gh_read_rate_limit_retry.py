@@ -351,6 +351,36 @@ def test_the_sweep_stops_retrying_once_its_retry_budget_is_spent(capsys):
     )
 
 
+def test_a_question_that_ran_out_of_time_spends_the_same_budget(capsys):
+    """DRE-14296: a question GitHub never answered is asked again on the
+    sweep's one budget, and past it is asked once. It is no rate limit, so the
+    error is the plain read error, and the budget line does not call it one."""
+    calls: list[list[str]] = []
+
+    def never_answers(argv, **kwargs):
+        calls.append(list(argv))
+        raise reconcile.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    sleep, waits = _sleep_stub()
+    with mock.patch.object(reconcile.subprocess, "run", side_effect=never_answers), \
+            mock.patch.object(reconcile.time, "sleep", side_effect=sleep):
+        while len(waits) < reconcile.GH_READ_RETRY_BUDGET:
+            with pytest.raises(reconcile.ReconcileReadError) as exc_info:
+                reconcile.gh_read("api", "repos/o/r/branches")
+            assert not isinstance(exc_info.value, reconcile.ReconcileRateLimited)
+        assert reconcile._gh_read_retries_spent == reconcile.GH_READ_RETRY_BUDGET
+        spent_calls = len(calls)
+        capsys.readouterr()
+        with pytest.raises(reconcile.ReconcileReadError):
+            reconcile.gh_read("api", "repos/o/r/branches")
+
+    assert len(calls) == spent_calls + 1, "past the budget it is asked once"
+    assert len(waits) == reconcile.GH_READ_RETRY_BUDGET
+    out = capsys.readouterr().out
+    assert "retry budget" in out and "ran out of time" in out
+    assert "rate limit" not in out
+
+
 def test_the_retry_budget_is_not_spent_by_reads_that_answer():
     """A blip that clears costs one retry; a sweep of clean reads costs none,
     so the budget is there for the sweep that needs it."""

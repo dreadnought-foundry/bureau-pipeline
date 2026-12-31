@@ -262,6 +262,27 @@ def test_cli_exits_1_at_once_on_a_failure_that_is_not_a_throttle(tmp_path):
     assert "Resource not accessible" in proc.stderr
 
 
+def test_cli_says_a_question_ran_out_of_time_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    """DRE-14296: GitHub never answered. Exit 1, no data, and a reason that is
+    neither "rate limit" nor "was not retried", since it was."""
+    monkeypatch.setenv("BUREAU_GH_READ_BACKOFF", "0,0")
+    calls: list[list[str]] = []
+
+    def never_answers(argv, **kwargs):
+        calls.append(list(argv))
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"], output=b"[{")
+
+    out = tmp_path / "never.json"
+    with mock.patch.object(gh_read_retry.subprocess, "run", side_effect=never_answers):
+        code = gh_read_retry.main(["--out", str(out), "gh", "api", "x"])
+    said = capsys.readouterr()
+    assert code == 1 and len(calls) == 3
+    assert not out.exists() and said.out == ""
+    last = said.err.splitlines()[-1]
+    assert last.startswith("gh-read:") and "ran out of time" in last and "`gh api x`" in last
+    assert "rate limit" not in said.err and "not retried" not in said.err
+
+
 def test_cli_refuses_a_command_that_is_not_gh(tmp_path):
     proc = subprocess.run(  # nosec B603 — fixed argv, our own script
         [sys.executable, str(SCRIPT), "curl", "https://api.github.com"],
