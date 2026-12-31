@@ -132,7 +132,29 @@ def test_a_question_that_cannot_be_answered_leaves_only_its_own_cards(
     assert from_linear == cards[50:100]
 
 
-def test_a_door_that_stops_is_not_asked_again(monkeypatch, from_linear):
+@pytest.mark.parametrize("count", [1, 212])
+def test_a_door_that_stopped_earlier_counts_no_read(
+        monkeypatch, from_linear, capsys, count):
+    """The line names the questions sent, never the ones there would have been."""
+    cards = names(count)
+    with door_with(monkeypatch, cards) as door:
+        monkeypatch.setitem(bureau_read._state, "disabled", "stopped-earlier")
+        run_step(monkeypatch, cards)
+    assert door.questions() == []
+    assert from_linear == cards
+    assert (f"unlanded: card lanes — 0 from the door in 0 reads, {count} read from Linear"
+            in capsys.readouterr().out)
+
+
+def test_no_card_to_ask_about_counts_no_read(monkeypatch, from_linear, capsys):
+    with door_with(monkeypatch, []) as door:
+        run_step(monkeypatch, [])
+    assert door.questions() == [] and from_linear == []
+    assert ("unlanded: card lanes — 0 from the door in 0 reads, 0 read from Linear"
+            in capsys.readouterr().out)
+
+
+def test_a_door_that_stops_is_not_asked_again(monkeypatch, from_linear, capsys):
     """The first question is answered; the second closes the door for the run."""
     cards = names(200)
     with door_with(monkeypatch, cards) as door:
@@ -146,8 +168,10 @@ def test_a_door_that_stops_is_not_asked_again(monkeypatch, from_linear):
         monkeypatch.setattr(door, "answer", second_fails)
         run_step(monkeypatch, cards)
         assert not bureau_read.enabled()
-        assert not any(set(q) & set(cards[100:]) for q in door.questions())
+        assert door.questions() == [cards[:50], cards[50:100]]
     assert from_linear == cards[50:]
+    assert ("unlanded: card lanes — 50 from the door in 2 reads, 150 read from Linear"
+            in capsys.readouterr().out)
 
 
 def test_a_held_linear_key_still_skips_the_step(monkeypatch, from_linear):
