@@ -221,13 +221,16 @@ def stale_reason(record, holder_pull, now, head_first_parent) -> Optional[str]:
     `holder_pull` is `GET repos/<repo>/pulls/<N>` for the holder;
     `head_first_parent` is `merge_first_parent` of the holder's current head
     when that head differs from the recorded one. A free record is never
-    stale; it is free."""
+    stale; it is free. A draft can't merge, so it gives the slot up and claims
+    again once it is ready (DRE-14186)."""
     if not record or not record.get("held"):
         return None
     if holder_pull.get("merged") or holder_pull.get("merged_at"):
         return "holder-merged"
     if holder_pull.get("state") != "open":
         return "holder-closed"
+    if holder_pull.get("draft"):
+        return "holder-draft"
     if now - _parse_time(record["claimed"]) > timedelta(minutes=SLOT_TTL_MINUTES):
         return "claim-expired"
     head = (holder_pull.get("head") or {}).get("sha")
