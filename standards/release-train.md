@@ -341,7 +341,11 @@ completion, owns those. A stub without `not_before` still works: its line says
 was. A stub with `actions: read` doesn't start (above). A `deferred:` line
 that ends `— re-arm in <N> minutes` names a minute too, and the surface job
 re-arms for it the same way (DRE-6005): the same bound, the same collapse onto
-a run already waiting, the same clauses after the `deferred:` sentence.
+a run already waiting, the same clauses after the `deferred:` sentence. The
+surface job also sets the new time when the spacing stops it because another
+release went out after the plan (DRE-15183). There a run already waiting for an
+earlier minute is enough in every project, and while the stop after two failed
+releases holds the surface it sets none.
 
 **A re-armed run releases what is green when it wakes (DRE-3791).** A
 dispatched run's commit is fixed when it is dispatched, so a run that slept
