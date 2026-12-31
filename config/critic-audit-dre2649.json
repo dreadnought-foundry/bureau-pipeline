@@ -235,7 +235,7 @@
       "judgement": "not-buildable",
       "basis": "named",
       "finding": "1 · BLOCKING",
-      "quote": "DRE-2646 claim 1 uses Hagen and Yannan, who share a domain. **The demo passes while the cross-side case is broken.** That is the most expensive shape a demo can have.",
+      "quote": "DRE-2646 claim 1 uses [two people], who share a domain. **The demo passes while the cross-side case is broken.** That is the most expensive shape a demo can have.",
       "note": "Finding 8 adds that B-DEMO's seven claims contain nothing about a passage, so Epic B signs off without B7."
     },
     {
