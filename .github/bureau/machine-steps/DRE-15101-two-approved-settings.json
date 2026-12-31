@@ -1,0 +1,27 @@
+{
+  "card": "DRE-15101",
+  "kind": "variable",
+  "step": "Set GREEN_LIGHT_REPLY_LIVE to true on dreadnought-foundry/agent-bureau and on dreadnought-foundry/bureau-pipeline, and NAME_GUARD_LIVE to true on dreadnought-foundry/agent-bureau.",
+  "reason": "The CEO approved both settings on December 30, 2026: a comment of his on a plan in Green Light sends that plan back for a review, and people's names stay out of agent-bureau's proof records. NAME_GUARD_LIVE is already true on bureau-pipeline.",
+  "ops": [
+    {
+      "op": "variable-set",
+      "repo": "dreadnought-foundry/agent-bureau",
+      "name": "GREEN_LIGHT_REPLY_LIVE",
+      "value": "true"
+    },
+    {
+      "op": "variable-set",
+      "repo": "dreadnought-foundry/bureau-pipeline",
+      "name": "GREEN_LIGHT_REPLY_LIVE",
+      "value": "true"
+    },
+    {
+      "op": "variable-set",
+      "repo": "dreadnought-foundry/agent-bureau",
+      "name": "NAME_GUARD_LIVE",
+      "value": "true"
+    }
+  ],
+  "continues": null
+}
