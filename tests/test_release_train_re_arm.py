@@ -828,11 +828,15 @@ def _release_cli(repo, monkeypatch, actions, now, *, re_arm=True, history=(),
                  hold=""):
     """The `release` job's own command, with the GitHub seams faked and the
     decision record captured where it would be posted. `history` is the
-    decision records the failure stop reads, newest first; `hold` is the
-    brake's value."""
+    decision records the failure stop reads, newest first, or the error GitHub
+    answers with; `hold` is the brake's value."""
     monkeypatch.setattr(release_train, "_now", lambda: now)
-    monkeypatch.setattr(release_train, "fetch_decision_page",
-                        lambda _repo, _page: list(history))
+
+    def decision_page(_repo, _page):
+        if isinstance(history, Exception):
+            raise history
+        return list(history)
+    monkeypatch.setattr(release_train, "fetch_decision_page", decision_page)
     monkeypatch.setattr(release_train, "fetch_armed_runs", actions.runs)
     monkeypatch.setattr(release_train, "dispatch_re_arm", actions.dispatch)
     monkeypatch.setattr(release_train, "fetch_checks",
@@ -1259,6 +1263,21 @@ def test_the_line_says_that_two_failures_keep_the_new_time_away(
     assert _line(capsys.readouterr().out).endswith(
         f"{STOPPED} — not re-armed: demo stopped after two failed releases "
         f"in a row")
+
+
+def test_an_unanswered_question_about_two_failures_is_in_the_log(
+        tmp_path, monkeypatch, capsys):
+    """A read that fails stops nothing, here as before a release: the new time
+    is set, and the run that wakes asks again. The log says it went
+    unanswered."""
+    repo = _releasing_caller(tmp_path)
+    actions = _Actions()
+    assert _release_cli(repo, monkeypatch, actions, pt(2026, 9, 12, 15, 20),
+                        history=RuntimeError("HTTP 502"))[0] == 0
+    assert [at for *_, at in actions.dispatched] == ["2026-09-12T22:36:00Z"]
+    out = capsys.readouterr().out
+    assert f"{release_train.TAG}: [demo] the failure stop could not be read" in out
+    assert "HTTP 502" in out
 
 
 def test_a_surface_released_only_by_hand_sets_no_new_time(tmp_path):
