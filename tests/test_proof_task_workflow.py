@@ -2622,5 +2622,171 @@ class StagingIdentityStepsTest(unittest.TestCase):
         self.assertEqual("false", self._outputs()["stage"])
 
 
+# --- how the run ends (DRE-13670) -------------------------------------------
+
+SCREENS_STEP = "Read whether the card asks for a screen"
+ENDING_STEP = "Fail if the proof saw no screen or never finished its reading"
+SCREEN_DESCRIPTION = DESCRIPTION.replace(
+    "- [ ] The release page",
+    "- [ ] Local screen: on the `home` page the release shows\n- [ ] The release page")
+
+
+class RunEndingStepsTest(unittest.TestCase):
+    """The two steps' places, gates and env, and the check run as written: the
+    description read by the first is what the second judges."""
+
+    def test_they_come_after_the_push_and_the_report_and_before_the_last_step(self):
+        at = [_index(name) for name in (
+            "Push rescue", "Open the record pull request only when it can merge",
+            RESULT_STEP, "Stop the local run", SCREENS_STEP, ENDING_STEP,
+            "Fail if the agent step failed")]
+        self.assertEqual(sorted(at), at)
+        self.assertEqual(len(_steps()) - 1, at[-1])
+        for name in (SCREENS_STEP, ENDING_STEP):
+            self.assertEqual("always()", _step(name)["if"])
+            self.assertNotIn("continue-on-error", _step(name))
+
+    def test_the_check_reads_the_runs_own_facts(self):
+        self.assertEqual({
+            "READING_OUTCOME": "${{ steps.claude_result.outputs.outcome }}",
+            "JOB_STATUS": "${{ job.status }}",
+            "STEP_FAILED": "${{ contains(steps.*.conclusion, 'failure') }}",
+            "SCREEN_ASKED": "${{ steps.screens.outputs.asked }}",
+            "LOCAL_DECLARED": "${{ steps.local_decl.outputs.declared }}",
+            "LOCAL_STATUS": "${{ steps.local.outputs.status }}",
+            "LOCAL_NOTE": "${{ steps.local.outputs.note }}",
+            "RUN_ID": "${{ github.run_id }}",
+        }, _step(ENDING_STEP)["env"])
+
+    def test_the_card_text_is_only_in_the_step_that_cannot_be_the_red_one(self):
+        # The medic classifies the failed step's log, env included.
+        self.assertEqual({"CARD_DESCRIPTION": "${{ steps.card.outputs.description }}"},
+                         _step(SCREENS_STEP)["env"])
+
+    def test_every_step_that_can_fail_after_the_reading_is_in_the_steps_context(self):
+        # `steps.*.conclusion` sees only a step with an id.
+        first = _agent_steps()[0][0]
+        for step in _steps()[first:]:
+            if not step.get("continue-on-error"):
+                self.assertTrue(step.get("id"), step.get("name"))
+
+    def _end(self, *, description: str, declared: str = "true", status: str = "up",
+             note: str = "", reading: str = "success", job: str = "success",
+             failed: str = "false"):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / ".bureau-pipeline").symlink_to(ROOT)
+            output = tmp / "output"
+            base = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output)}
+            read = subprocess.run(
+                ["bash", "-e", "-c", _step(SCREENS_STEP)["run"]], cwd=tmp,
+                env={**base, "CARD_DESCRIPTION": description},
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, read.returncode, read.stderr)
+            asked = dict(l.split("=", 1) for l in output.read_text().splitlines())["asked"]
+            return subprocess.run(
+                ["bash", "-e", "-c", _step(ENDING_STEP)["run"]], cwd=tmp,
+                env={**base, "READING_OUTCOME": reading, "JOB_STATUS": job,
+                     "STEP_FAILED": failed, "SCREEN_ASKED": asked,
+                     "LOCAL_DECLARED": declared, "LOCAL_STATUS": status,
+                     "LOCAL_NOTE": note, "RUN_ID": "42"},
+                capture_output=True, text=True, timeout=60)
+
+    def test_a_screen_card_in_a_repo_with_no_declaration_ends_red(self):
+        done = self._end(description=SCREEN_DESCRIPTION, declared="false", status="")
+        self.assertEqual(1, done.returncode)
+        self.assertIn(".github/bureau/proof-local.json", done.stdout)
+
+    def test_a_screen_card_whose_app_did_not_start_ends_red(self):
+        done = self._end(description=SCREEN_DESCRIPTION, status="failed",
+                         note="`setup` exited 2")
+        self.assertEqual(1, done.returncode)
+        self.assertIn("`setup` exited 2", done.stdout)
+
+    def test_a_card_with_no_screen_criterion_ends_as_before(self):
+        done = self._end(description=DESCRIPTION, declared="false", status="")
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+
+    def test_a_canceled_and_a_skipped_reading_end_red(self):
+        for reading, word in (("cancelled", "canceled"), ("skipped", "skipped")):
+            done = self._end(description=DESCRIPTION, reading=reading)
+            self.assertEqual(1, done.returncode)
+            self.assertIn(f"The proof's reading was {word}", done.stdout)
+
+
+class ReadingOutcomeReportedTest(_StepHarness):
+    """The card says a canceled or a skipped reading, on whichever receipt the
+    run ends with, and the report still pushes and moves as it does today."""
+
+    STEP = RESULT_STEP
+    _HARNESS = RecordUnchangedResultTest._HARNESS
+    _comments = RecordUnchangedResultTest._comments
+    _moves = RecordUnchangedResultTest._moves
+
+    CANCELED = " The proof's reading was canceled before it finished, so this run is red."
+    SKIPPED = " The proof's reading was skipped, so it never started and this run is red."
+
+    def setUp(self):
+        super().setUp()
+        scripts = self.tmp / ".bureau-pipeline" / "scripts"
+        (scripts / "proof_record.py").write_text(_PROOF_RECORD_STUB)
+        self._install_cause_park()
+
+    def _report(self, reading: str, *, pr: str = "", now: str = "", baseline=("", "", ""),
+                escalation: str | None = None, decision: str = ""):
+        for path in (self.calls, self.summary, self.escalation):
+            path.unlink(missing_ok=True)
+        if escalation is not None:
+            self.escalation.write_text(escalation)
+        done, posted, _ = self._exec({
+            "FAKE_PR": pr, "FAKE_BLOB": now, "CARD": "DRE-77",
+            "CARD_DESCRIPTION": DESCRIPTION, "READING_OUTCOME": reading,
+            "RECORD_BRANCH": "agent/DRE-77-proof-record",
+            "ESCALATION_FILE": str(self.escalation), "RECORD_PR_DECISION": decision,
+            "BUREAU_SERVER_URL": "https://github.example",
+            "BUREAU_REPOSITORY": "acme/widgets", "BUREAU_RUN_ID": "42",
+            "CLAUDE_EXECUTION_FILE": "",
+            "RECORD_BASELINE_PATH": baseline[0], "RECORD_BASELINE_SHA": baseline[1],
+            "RECORD_BASELINE_COMMIT": baseline[2]})
+        self.posted = [c for c in posted if c[0] == "linear_ops"]
+        return done
+
+    def test_the_env_is_the_resolved_outcome(self):
+        self.assertEqual("${{ steps.claude_result.outputs.outcome }}",
+                         _step(RESULT_STEP)["env"]["READING_OUTCOME"])
+
+    def test_every_receipt_names_which_of_the_two_it_was(self):
+        for reading, said in (("cancelled", self.CANCELED), ("skipped", self.SKIPPED)):
+            for ends in ({}, {"pr": PR_LINE}, {"pr": PR_LINE.replace("OPEN", "MERGED")},
+                         {"decision": "held"}, {"escalation": "Approve the release?\n"},
+                         {"pr": PR_LINE, "now": MERGE_ONLY, "baseline": BASELINE}):
+                with self.subTest(reading=reading, ends=ends):
+                    done = self._report(reading, **ends)
+                    self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+                    self.assertTrue(self._comments())
+                    for comment in self._comments():
+                        self.assertIn(said.strip(), comment)
+                        self.assertTrue(comment.rstrip().endswith(f"Run: {RUN_URL}"), comment)
+
+    def test_an_open_record_still_moves_the_card(self):
+        self._report("cancelled", pr=PR_LINE)
+        self.assertEqual([("In Review", "Hand-work")], self._moves())
+
+    def test_a_finished_or_failed_reading_adds_nothing(self):
+        for reading in ("success", "failure", ""):
+            with self.subTest(reading=reading):
+                self._report(reading)
+                self.assertNotIn("reading was", " ".join(self._comments()))
+
+    def test_an_unchanged_record_is_red_here_only_when_the_reading_finished(self):
+        # A canceled reading leaves its record unchanged. Failing here too would
+        # read as another failed step, and start the repair the check rules out.
+        for reading, code in (("cancelled", 0), ("skipped", 0), ("success", 1)):
+            with self.subTest(reading=reading):
+                done = self._report(reading, pr=PR_LINE, now=MERGE_ONLY, baseline=BASELINE)
+                self.assertEqual(code, done.returncode)
+                self.assertTrue(self._comments()[0].startswith(UNCHANGED))
+
+
 if __name__ == "__main__":
     unittest.main()
