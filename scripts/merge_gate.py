@@ -2112,7 +2112,8 @@ def review_first_reason(what: str) -> str:
     REVIEW_FIRST_WORDS to say it once on the page."""
     if what == REVIEW_FIRST_UNREADABLE:
         return (f"{REVIEW_FIRST_WORDS}, because whether it stays inside the "
-                "folders the project opened could not be read")
+                "folders the project opened could not be read (a misspelled "
+                "setting does that too)")
     return (f"{REVIEW_FIRST_WORDS}, because it changes something outside the "
             "folders the project opened")
 
@@ -2685,9 +2686,9 @@ def _decide(
     if blocked and review_first and not no_fault:
         # This takes back only the leave to skip the review. Every
         # other prelaunch rule, a red main's hold included, still decides.
-        blocked.reason = f"{review_first_reason(review_first)}: {blocked.reason}"
         if comments_unread:  # a newer verdict may stand where nobody could look
-            blocked.action = "wait"
+            blocked = Decision("wait", "the pull request's comments could not be read")
+        blocked.reason = f"{review_first_reason(review_first)}: {blocked.reason}"
         return _noted(blocked)
     if prelaunch and review_first and not read_every_file(critic.get("body")):
         return _noted(Decision(

@@ -69,7 +69,8 @@ malformed, or a read that failed. Every doubt reads `live`, the full gate.
   changes on it carries no `serious:` word, so the fix run starts. An empty list
   opens nothing. A new folder, or one misspelled in the list, waits. So does a
   change to that settings file, the one that switches this on included, a list
-  that is not in this form, and a change whose files cannot all be read. The
+  that is not in this form, and a change whose files cannot all be read. When
+  the setting's own name is misspelled, every change waits. The
   list is read from the default branch. A project without the setting merges as
   before.
   Beside the list it can say what it accepts. `"approve"` is what it gets

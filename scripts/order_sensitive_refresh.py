@@ -52,8 +52,9 @@ The declaration is `.github/bureau/merge-recheck.json` in the product checkout:
 each `order_sensitive_paths` entry a repo-relative directory prefix ending in
 `/`, matched with `filename.startswith(prefix)`. `"recheck_new_tests": true`
 switches rule 6 on, and then `order_sensitive_paths` may be absent (read as
-`[]`). The key absent or `false`: rule 6 is off and rules 1 to 5 decide
-exactly as before it existed.
+`[]`), as it may beside `review_first_except`, the review's setting below. The
+key absent or `false`: rule 6 is off and rules 1 to 5 decide exactly as before
+it existed.
 
 The rule, in order:
 
@@ -201,6 +202,7 @@ path that isn't there when the change deletes it.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import posixpath
 import re
@@ -233,6 +235,8 @@ REVIEW_NO_FAULT = "no-serious-fault"
 # first is what a project that leaves the word out gets.
 ACCEPTS_KEY = "review_first_accepts"
 ACCEPTS = {"approve": REVIEW_ELSEWHERE, "no serious fault": REVIEW_NO_FAULT}
+# The names `_misspells` never takes for a misspelled one.
+SETTING_NAMES = (DECLARATION_KEY, RECHECK_KEY, CURRENT_MAIN_KEY, OPEN_KEY, ACCEPTS_KEY)
 REVIEW_UNREADABLE = "unreadable"
 REVIEW_ASK = "ask"
 # A plain folder from the repo's root, with the slash that keeps `docs/` from
@@ -356,12 +360,21 @@ def current_main_on(declaration):
     return value if isinstance(value, bool) else None
 
 
+def _misspells(declaration, *names) -> bool:
+    """Does the file hold a name that is nearly one of `names`, and none of the
+    real ones? Whoever wrote it thinks that setting is on."""
+    return any(key not in SETTING_NAMES
+               and difflib.get_close_matches(key.lower(), names, 1)
+               for key in declaration)
+
+
 def open_folders(declaration):
     """The folders the project opened, REVIEW_OFF when it doesn't have the
-    setting, or None when the setting can't be read."""
+    setting, or None when the setting can't be read, its name misspelled
+    included."""
     if declaration is NO_DECLARATION:
         return REVIEW_OFF
-    if not isinstance(declaration, dict):
+    if not isinstance(declaration, dict) or _misspells(declaration, OPEN_KEY, ACCEPTS_KEY):
         return None
     if OPEN_KEY not in declaration:
         # The word without the list: whoever wrote it thinks the wait is on.
@@ -427,10 +440,12 @@ def review_first(declaration, compare, proposed=None) -> str:
 def _read_declaration(declaration, switch=False):
     """The declared prefixes, or None if the declaration is malformed. With
     the switch on, or beside the review's own setting, absent prefixes are an
-    empty list."""
+    empty list; beside that setting, a misspelled name for them is malformed."""
     if not isinstance(declaration, dict):
         return None
-    if DECLARATION_KEY not in declaration and (switch or OPEN_KEY in declaration):
+    if DECLARATION_KEY not in declaration and (
+            switch or OPEN_KEY in declaration
+            and not _misspells(declaration, DECLARATION_KEY)):
         return []
     paths = declaration.get(DECLARATION_KEY)
     if not isinstance(paths, list):
