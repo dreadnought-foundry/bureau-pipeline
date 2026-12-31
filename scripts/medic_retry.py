@@ -81,6 +81,13 @@ this module is where the medic asks them:
      the way an unreadable card does, and a file that reads no single column
      keeps it too, saying why.
 
+A PROOF RUN THAT IS RED BY DESIGN — **ITS READING WAS CANCELED OR SKIPPED**
+(DRE-13670). Such a `Proof Task` run ends red because it did no work, and
+nothing about the work is wrong. When no other step failed, its own check says
+so on one line carrying the run's id (`proof_run_ending.no_repair`), and the
+answer is `RULE_REFUSED_BY_DESIGN`: no re-run and no diagnosis, a held card's
+second attempt included.
+
 ONE RETRY PAST ATTEMPT 1 THAT IS NOT A REFUSAL — **A PLAN RUN THE TOKEN
 RENEWAL KILLED IS RE-RUN ONCE** (DRE-9487). On 2026-12-01 agent-bureau `Agent
 Plan` run 46696542091 (epic DRE-9339) died on attempt 2 because the console's
@@ -242,6 +249,7 @@ import hold  # noqa: E402
 import out_of_memory  # noqa: E402
 import pipeline_act  # noqa: E402
 import plan_restart  # noqa: E402
+import proof_run_ending  # noqa: E402
 from routing_verdict import HAND_BUILT_LABEL  # noqa: E402
 import runner_service  # noqa: E402
 import stream_watchdog  # noqa: E402
@@ -277,8 +285,10 @@ RULE_OUT_OF_MEMORY = "out-of-memory"
 RULE_OUT_OF_MEMORY_FIRST = "out-of-memory-first-kill"
 # DRE-6851. The word of a rule that read a refused change set off the console's
 # old pull-request save route. DRE-8021 deleted the route and the reader with
-# it, so nothing hands `decide` a refusal now; the word stays because
-# medic.yml's `refused_by_design` job and its diagnosis gates still name it.
+# it. Since DRE-13670 it is the answer to a proof run whose reading was
+# canceled or skipped while nothing else failed (`proof_run_ending.no_repair`):
+# medic.yml's `refused_by_design` job says it in one sentence, with no re-run
+# and no diagnosis.
 RULE_REFUSED_BY_DESIGN = "refused-by-design"
 # DRE-6882. The SIXTH rule: the run's commit is no longer the default branch's
 # tip. On 2026-10-10 the retry of a failed agent-bureau `main` run finished red
@@ -615,7 +625,11 @@ def decide(
 ) -> Decision:
     """Retry this failed run, or decline and say why.
 
-    The park is read FIRST. Every rule declines, so the order changes only
+    `refused_by_design` is read before everything, the park included
+    (DRE-13670): medic.yml diagnoses a parked card's second attempt, and a run
+    refused by design has nothing to diagnose.
+
+    Then the park. Every other rule declines, so the order changes only
     which one the receipt names — and when a card has been parked, "a person
     owns this card now" is the fact the next reader needs, with the turn cap
     or the stall as the reason it was parked rather than a finding of its own.
@@ -638,15 +652,15 @@ def decide(
     here and nowhere else. With the card unread, or the rerun spent, the
     answer is exactly the one this function gave before the rule.
     """
+    # DRE-6851: not a failure at all, so no other rule's finding applies.
+    if refused_by_design:
+        return Decision(DECLINE, RULE_REFUSED_BY_DESIGN, refused_by_design)
     if parked_because:
         return Decision(
             DECLINE,
             RULE_PARKED,
             f"the card is parked for a human: {parked_because}",
         )
-    # DRE-6851: not a failure at all, so no other rule's finding applies.
-    if refused_by_design:
-        return Decision(DECLINE, RULE_REFUSED_BY_DESIGN, refused_by_design)
     # DRE-6882: the branch has moved on, so no finding about THIS commit's
     # death — a stall, a kill, a turn cap — is worth a rerun either.
     if superseded:
@@ -1648,6 +1662,10 @@ def _decide_cli(args) -> int:
         repeat_stall=repeat,
         out_of_memory=refusal,
         first_kill=kill is not None and not refusal,
+        # DRE-13670: a proof run whose reading was canceled or skipped, and
+        # nothing else failed, off the line its own check printed.
+        refused_by_design=proof_run_ending.no_repair(
+            log_text, run_id=args.run_id, workflow=args.workflow),
         # DRE-6882: the default branch's tip, read by medic.yml's gate step
         # for a push run on that branch and handed over as a flag — or, since
         # DRE-10783, a same-repository pull-request run's head branch's tip.

@@ -12,8 +12,10 @@ three things nothing in the pipeline can guess:
 The repo says them in `.github/bureau/proof-local.json`, beside the
 `setup.sh` and `release.json` the proof workflow already reads from that
 directory. `scripts/proof_local.py` is the file's one reader (DRE-6024). A
-repo with no file is a normal answer — most repos have no on-screen steps — and
-its `Local screen:` rows stay `Not observed.`
+repo with no file is a normal answer — most repos have no on-screen steps. When
+a card there does have a `Local screen:` criterion, its row stays
+`Not observed.` and the run ends red — see
+[When no app was started](#when-no-app-was-started).
 
 This page is the contract. The browser runtime and the workflow steps that act
 on it are the sibling cards' work: DRE-6025's `scripts/proof_browser.py`
@@ -297,6 +299,20 @@ on the same runner `python3`; it never imports Playwright.
   It ends the process group, prints the last 20 lines of the start log, and
   overwrites then deletes the files at `PROOF_BROWSER_STATE` and
   `PROOF_LOGIN_FILE`, so no credential outlives the run.
+
+### When no app was started
+
+Nothing above stops the run: the proof reads its other rows, the record is
+pushed and the card is told. Then `scripts/proof_run_ending.py` (DRE-13670)
+reads the card's acceptance criteria. When one opens `Local screen:` and
+`status` is not `up`, the run ends red and names the reason: the missing
+`.github/bureau/proof-local.json`, or the note `prepare` left. The medic
+re-runs it once and then diagnoses it, as it does any red run. A card with no
+such criterion ends as it would without this check.
+
+The same check ends a run red when the proof's reading was canceled or
+skipped, and the card says which. That run is neither re-run nor diagnosed,
+unless another step of it failed or it is also missing its screen.
 
 ## The declared Python
 

@@ -46,9 +46,22 @@
 # `closed-and-held` the run left its record on its branch with no pull
 # request: RECORD_HELD_RECEIPT posts, the card keeps its lane and the step
 # exits 0. An escalation still parks as below.
+#
+# The reading that never finished (DRE-13670). READING_OUTCOME is the agent
+# step's resolved outcome. On `cancelled` or `skipped` every comment this
+# script posts says which of the two it was, before its run link, and a record
+# left unchanged does not fail this step: `Fail if the proof saw no screen or
+# never finished its reading` turns the run red, and a failure here would read
+# as another failed step and start the repair that check rules out.
 set -e
 RUN_URL="$BUREAU_SERVER_URL/$BUREAU_REPOSITORY/actions/runs/$BUREAU_RUN_ID"
 RECORD_HELD_RECEIPT="🤖 proof run left its record on its branch — no pull request; the record cannot merge yet, and the card's 🔬 proof-waiting hold says what it waits on."
+READING=""
+case "${READING_OUTCOME:-}" in
+  cancelled) READING=" The proof's reading was canceled before it finished, so this run is red." ;;
+  skipped) READING=" The proof's reading was skipped, so it never started and this run is red." ;;
+esac
+RECORD_HELD_RECEIPT="$RECORD_HELD_RECEIPT$READING"
 # Exits 1 and 2: the one PR-existence predicate (DRE-2316). Exit 3
 # from it is UNREADABLE, which is not "no PR" (DRE-2034).
 PR_STATE=""
@@ -85,11 +98,11 @@ fi
 if [ -n "$UNCHANGED" ]; then
   TOOK="record unchanged"
   python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
-    "🤖 proof run ended with its record unchanged ($RECORD_BASELINE_PATH as at ${RECORD_BASELINE_COMMIT:0:7}) — the dispatcher reads this run off the card and decides whether to dispatch again. Run: $RUN_URL"
+    "🤖 proof run ended with its record unchanged ($RECORD_BASELINE_PATH as at ${RECORD_BASELINE_COMMIT:0:7}) — the dispatcher reads this run off the card and decides whether to dispatch again.$READING Run: $RUN_URL"
 elif [ "$PR_STATE" = "OPEN" ]; then
   TOOK="record pull request"
   python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
-    "🤖 PR opened: $PR_URL — CI + critic review running. Run: $RUN_URL"
+    "🤖 PR opened: $PR_URL — CI + critic review running.$READING Run: $RUN_URL"
   # After a return the amended record went to the pull request that
   # was already open, and nothing else moves the card: qa-review.yml
   # moves it when a pull request OPENS, the sweep's hand-built move
@@ -99,7 +112,7 @@ elif [ "$PR_STATE" = "OPEN" ]; then
 elif [ "$PR_STATE" = "MERGED" ]; then
   TOOK="record already merged"
   python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
-    "🤖 PR already merged: $PR_URL — this proof record shipped while the run was finishing; nothing moves from here. Run: $RUN_URL"
+    "🤖 PR already merged: $PR_URL — this proof record shipped while the run was finishing; nothing moves from here.$READING Run: $RUN_URL"
 elif [ "${RECORD_PR_DECISION:-}" = "held" ] || [ "${RECORD_PR_DECISION:-}" = "closed-and-held" ]; then
   # A record held on its branch (DRE-8461): `proof_record_pr.decide` left
   # no pull request on purpose, because the record cannot merge yet. The
@@ -226,6 +239,10 @@ PY
       echo ""
       printf '%s\n' "$CAUSES"
     fi
+    if [ -n "$READING" ]; then
+      echo ""
+      echo "${READING# }"
+    fi
     echo ""
     echo "Run: $RUN_URL"
   } > "${RUNNER_TEMP:-/tmp}/proof-escalation-comment.md"
@@ -239,7 +256,7 @@ PY
          --owner "${OWNER:-${BUREAU_REPOSITORY%%/*}}"; then
       printf '%s\n\n%s\n' \
         "🔬 the escalation could not be redacted (name guard: roster unreadable) — read the run" \
-        "Run: $RUN_URL" > "${RUNNER_TEMP:-/tmp}/proof-escalation-comment.md"
+        "${READING:+${READING# } }Run: $RUN_URL" > "${RUNNER_TEMP:-/tmp}/proof-escalation-comment.md"
       echo "proof park: the escalation could not be redacted for $CARD — the fixed sentence is posted" >> "$GITHUB_STEP_SUMMARY"
     fi
   fi
@@ -266,10 +283,10 @@ if [ -z "$TOOK" ]; then
     UNREAD=" (GitHub's answer on the record pull request could not be read, so one may exist.)"
   fi
   python3 .bureau-pipeline/scripts/linear_ops.py comment "$CARD" \
-    "🤖 proof run ended with no record — the dispatcher reads this run off the card and decides whether to dispatch again.$UNREAD Run: $RUN_URL"
+    "🤖 proof run ended with no record — the dispatcher reads this run off the card and decides whether to dispatch again.$UNREAD$READING Run: $RUN_URL"
 fi
 echo "proof result: $TOOK" | tee -a "$GITHUB_STEP_SUMMARY"
-if [ -n "$UNCHANGED" ]; then
+if [ -n "$UNCHANGED" ] && [ -z "$READING" ]; then
   echo "::error::the proof run left $RECORD_BASELINE_PATH as it found it — no reading was taken, so the run is red"
   exit 1
 fi
