@@ -210,7 +210,7 @@ Headers on every request:
 Endpoints (query values comma-joined, URL-encoded; `relations` always SAID,
 because the door serves relations when it is left out):
   GET /board?lanes=<L1,L2>&scope=repo|fleet&comments=50&relations=0|1
-  GET /cards?ids=<DRE-1,DRE-2>&comments=50|all&relations=0|1
+  GET /cards?ids=<DRE-1,…, 1-50>&comments=50|all&relations=0|1
       — `all`: every stored comment, and only a provably whole thread is FRESH
         to this client (`thread-incomplete` otherwise)
   GET /cards/<id>/dependents?lanes=<L>&comments=50&relations=1
@@ -1507,7 +1507,8 @@ def board(lanes, *, scope: str = "repo", max_age: int, comments: int = 50,
 #: record's 250 (DRE-9704).
 CARDS_COMMENTS_MAX = 50
 
-#: The most identifiers one `/cards` question may name. The door answers a
+#: The most identifiers one `/cards` question may name: the door's own
+#: `MAX_IDS` (agent-bureau `console/backend/pipeline_read.py`). It answers a
 #: longer list HTTP 400, and one 400 closes it for the rest of the run, so a
 #: caller whose list can be longer asks in several questions (DRE-15275).
 CARDS_IDS_MAX = 50
