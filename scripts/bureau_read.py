@@ -1507,6 +1507,11 @@ def board(lanes, *, scope: str = "repo", max_age: int, comments: int = 50,
 #: record's 250 (DRE-9704).
 CARDS_COMMENTS_MAX = 50
 
+#: The most identifiers one `/cards` question may name. The door answers a
+#: longer list HTTP 400, and one 400 closes it for the rest of the run, so a
+#: caller whose list can be longer asks in several questions (DRE-15275).
+CARDS_IDS_MAX = 50
+
 
 def check_cards_comments(value) -> None:
     """Raise `ValueError` naming `value` unless the door's `/cards` serves it:
