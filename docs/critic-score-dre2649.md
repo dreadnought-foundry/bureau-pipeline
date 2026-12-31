@@ -85,7 +85,7 @@ One row, and it is the most useful line in this document.
 DRE-2646 is Epic B's demo card. Its title opens `DEMO:`, so the anchored title
 convention routes it WORKBENCH at step 2 — correctly — and the classifier stops
 there, having read no acceptance criterion. The review read the criteria and
-found the demo broken: *"DRE-2646 claim 1 uses Hagen and Yannan, who share a
+found the demo broken: *"DRE-2646 claim 1 uses [two people], who share a
 domain. The demo passes while the cross-side case is broken."*
 
 **Routing a card correctly and the card being wrong are compatible states**, and
