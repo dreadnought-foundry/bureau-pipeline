@@ -142,5 +142,6 @@ Every change is announced by the gate when it merges.
 ## `live`
 
 `live` is today's gate, unchanged: green checks and the critic's approval
-before the merge. Once groups of changes are built, a group passes every
-test before it merges: see `standards/test-switch-rollout.md`.
+before the merge. Planned: every test on a group of changes, which is not the
+`Batch closes:` batch, before the group merges. See
+`standards/test-switch-rollout.md`.

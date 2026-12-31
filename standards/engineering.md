@@ -200,12 +200,6 @@ change, although 83% of its pull requests touched only one side or only docs.
 The ask was at least 10% off with no coverage traded away. These five rules are
 the shape that buys it, and they apply to every repo in the fleet.
 
-A `prelaunch` repo may narrow further, to single tests, once its small run is
-built and the CEO has said yes for that repo. A `live` repo runs every test on
-a group of changes before the group merges, once groups are built (the CEO's
-decision, 2026-12-26). What runs when, by stage, is in
-`standards/test-switch-rollout.md`.
-
 1. **Per change, run only the suites the diff can reach.** A pull request, or a
    push to `main`, runs the suites its changed files can affect and skips the
    rest. The narrowing is a **script the repo's own tests execute against
@@ -252,6 +246,13 @@ decision, 2026-12-26). What runs when, by stage, is in
    suite, and concludes `skipped`. Drop `skipped` from that set and every
    narrowed pull request in the fleet stops merging — change it only with that
    consequence in hand.
+
+**Planned, by stage.** A `prelaunch` repo may narrow further, to single tests,
+once its small run is built and the CEO has said yes for that repo. A `live`
+repo will run every test on a group of changes, which is not the `Batch closes:`
+batch above, before the group merges (the CEO's decision, 2026-12-26). Neither is
+built, so today these five rules are all there is. What runs when, by stage, is
+in `standards/test-switch-rollout.md`.
 
 ## Don't fight over shared files
 - **Each card/agent owns DISJOINT files, and that is checked at PLAN TIME.** It
