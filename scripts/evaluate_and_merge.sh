@@ -1368,7 +1368,7 @@ if [ "$DECISION" = wait ] && grep -q '^reason=this change needs its review first
   REVIEW_MARK="Merge gate: review first @$SHA"
   WHERE="This change touches something outside the folders it opened in \`$MERGE_SETTINGS\`."
   [ "$REVIEW_FIRST" != unreadable ] \
-    || WHERE="Whether this change stays inside the folders it opened in \`$MERGE_SETTINGS\` could not be read."
+    || WHERE="Whether this change stays inside the folders it opened in \`$MERGE_SETTINGS\` could not be read. If this comes back, look in that file for a misspelled \`review_first_except\` or \`review_first_accepts\`."
   UNTIL="has approved this version"
   [ "$REVIEW_FIRST" != no-serious-fault ] \
     || UNTIL="of this version has finished and names no serious fault"

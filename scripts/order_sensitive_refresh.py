@@ -61,7 +61,9 @@ The rule, in order:
   1. No declaration file → `proceed` (the repo opted out). A declaration that
      does not parse, whose `order_sensitive_paths` is not a list of
      `/`-terminated strings, or whose `recheck_new_tests` is anything but a
-     JSON boolean → `wait`, naming the file (fail closed).
+     JSON boolean → `wait`, naming the file (fail closed). One exception: where
+     a setting's name is misspelled, a change to that file alone → `proceed`,
+     so that it can be corrected.
   2. `behind_by` 0 or missing → `proceed`; the base-advance payload is not
      consulted. The merge gate writes `{}` when its compare read blips, and
      that has always merged.
@@ -732,6 +734,12 @@ def decide(*, compare, base_advance, declaration, receipts=None,
                               f"`true` or `false` — failing closed")
     prefixes = _read_declaration(declaration, switch)
     if prefixes is None:
+        # `main`'s file is read, so without this nothing could correct the name.
+        if (isinstance(declaration, dict)
+                and _misspells(declaration, DECLARATION_KEY, OPEN_KEY, ACCEPTS_KEY)
+                and _touched(compare) == ([DECLARATION_PATH], True)):
+            return Decision(PROCEED, "it changes only the settings file, whose "
+                                     "name for a setting is misspelled on `main`")
         return Decision(WAIT, f"{_one_line(declaration_path)} does not parse "
                               f"as a list of `/`-terminated "
                               f"`{DECLARATION_KEY}` — failing closed")
