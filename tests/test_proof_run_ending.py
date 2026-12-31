@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -155,6 +156,18 @@ class ReadingEndingTest(unittest.TestCase):
         for outcome in ("success", "failure"):
             with self.subTest(outcome=outcome):
                 self.assertEqual(0, _check(READING_OUTCOME=outcome)[0])
+
+
+class ImportTest(unittest.TestCase):
+    def test_the_medic_imports_it_without_the_proof_runs_modules(self):
+        # medic_retry.py imports this module, and `proof_local` alone brings
+        # `release_train` and `linear_ops` into the medic's gate.
+        done = subprocess.run(
+            [sys.executable, "-c",
+             "import sys; import proof_run_ending; "
+             "print(sorted({'linear_ops', 'proof_local', 'plan_proof_reach'} & set(sys.modules)))"],
+            cwd=ROOT / "scripts", capture_output=True, text=True, timeout=60)
+        self.assertEqual("[]", done.stdout.strip(), done.stderr)
 
 
 class NoRepairTest(unittest.TestCase):
