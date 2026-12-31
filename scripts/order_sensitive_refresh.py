@@ -62,8 +62,8 @@ The rule, in order:
      does not parse, whose `order_sensitive_paths` is not a list of
      `/`-terminated strings, or whose `recheck_new_tests` is anything but a
      JSON boolean → `wait`, naming the file (fail closed). One exception: where
-     a setting's name is misspelled, a change to that file alone → `proceed`,
-     so that it can be corrected.
+     a setting's name is misspelled, a change to that file alone → `proceed`
+     once the review approved it, so that it can be corrected.
   2. `behind_by` 0 or missing → `proceed`; the base-advance payload is not
      consulted. The merge gate writes `{}` when its compare read blips, and
      that has always merged.
@@ -704,8 +704,11 @@ def _current_main_rule(*, compare, declaration, receipts,
 
 def decide(*, compare, base_advance, declaration, receipts=None,
            since_run={}, declaration_path: str = DECLARATION_PATH,
-           current_main: bool = False) -> Decision:
+           current_main: bool = False, approved: bool = False) -> Decision:
     """Refresh, proceed or wait — over payloads the caller has already read.
+
+    `approved` says the merge rests on the review's APPROVE. Only rule 1's
+    exception reads it.
 
     `declaration` is the parsed declaration, `NO_DECLARATION` when the file
     does not exist, or `UNREADABLE` when it would not parse. `base_advance`,
@@ -735,7 +738,7 @@ def decide(*, compare, base_advance, declaration, receipts=None,
     prefixes = _read_declaration(declaration, switch)
     if prefixes is None:
         # `main`'s file is read, so without this nothing could correct the name.
-        if (isinstance(declaration, dict)
+        if (approved and isinstance(declaration, dict)
                 and _misspells(declaration, DECLARATION_KEY, OPEN_KEY, ACCEPTS_KEY)
                 and _touched(compare) == ([DECLARATION_PATH], True)):
             return Decision(PROCEED, "it changes only the settings file, whose "
@@ -856,6 +859,8 @@ def main(argv=None) -> int:
                    help="`on` engages the current-main rule (DRE-10710) in "
                         "place of rules 1 to 6; pass it only after "
                         "`current-main` printed `current_main=on`")
+    d.add_argument("--approved", action="store_true",
+                   help="this merge rests on the review's APPROVE")
     c = sub.add_parser("current-main",
                        help=f"print whether the declaration's "
                             f"`{CURRENT_MAIN_KEY}` switches the current-main "
@@ -911,6 +916,7 @@ def main(argv=None) -> int:
                    if args.since_run_file else {}),
         declaration_path=args.declaration_file,
         current_main=current_main,
+        approved=args.approved,
     )
     print(f"decision={decision.decision}")
     print(f"reason={decision.reason}")

@@ -1725,6 +1725,8 @@ if [ "$BEHIND" -gt 0 ] && [ -f .github/bureau/merge-recheck.json ]; then
 fi
 python3 -I -c 'import json, sys; sys.path.insert(0, ".bureau-pipeline/scripts"); import merge_gate; json.dump(merge_gate.flatten_pages(json.load(open("/tmp/comments.json"))), sys.stdout)' \
   > /tmp/receipts.json 2>/dev/null || echo 'unreadable' > /tmp/receipts.json
+APPROVED_ARGS=()
+[ "$SKIPPED_REVIEW" = yes ] || APPROVED_ARGS=(--approved)
 REFRESH_RC=0
 python3 .bureau-pipeline/scripts/order_sensitive_refresh.py decide \
   --compare-file /tmp/compare.json \
@@ -1733,6 +1735,7 @@ python3 .bureau-pipeline/scripts/order_sensitive_refresh.py decide \
   --receipts-file /tmp/receipts.json \
   --since-run-file /tmp/since-run.json \
   ${CURRENT_MAIN_ARGS[@]+"${CURRENT_MAIN_ARGS[@]}"} \
+  ${APPROVED_ARGS[@]+"${APPROVED_ARGS[@]}"} \
   > /tmp/refresh-decision || REFRESH_RC=$?
 # Exit 2 is an unreadable compare record, read as `wait`; any other failure is loud.
 if [ "$REFRESH_RC" = 2 ]; then
