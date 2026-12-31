@@ -333,6 +333,34 @@ class TheDecisionTest(unittest.TestCase):
                           {"order_sensitve_paths": ["alembic/"], KEY: []}):
             self.assertIsNone(settings._read_declaration(malformed))
 
+    def test_only_an_approved_change_to_the_settings_file_alone_corrects_a_name(self):
+        capped = changed(SETTINGS, *(f"{OPEN}{n}.md" for n in range(299)))
+        alone, deleted = changed(SETTINGS), changed(SETTINGS, status="removed")
+        for misspelled in ({"order_sensitve_paths": ["alembic/"]},
+                           {"order_sensitve_paths": ["alembic/"], KEY: [OPEN]},
+                           {"review_first_excepts": [OPEN]}):
+            for name, compare, approved, said in (
+                    ("alone and approved", alone, True, "proceed"),
+                    ("deleted and approved", deleted, True, "proceed"),
+                    ("not approved", alone, False, "wait"),
+                    ("deleted, not approved", deleted, False, "wait"),
+                    ("renamed away", changed("x.json", status="renamed",
+                                             previous_filename=SETTINGS), True, "wait"),
+                    ("renamed into place", changed(SETTINGS, status="renamed",
+                                                   previous_filename="x.json"), True, "wait"),
+                    ("another file beside it", changed(SETTINGS, FREE), True, "wait"),
+                    ("a list cut off", capped, True, "wait"),
+                    ("a list with an entry nobody can read",
+                     {"files": [*alone["files"], {}]}, True, "wait"),
+                    ("no list", {}, True, "wait")):
+                with self.subTest(name, misspelled=misspelled):
+                    d = settings.decide(compare={**compare, "behind_by": 0}, base_advance={},
+                                        declaration=misspelled, approved=approved)
+                    self.assertEqual(d.decision, said, d.reason)
+        d = settings.decide(compare={**alone, "behind_by": 0}, base_advance={},
+                            declaration=misspelled)
+        self.assertEqual(d.decision, "wait", "a caller that doesn't say so has no approval")
+
     def test_an_approved_one_still_waits_while_main_is_red(self):
         """Only the leave to skip the review is taken back. The rest of prelaunch stays."""
         d = decide([full(critic("APPROVE"))], stage=PRELAUNCH, review_first=ELSEWHERE,
@@ -517,6 +545,21 @@ class TheRealStepTest(unittest.TestCase):
                     self.assertEqual(self.run_it(world, *others).merges, [],
                                      "only a change to that file alone gets through")
                 self.assert_merges(self.run_it(world, SETTINGS))
+
+    def test_without_the_setting_too_a_correction_needs_the_approval(self):
+        misspelled = {"order_sensitve_paths": ["alembic/"]}
+        fixed = json.dumps({"order_sensitive_paths": ["alembic/"]})
+        for stage in ("prelaunch", "live"):
+            with self.subTest(stage):
+                world = self.world(misspelled, stage)
+                gate = self.run_it(world, SETTINGS, proposed=fixed)
+                self.assertEqual(gate.merges, [], gate.explain())
+                world.comment(246, "🔎 QA Critic — VERDICT: REQUEST_CHANGES cause:defect "
+                                   f"serious:no @{HEAD}{READ_ALL}")
+                gate = self.run_it(world, SETTINGS, proposed=fixed)
+                self.assertEqual(gate.merges, [], gate.explain())
+                world.comment(246, approve(HEAD))
+                self.assert_merges(self.run_it(world, SETTINGS, proposed=fixed))
 
     def test_a_list_of_files_that_could_not_be_read_waits(self):
         self.assert_waits(self.run_it(self.world(), FREE, head_compares=["fail"] * 9))
