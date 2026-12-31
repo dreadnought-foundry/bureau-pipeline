@@ -299,6 +299,17 @@ class TheDecisionTest(unittest.TestCase):
     def test_comments_that_could_not_be_read_wait(self):
         d = decide((), stage=PRELAUNCH, review_first=ELSEWHERE, comments_unread=True)
         self.assertEqual(d.action, "wait", d.reason)
+        # A refusal among the ones that were read may have been answered since.
+        d = decide([full(critic("REQUEST_CHANGES cause:defect"))], stage=PRELAUNCH,
+                   review_first=ELSEWHERE, comments_unread=True)
+        self.assertEqual(d.action, "wait", d.reason)
+        self.assertIn(merge_gate.REVIEW_FIRST_WORDS, d.reason)
+
+    def test_a_settings_file_with_this_setting_alone_has_no_ordered_folders(self):
+        for alone in ({KEY: []}, {KEY: [OPEN]}):
+            self.assertEqual(settings._read_declaration(alone), [])
+        for malformed in ({}, {"order_sensitive_paths": "docs/", KEY: []}):
+            self.assertIsNone(settings._read_declaration(malformed))
 
     def test_an_approved_one_still_waits_while_main_is_red(self):
         """Only the leave to skip the review is taken back. The rest of prelaunch stays."""
