@@ -322,8 +322,10 @@ WAIT_JOB_PREFIX = "Wait until"
 #: Foundry's train deferred on every try for hours: each merge began another
 #: chain of waits, each chain renewed itself, and up to eight held a runner at
 #: once, because a wait was matched only by the very same second. It is proven
-#: in Foundry first. Every other caller still matches the exact minute; when it
-#: is proven this set goes, and so does the exact match.
+#: in Foundry first. Every other caller still matches the exact minute, except
+#: for the new time the release job sets when the spacing stops it: there an
+#: earlier run is enough in every project (DRE-15183). When it is proven this
+#: set goes, and so does the exact match.
 ONE_WAIT_REPOS = frozenset({"dreadnought-foundry/foundry"})
 #: How long past its minute a run may still be "waiting" and be relied on: it
 #: is queued for a machine. Past that it is stuck — GitHub left runs queued for
@@ -2779,12 +2781,16 @@ def release(surface, *, repo, repo_root, sha, now, checks, brake=None,
     shown = decision
     if (re_arm is not None and decision.code in ("deferred", "spacing")
             and decision.re_arm_at is not None):
-        if (decision.code == "spacing" and decisions is not None
-                and read_failure_stop(surface.name, decisions).stopped):
+        stop = (read_failure_stop(surface.name, decisions)
+                if decision.code == "spacing" and decisions is not None
+                else FailureStop((), ""))
+        if stop.stopped:
             # A person ends that stop. The run that woke would be refused.
             clause = (f"not re-armed: {surface.name} stopped after two failed "
                       f"releases in a row")
         else:
+            if stop.note:
+                out(f"{TAG}: [{surface.name}] {stop.note}")
             clause = re_arm(decision)
         if clause:
             # After the decision's own sentence, so the console's release row
@@ -3799,7 +3805,9 @@ def render_markdown() -> str:
         "new time itself: the first whole minute the spacing allows, one time, "
         "with the same bound and the same clauses. In every project it relies "
         "on a run that is already waiting for that minute or an earlier one, "
-        "because that run decides every surface when it wakes. The brake, "
+        "because that run decides every surface when it wakes. Canceling that "
+        "one waiting run by hand leaves nothing to wake the train until the "
+        "next finished CI run or the morning cron. The brake, "
         "`auto: false` and the stop after two failed releases in a row set no "
         "new time; for that stop the line says `— not re-armed: <surface> "
         "stopped after two failed releases in a row`."
@@ -4063,7 +4071,8 @@ def _re_arm(args, data, planned, now, *, or_earlier=False) -> tuple:
     """Act on the plan's re-arm: (the clause for the line, the minute armed
     or `""`). Every path returns; none raises and none fails the run.
     `or_earlier` relies on a run that wakes sooner in any project, as
-    `ONE_WAIT_REPOS` does in its own.
+    `ONE_WAIT_REPOS` does in its own. Only the release job passes it, and only
+    for a release the spacing stopped (DRE-15183).
 
     Order: the stub is read for its `not_before` input first (an old stub is
     skipped without spending a call it would refuse); then the in-flight runs
@@ -4533,11 +4542,14 @@ def _cmd_render(args) -> int:
 def _re_arm_arguments(subparser) -> None:
     """The re-arm's three flags, declared once for `plan` and `release` so
     the two cannot drift (DRE-6005): `_re_arm` reads all three, and the
-    `release` job re-arms a deferral that names its minute."""
+    `release` job re-arms a deferral that names its minute and a release the
+    spacing stopped (DRE-15183)."""
     subparser.add_argument("--re-arm", action="store_true",
                            help="dispatch the caller's stub once for the "
                                 "minute a spacing or window no-op (DRE-3559) "
-                                "or a deferral (DRE-6005) names")
+                                "or a deferral (DRE-6005) names; the release "
+                                "job does so for a deferral and a spacing "
+                                "no-op (DRE-15183)")
     subparser.add_argument("--workflow",
                            default=caller_workflow_path(
                                os.environ.get("GITHUB_WORKFLOW_REF", "")),
