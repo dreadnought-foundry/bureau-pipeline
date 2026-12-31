@@ -75,11 +75,16 @@ def test_every_rule_says_its_state():
     assert without == []
 
 
-def test_the_two_rules_in_force_today_are_not_called_proposed():
-    """No test is switched off quietly, and no agent turns a feature on."""
+def test_the_rules_in_force_today_are_not_called_proposed():
+    """No test is switched off quietly, and no agent turns a feature on, goes
+    back a release or sets the brake by itself."""
     text = " ".join(read(NAME).split())
     assert "**Never switch a test off quietly.** (Decided)" in text
-    assert "**Only the CEO turns a feature on, and an agent never does.** (Decided)" in text
+    assert ("**In a `live` repo, and for the three kinds everywhere, the CEO turns "
+            "the feature on.** (Decided) An agent never does. (Guidance)") in text
+    assert ("Until that's decided, an agent does none of the three by itself. "
+            "(Guidance)") in text
+    assert "**Guidance:** how we keep to a decision. It's in force" in text
 
 
 def test_a_group_of_changes_is_not_the_batch_of_a_project_before_launch():
