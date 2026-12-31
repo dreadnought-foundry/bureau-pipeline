@@ -36,7 +36,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-import proof_local  # noqa: E402
+# The proof run's own modules are imported inside the functions that need them:
+# medic_retry.py imports this module, and they would bring `release_train` and
+# `linear_ops` into the medic's gate.
 
 #: The proof run's workflow, as every calling stub names it.
 PROOF_WORKFLOW = "proof task"
@@ -55,7 +57,6 @@ _LOG_PREFIX = re.compile(r"^.*?\d{4}-\d{2}-\d{2}T[\d:.]+Z\s?")
 
 def asks_for_screen(description: str) -> bool:
     """Does the card carry a criterion that opens `Local screen:`?"""
-    # Imported here: medic_retry.py imports this module and needs none of it.
     import plan_proof_reach
     return any(_SCREEN.match(c) for c in plan_proof_reach.criteria(description or ""))
 
@@ -64,6 +65,7 @@ def missing_screen(*, asked: bool, declared: str, status: str, note: str) -> str
     """Why the proof saw no screen its card asks for, or "" when it could."""
     if not asked or status == "up":
         return ""
+    import proof_local
     if status == "failed":
         why = f"the app did not start: {note or 'no reason was given'}"
     elif status == "none" or declared == "false":
