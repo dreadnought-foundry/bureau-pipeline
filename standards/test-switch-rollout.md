@@ -3,11 +3,12 @@
 A repo's stage (`standards/release-stage.md`) decides what applies. Every rule
 here carries one of four words:
 
-- **Decided:** in force now.
+- **Decided:** the CEO decided it, and it's in force now. That doesn't mean a
+  check holds it.
 - **Planned:** the CEO decided it, and nothing is built behind it yet. Never
   write that it is checked.
 - **Proposed:** the CEO hasn't decided it. Don't act as if it were a rule.
-- **Guidance:** how we keep to a decision. Follow it; no check holds you to it.
+- **Guidance:** how we keep to a decision. It's in force too, and no check holds it.
 
 The reasons are in agent-bureau's decision records `adr-test-switch-and-roll-out.md`
 and `adr-two-versions-side-by-side.md`, called "the decision record" below. This
@@ -23,6 +24,7 @@ CEO's own yes.
 | `main`, every hour, `prelaunch` | Every test | Planned |
 | `main`, every night | Every test | Decided, wherever pull requests narrow |
 | `main`, every night | Harder tests: attacks on the critical areas | Planned. Integration tests: per repo, in the decision record |
+| `main`, every night | The practice of going back one release | Proposed |
 | Every week | Old and doubled tests, switches past their day | Proposed |
 
 - **A group of changes** is new: finished pull requests of a `live` repo that are
@@ -53,8 +55,9 @@ CEO's own yes.
 - **`live`:** every new feature ships switched off and is turned on in stages.
   (Decided) The stages: off, our own company, a named group of companies,
   everyone. (Proposed)
-- **Only the CEO turns a feature on, and an agent never does.** (Decided) An agent
-  may propose the next step. (Proposed) Who besides the CEO may turn one off
+- **In a `live` repo, and for the three kinds everywhere, the CEO turns the feature
+  on.** (Decided) An agent never does. (Guidance) An agent may propose the next
+  step. (Proposed) Who besides the CEO may turn one off
   isn't decided; until it is, an agent doesn't. (Guidance)
 - **If the repo has no switches,** say so on the card. (Guidance)
 - **When you add a switch,** test the feature on, off, and turned off while
@@ -78,7 +81,8 @@ for the CEO. (Decided)
 1. **New copies start before old ones stop.** If the new ones fail, the old stay.
    (Decided)
 2. **A database change adds first; removing comes in a later release,** when no
-   running version uses the old part. A column never changes its meaning. (Decided)
+   running version uses the old part. (Decided; a check comes to each repo, see
+   below) A column never changes its meaning. (Guidance)
 3. **The old version leaves once its running work is done.** (Decided) Give that
    work a longest time. (Guidance)
 4. **Code never demands one exact database version.** Exceptions are written down.
@@ -102,7 +106,8 @@ the CEO approves it, in a `prelaunch` one a reader who didn't write it. (Planned
 
 - **In `prelaunch`, fix forward:** go straight to step 3. (Proposed)
 - **In a `live` product, the switch goes first.** (Decided) An agent proposes
-  steps 1 and 2 and the release brake, and the CEO decides. (Proposed)
+  steps 1 and 2 and the release brake, and the CEO decides. (Proposed) Until that's
+  decided, an agent does none of the three by itself. (Guidance)
 
 1. **Turn the feature's switch off.** (Decided)
 2. **Go back one release** if no switch covers the fault, then set the brake, or
