@@ -15563,7 +15563,8 @@ def flag_unlanded_work() -> None:
     the rest of the sweep continues (the DRE-2035 isolation discipline).
 
     THE READ DOOR (DRE-5847): in `BUREAU_READ=on` the lanes of every PR-less
-    branch's card come from ONE door `/cards` read (`_unlanded_door_lanes`),
+    branch's card come from the door's `/cards`, one question per
+    `bureau_read.CARDS_IDS_MAX` cards (`_unlanded_door_lanes`, DRE-15275),
     and a card the door could not answer is read from Linear exactly as
     before, when its branch reaches the lane check. In `off` and `shadow`
     nothing changes: one Linear lane read per stale branch, no new line.
@@ -15603,10 +15604,11 @@ def flag_unlanded_work() -> None:
     if branches is None:
         print("unlanded: branch listing unreadable — reporting nothing this sweep")
         return  # fail closed: a blip is not "this card has no branch"
+    sent: list[int] = []
     door_lanes = _unlanded_door_lanes(sorted({
         branch_card(b["name"]) for b in branches
         if b["name"] not in pr_refs and b.get("sha")
-    }))
+    }), sent)
     now = datetime.now(UTC)
     late: list[hold_deadline.LateHold] = []
     unread: list[str] = []
@@ -15630,21 +15632,26 @@ def flag_unlanded_work() -> None:
         elif found == UNLANDED_UNREAD:
             unread.append(branch.get("name") or "")
     if bureau_read.mode() == "on":
-        print(f"unlanded: card lanes — {len(door_lanes)} from the door in one read, "
+        print(f"unlanded: card lanes — {len(door_lanes)} from the door in "
+              f"{'one read' if len(sent) == 1 else f'{len(sent)} reads'}, "
               f"{len(from_linear)} read from Linear (the door could not answer them)")
     _flag_hand_built_idle(branches, pr_refs, late=late, unread=unread, now=now)
     _lift_unlanded_notices(branches, pr_refs, seen)
     hold_deadline.settle(UNLANDED_TAG, REPO_SLUG, late, complete=not unread, now=now)
 
 
-def _unlanded_door_lanes(cards: list[str]) -> dict[str, str]:
-    """`{identifier: lane}` for the unlanded watchdog's cards, from ONE door
-    `/cards` read (DRE-5847) — or `{}`, and every card's lane is then read
-    from Linear as it always was.
+def _unlanded_door_lanes(cards: list[str], sent: list[int] | None = None) -> dict[str, str]:
+    """`{identifier: lane}` for the unlanded watchdog's cards, from the door's
+    `/cards` (DRE-5847), at most `bureau_read.CARDS_IDS_MAX` of them a
+    question (DRE-15275). A card missing from the answer is read from Linear
+    as it always was. `sent` is given the number of cards in each question
+    really sent, and none for one the stopped door was spared.
 
-    `{}` in `off` and `shadow`, with no cards to ask about, and when the door
-    cannot answer whole: `/cards` is all-or-nothing, so UNKNOWN (a card it
-    does not hold included) and unavailable both mean "Linear, for these".
+    `{}` in `off` and `shadow` and with no cards to ask about. One question is
+    all-or-nothing, so UNKNOWN (a card the door does not hold included) and
+    unavailable both mean "Linear, for these" — for that question's cards
+    alone. After an answer that stops the door, the client sends no later
+    question and names each one it leaves to Linear.
     `linear-hold` is the exception (Stage 2 item 34): the fallback would
     spend the held bucket, so the phase raises BoardHeld and is skipped.
 
@@ -15663,19 +15670,23 @@ def _unlanded_door_lanes(cards: list[str]) -> dict[str, str]:
         # Linear read: it is named here (DRE-8796).
         bureau_read.note_fallback("cards", bureau_read.disabled_reason() or "unavailable")
         return {}
-    try:
-        read = _door_asked("unlanded-lanes", bureau_read.cards, cards, relations=False)
-    except bureau_read.ReadUnknown as e:
-        if e.skip:
-            _door_hold.append(e.reason)
-            raise BoardHeld(e.reason) from e
-        print(f"read-door: unlanded card lanes unknown ({e}) — the {len(cards)} "
-              "card(s) are read from Linear this pass")
-        return {}
     lanes: dict[str, str] = {}
-    for node in read.nodes:
-        lanes[node["identifier"]] = node["state"]["name"]
-        linear_ops.remember_comments(node.get("identifier"), node.get("comments"))
+    for start in range(0, len(cards), bureau_read.CARDS_IDS_MAX):
+        asked = cards[start:start + bureau_read.CARDS_IDS_MAX]
+        if sent is not None and bureau_read.enabled():
+            sent.append(len(asked))
+        try:
+            read = _door_asked("unlanded-lanes", bureau_read.cards, asked, relations=False)
+        except bureau_read.ReadUnknown as e:
+            if e.skip:
+                _door_hold.append(e.reason)
+                raise BoardHeld(e.reason) from e
+            print(f"read-door: unlanded card lanes unknown ({e}) — the {len(asked)} "
+                  "card(s) are read from Linear this pass")
+            continue
+        for node in read.nodes:
+            lanes[node["identifier"]] = node["state"]["name"]
+            linear_ops.remember_comments(node.get("identifier"), node.get("comments"))
     return lanes
 
 
