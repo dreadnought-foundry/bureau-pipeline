@@ -502,6 +502,22 @@ class TheRealStepTest(unittest.TestCase):
                 gate = self.run_it(self.world(declaration), SETTINGS, proposed=proposed)
                 (self.assert_merges if merges else self.assert_waits)(gate)
 
+    def test_a_misspelled_name_can_be_corrected_once_approved(self):
+        for declaration in ({KEY: [OPEN], "order_sensitve_paths": ["alembic/"]},
+                            {"review_first_excepts": [OPEN]}):
+            with self.subTest(declaration):
+                world = self.world(declaration)
+                self.assert_waits(self.run_it(world, SETTINGS))
+                notes = [c for c in world.comments(246) if c.startswith(NOTE)]
+                if KEY not in declaration:
+                    self.assertIn(f"misspelled `{KEY}`", notes[0])
+                    self.assertIn(f"`{ACCEPTS}`", notes[0])
+                world.comment(246, approve(HEAD) + READ_ALL)
+                for others in ((FREE,), (SETTINGS, "alembic/1.py")):
+                    self.assertEqual(self.run_it(world, *others).merges, [],
+                                     "only a change to that file alone gets through")
+                self.assert_merges(self.run_it(world, SETTINGS))
+
     def test_a_list_of_files_that_could_not_be_read_waits(self):
         self.assert_waits(self.run_it(self.world(), FREE, head_compares=["fail"] * 9))
 
