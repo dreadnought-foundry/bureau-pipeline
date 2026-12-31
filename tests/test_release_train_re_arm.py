@@ -824,15 +824,20 @@ def _deferring_caller(tmp_path, line=TRANSIENT):
     return repo
 
 
-def _release_cli(repo, monkeypatch, actions, now, *, re_arm=True):
+def _release_cli(repo, monkeypatch, actions, now, *, re_arm=True, history=(),
+                 hold=""):
     """The `release` job's own command, with the GitHub seams faked and the
-    decision record captured where it would be posted."""
+    decision record captured where it would be posted. `history` is the
+    decision records the failure stop reads, newest first; `hold` is the
+    brake's value."""
     monkeypatch.setattr(release_train, "_now", lambda: now)
+    monkeypatch.setattr(release_train, "fetch_decision_page",
+                        lambda _repo, _page: list(history))
     monkeypatch.setattr(release_train, "fetch_armed_runs", actions.runs)
     monkeypatch.setattr(release_train, "dispatch_re_arm", actions.dispatch)
     monkeypatch.setattr(release_train, "fetch_checks",
                         lambda _repo, _sha: green())
-    monkeypatch.delenv(release_train.ENV_HOLD, raising=False)
+    monkeypatch.setenv(release_train.ENV_HOLD, hold)
     records = []
 
     def write(record, **_kw):
@@ -1015,20 +1020,6 @@ def test_a_deferral_naming_an_impossible_minute_stays_green(tmp_path,
     assert records[0]["reason"] == line
 
 
-def test_the_release_job_re_arms_a_deferral_and_nothing_else(tmp_path,
-                                                            monkeypatch, capsys):
-    """A job that reads the spacing when it runs — another release of the
-    surface landed at 15:06 PT — carries the spacing's minute, but the release
-    job re-arms only a deferral; the spacing is the plan's to re-arm."""
-    repo = _deferring_caller(tmp_path)
-    actions = _Actions()
-    code, _ = _release_cli(repo, monkeypatch, actions, pt(2026, 9, 12, 15, 20))
-    assert code == 0
-    assert actions.dispatched == []
-    line = _line(capsys.readouterr().out)
-    assert "re-arm" not in line
-
-
 def test_a_refused_re_arm_dispatch_from_the_release_job_stays_green(
         tmp_path, monkeypatch, capsys):
     repo = _deferring_caller(tmp_path)
@@ -1039,6 +1030,267 @@ def test_a_refused_re_arm_dispatch_from_the_release_job_stays_green(
     assert code == 0
     line = _line(capsys.readouterr().out)
     assert f"{TRANSIENT} — re-arm skipped: caller stub lacks actions: write" in line
+
+
+# --------------------------------------------------------------------------
+# A release stopped because another one has just gone out sets its own new
+# time (DRE-15183).
+#
+# The train looks at the spacing twice: when it plans, and right before it
+# releases. When another release goes out between the two looks, the second one
+# stops this release. The plan has already ended by then, so nobody else sets
+# the time: the `release` job does.
+#
+# This turns one older rule around: until now a test here said the `release`
+# job sets a time for a deferral and for nothing else. The owner was asked on
+# 2026-12-31, "May the release train set itself a new time when it stops
+# because another release has just gone out?", and answered "Yes, repair the
+# train".
+#
+# The demo's `demo/v0` is that other release, cut at 15:06 PT. Its spacing is
+# 30 minutes, so the first moment the next one is allowed is 15:36 PT.
+# --------------------------------------------------------------------------
+
+STOPPED = ("demo was released 14 minutes ago and its spacing is 30 minutes — "
+           "the next release may be cut at 15:36 PT")
+#: Cuts the next tag at the released commit, as a real release script does.
+TAGS = """#!/usr/bin/env bash
+GIT_COMMITTER_DATE="2026-09-12T15:37:00-07:00" \\
+  git tag -a demo/v1 -m released "$RELEASE_SHA"
+"""
+
+
+def _releasing_caller(tmp_path):
+    """The demo caller, behind since 15:06 PT, whose script cuts a tag."""
+    repo = _caller(tmp_path)
+    (repo / "infra" / "release-demo.sh").write_text(TAGS)
+    _git(repo, "commit", "-qam", "the release script cuts a tag")
+    return repo
+
+
+def _failed_twice():
+    """Two failed releases in a row, as the decision records hold them."""
+    return [{"payload": {"surface": "demo", "phase": "release",
+                         "code": "script-failed", "run_id": str(run)}}
+            for run in (2, 1)]
+
+
+def test_a_release_stopped_by_the_spacing_sets_one_new_time(
+        tmp_path, monkeypatch, capsys):
+    repo = _releasing_caller(tmp_path)
+    actions = _Actions()
+    code, records = _release_cli(repo, monkeypatch, actions,
+                                 pt(2026, 9, 12, 15, 20))
+    assert code == 0
+    assert _git(repo, "tag", "-l") == "demo/v0", "nothing is released early"
+    assert actions.dispatched == [
+        (REPO, STUB_PATH, "main", "2026-09-12T22:36:00Z")]
+    # One line says that it was stopped, why, and the new time. The spacing's
+    # own sentence stays first, so the console reads the same code off it.
+    assert _line(capsys.readouterr().out) == (
+        f"{release_train.TAG}: no-op {REPO} demo — {STOPPED} "
+        f"— re-armed for 15:36 PT")
+    assert len(records) == 1
+    assert records[0]["code"] == "spacing"
+    assert records[0]["reason"] == f"{STOPPED} — re-armed for 15:36 PT"
+    assert records[0]["re_arm_at"] == "2026-09-12T22:36:00Z"
+
+
+def test_the_new_time_is_never_before_the_spacing_is_over(tmp_path, monkeypatch):
+    """The other release went out at 15:06:40 PT, so 15:36:00 PT is still too
+    early, and the new time is the next whole minute."""
+    repo = _caller(tmp_path, tag_at="2026-09-12T15:06:40-07:00")
+    actions = _Actions()
+    assert _release_cli(repo, monkeypatch, actions,
+                        pt(2026, 9, 12, 15, 20))[0] == 0
+    assert [at for *_, at in actions.dispatched] == ["2026-09-12T22:37:00Z"]
+
+
+def test_the_stopped_release_goes_out_at_its_new_time_without_a_merge(
+        tmp_path, monkeypatch, capsys):
+    repo = _releasing_caller(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    actions = _Actions()
+    assert _release_cli(repo, monkeypatch, actions,
+                        pt(2026, 9, 12, 15, 20))[0] == 0
+    assert len(actions.dispatched) == 1
+    woken = release_train.parse_not_before(actions.dispatched[0][3])
+    # The run that waited wakes. Nothing was merged in between.
+    data = release_train.load(repo / ".github" / "bureau" / "release.json")
+    planned = release_train.plan(data, repo_root=repo, head=head, now=woken,
+                                 repo=REPO, checks_for=lambda _sha: green())
+    assert [(entry.name, decision.act, decision.sha)
+            for entry, decision in planned] == [
+                ("demo", release_train.RELEASE, head)]
+    decision = release_train.release(
+        release_train.surfaces(data)["demo"], repo=REPO, repo_root=repo,
+        sha=head, now=woken, checks=green(), out=print)
+    assert (decision.code, decision.tag) == ("released", "demo/v1")
+    assert _git(repo, "rev-parse", "demo/v1^{commit}") == head
+    assert len(actions.dispatched) == 1, "a release sets no new time"
+
+
+@pytest.mark.parametrize("minute", [20, 25], ids=["same minute", "in a row"])
+def test_two_stops_leave_one_waiting_time(tmp_path, monkeypatch, capsys, minute):
+    """Two merges whose releases are stopped in the same minute, and two stops
+    in a row: the second finds the first one's time and sets none."""
+    repo = _releasing_caller(tmp_path)
+    actions = _Actions()
+    assert _release_cli(repo, monkeypatch, actions,
+                        pt(2026, 9, 12, 15, 20))[0] == 0
+    (repo / "demo" / "app.txt").write_text("v2\n")
+    _git(repo, "commit", "-qam", "a second merge")
+    capsys.readouterr()
+    code, records = _release_cli(repo, monkeypatch, actions,
+                                 pt(2026, 9, 12, 15, minute))
+    assert code == 0
+    assert len(actions.dispatched) == 1
+    line = _line(capsys.readouterr().out)
+    assert "re-armed for 15:36 PT (already waiting: " in line
+    assert records[0]["reason"] in line
+
+
+def test_a_stopped_release_relies_on_a_time_that_comes_sooner(
+        tmp_path, monkeypatch, capsys):
+    """Another surface of the project already waits for 15:30 PT. That run
+    decides every surface when it wakes, and sets 15:36 PT itself if this one
+    still has to wait, so the project keeps one waiting time."""
+    repo = _releasing_caller(tmp_path)
+    actions = _Actions()
+    monkeypatch.setattr(actions, "runs", lambda *_a: [
+        _waiting("sooner", "2026-09-12T22:30:00Z")])
+    assert _release_cli(repo, monkeypatch, actions,
+                        pt(2026, 9, 12, 15, 20))[0] == 0
+    assert actions.dispatched == []
+    line = _line(capsys.readouterr().out)
+    assert "re-armed for 15:30 PT (already waiting: sooner)" in line
+
+
+def test_a_time_that_comes_later_is_not_relied_on(tmp_path, monkeypatch):
+    """Nobody waits longer than the spacing because of another surface."""
+    repo = _releasing_caller(tmp_path)
+    actions = _Actions()
+    monkeypatch.setattr(actions, "runs", lambda *_a: [
+        _waiting("later", "2026-09-12T22:45:00Z")])
+    assert _release_cli(repo, monkeypatch, actions,
+                        pt(2026, 9, 12, 15, 20))[0] == 0
+    assert [at for *_, at in actions.dispatched] == ["2026-09-12T22:36:00Z"]
+
+
+def test_a_second_wait_releases_only_what_is_allowed_when_it_ends(tmp_path):
+    """Two surfaces stopped with different times: `demo` may go out at 15:36
+    PT and `site` at 15:50 PT. Each wait looks at both surfaces when it ends."""
+    repo = _releasing_caller(tmp_path)
+    (repo / "site").mkdir()
+    (repo / "site" / "page.txt").write_text("v0\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "a second surface")
+    _git(repo, "tag", "-a", "site/v0", "-m", "released",
+         env={"GIT_COMMITTER_DATE": "2026-09-12T15:20:00-07:00"})
+    (repo / "site" / "page.txt").write_text("v1\n")
+    _git(repo, "commit", "-qam", "a change the second surface is behind on")
+    head = _git(repo, "rev-parse", "HEAD")
+    data = release_train.load(repo / ".github" / "bureau" / "release.json")
+    data["surfaces"]["site"] = {**data["surfaces"]["demo"],
+                                "tag_series": ["site/v*"], "paths": ["site/"]}
+
+    def looks(minute):
+        planned = release_train.plan(
+            data, repo_root=repo, head=head, now=pt(2026, 9, 12, 15, minute),
+            repo=REPO, checks_for=lambda _sha: green())
+        return {entry.name: decision.code for entry, decision in planned}
+
+    def release_demo(minute):
+        return release_train.release(
+            release_train.surfaces(data)["demo"], repo=REPO, repo_root=repo,
+            sha=head, now=pt(2026, 9, 12, 15, minute), checks=green(),
+            out=lambda _line: None).code
+
+    assert looks(36) == {"demo": "release", "site": "spacing"}
+    assert release_demo(36) == "released"
+    # Nothing is due: the wait that ends now releases nothing.
+    assert looks(40) == {"demo": "current", "site": "spacing"}
+    # The second wait ends: only the surface that is due, and not `demo` again.
+    assert looks(50) == {"demo": "current", "site": "release"}
+    assert release_demo(50) == "current"
+    assert _git(repo, "tag", "-l", "demo/*").split() == ["demo/v0", "demo/v1"]
+
+
+@pytest.mark.parametrize("hold", ["2026-09-12", "true"],
+                         ids=["dated", "no date"])
+@pytest.mark.parametrize("minute", [20, 40], ids=["too soon", "spacing over"])
+def test_the_brake_sets_no_new_time_and_releases_nothing(
+        tmp_path, monkeypatch, capsys, hold, minute):
+    """The brake is the one hold a person sets on the train."""
+    repo = _releasing_caller(tmp_path)
+    actions = _Actions()
+    code, records = _release_cli(repo, monkeypatch, actions,
+                                 pt(2026, 9, 12, 15, minute), hold=hold)
+    assert code == 0
+    assert records[0]["code"] == "held"
+    assert actions.dispatched == []
+    assert "re-arm" not in capsys.readouterr().out
+    assert _git(repo, "tag", "-l") == "demo/v0"
+
+
+@pytest.mark.parametrize("minute, code", [(20, "spacing"),
+                                          (40, "repeat-failure")],
+                         ids=["too soon", "spacing over"])
+def test_the_stop_after_two_failures_sets_no_new_time(
+        tmp_path, monkeypatch, capsys, minute, code):
+    """A person ends that stop, so a new time would only wake a run that is
+    refused. Asked at the spacing too, where the stop is not otherwise read."""
+    repo = _releasing_caller(tmp_path)
+    actions = _Actions()
+    _, records = _release_cli(repo, monkeypatch, actions,
+                              pt(2026, 9, 12, 15, minute),
+                              history=_failed_twice())
+    assert records[0]["code"] == code
+    assert actions.dispatched == []
+    assert "— re-armed for" not in capsys.readouterr().out
+    assert _git(repo, "tag", "-l") == "demo/v0"
+
+
+def test_the_line_says_that_two_failures_keep_the_new_time_away(
+        tmp_path, monkeypatch, capsys):
+    repo = _releasing_caller(tmp_path)
+    assert _release_cli(repo, monkeypatch, _Actions(), pt(2026, 9, 12, 15, 20),
+                        history=_failed_twice())[0] == 0
+    assert _line(capsys.readouterr().out).endswith(
+        f"{STOPPED} — not re-armed: demo stopped after two failed releases "
+        f"in a row")
+
+
+def test_a_surface_released_only_by_hand_sets_no_new_time(tmp_path):
+    """`auto: false`: the run that wakes would skip it, and a person owns it."""
+    repo = _releasing_caller(tmp_path)
+    asked = []
+    decision = release_train.release(
+        surface(auto=False, tag_series=["demo/v*"], paths=["demo/"]),
+        repo=REPO, repo_root=repo, sha=_git(repo, "rev-parse", "HEAD"),
+        now=pt(2026, 9, 12, 15, 20), checks=green(), dispatched=True,
+        out=lambda _line: None, re_arm=asked.append)
+    assert decision.code == "spacing"
+    assert asked == []
+
+
+def test_without_the_re_arm_flag_a_stopped_release_sets_no_new_time(
+        tmp_path, monkeypatch, capsys):
+    repo = _releasing_caller(tmp_path)
+    actions = _Actions()
+    assert _release_cli(repo, monkeypatch, actions, pt(2026, 9, 12, 15, 20),
+                        re_arm=False)[0] == 0
+    assert actions.dispatched == []
+    assert _line(capsys.readouterr().out).endswith(f"— {STOPPED}")
+
+
+def test_the_standard_and_the_document_say_a_stopped_release_sets_its_new_time():
+    paragraph = STANDARD.read_text().split(
+        "**A no-op that names a minute re-arms itself", 1)[1]
+    assert "DRE-15183" in paragraph.split("\n\n", 1)[0]
+    rendered = release_train.render_markdown()
+    section = rendered.split("## A no-op that names a minute re-arms itself", 1)[1]
+    assert "DRE-15183" in section.split("\n## ", 1)[0]
 
 
 def _parsed(monkeypatch, command, extra=()):
