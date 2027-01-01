@@ -274,7 +274,8 @@ SHADOW_ROW = "shadow_replay.linear_critic_comments"
 SHADOW_SENTENCE = (
     "Kept on Linear by name: it asks for every comment holding a model id on the cards "
     "carrying one label, over all time, and the door's comment search answers only inside "
-    "a time window and never past 250 matches; it runs only in Shadow Replay.")
+    "a time window and never past 250 matches. It runs in Shadow Replay, and in "
+    "`scenario_record.py find`, which asks it for another text and reads who wrote each.")
 
 CHILDREN = ("children",)
 HISTORY = ("lane-history",)

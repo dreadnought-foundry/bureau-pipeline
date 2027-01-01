@@ -447,6 +447,18 @@ class PickRecordedModelTest(unittest.TestCase):
         self.assertIn(f"🧠 model: {MODEL}", json.dumps(seen["variables"], ensure_ascii=False))
         self.assertIn("$after", seen["query"])
 
+    def test_the_linear_read_can_ask_for_another_text_and_names_each_writer(self):
+        seen = {}
+
+        def fake_paged(query, variables=None, *, connection="issues"):
+            seen.update(query=query, variables=variables)
+            return []
+
+        with mock.patch.object(_sr().linear_ops, "gql_paged", fake_paged):
+            _sr().linear_critic_comments("", "repo:teashop", holding="a mark:")
+        self.assertEqual({"label": "repo:teashop", "model": "a mark:"}, seen["variables"])
+        self.assertIn("user { id }", seen["query"])
+
 
 # --------------------------------------------------------------------------- #
 # 3. pick — the `prs` path                                                     #
