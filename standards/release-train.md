@@ -119,9 +119,11 @@ one `What's new not published` annotation and a block on its summary page.
 A surface that names its Linear release pipeline in `release.json`'s top-level
 `linear_pipelines` key gets its release written by the train
 (`scripts/release_linear.py`): after the file above, the release is synced with
-the tag as its version and the cards its changes named since the previous tag,
-completed, and given one note. The note opens with a `## What's new` section
-rendered from the same items as the file, so the two never disagree. The
+the tag in Linear's version field (the tag's own numbering, not the version
+people see: `standards/release-stage.md`, "Version and build numbers") and the
+cards its changes named since the previous tag, completed, and given one note.
+The note opens with a `## What's new` section rendered from the same items as
+the file, so the two never disagree. The
 script should not write a release of its own, or the surface gets two. A script
 that already writes its own Linear release (agent-bureau's three, from before
 this seam) declares no pipeline here and is untouched: it gets the file and no
@@ -474,6 +476,23 @@ post Slack's control characters are escaped, and a summary longer than
 everyone who can read the repository, so the file never holds a secret. With
 no file, both are as before. An unreadable or empty file, or a page GitHub
 refuses, is one log line and never fails the release.
+
+**A surface's script may leave its version and build (DRE-15392).** It leaves
+`<runner temp>/release-artifacts/<surface>/numbers.json`, whatever the
+surface's `kind`: `{"version": "1.5", "build": 12}`. The version is a text and
+comes from the one place the app shows it from, so the post and the app never
+say different numbers. The build is a whole number. The train reads the file
+once, after the tag is verified, and adds the first eight characters of the
+released commit. The tag's GitHub release page then opens with
+`example app 1.5 (build 12 · 1a2b3c4d)`, above the summary and any notes, and
+the post's first line opens the same way. The form and its missing parts are
+`standards/release-stage.md`'s, "Version and build numbers". The train never
+raises or picks a version, and the tag's number never stands in for a part the
+file does not give. The tag, the page's title and the Linear release keep their
+own name. With no file, or one that gives neither number, both are as before. A
+part that cannot be read, or a page GitHub refuses, is one log line and never
+fails the release. Only an ordinary file is read: this one up to 4,000
+characters, and `summary.md` up to 125,000.
 
 **The worker App pair is optional too, and it is what lets a tag cover a
 workflow change (DRE-5949).** `BUREAU_APP_ID` and `BUREAU_APP_PRIVATE_KEY` are

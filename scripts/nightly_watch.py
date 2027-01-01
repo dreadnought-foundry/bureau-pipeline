@@ -154,6 +154,40 @@ each repo's sweep too, from the same file text and with no extra file read:
     alert means even the clock is not keeping it swept. A person answers it
     with one re-run.
 
+A SCHEDULED RUN THAT SKIPPED ITS MAIN WORK (DRE-15168)
+------------------------------------------------------
+A practice that runs only on a schedule can end green with its main work
+skipped. A workflow says in its own file which job and step are its main work,
+in one comment line, and on a second line that a skip is on purpose:
+
+    `nightly-main-work: <job id> / <step name>`
+    `nightly-main-work-skips: <reason>`
+
+The mark is read off the file text the watcher already holds, for every
+workflow with a `schedule` trigger, whether or not it is a nightly. The step
+is then looked up in the newest FINISHED `schedule` run on the default branch:
+
+  * **Only a green run is judged** — `merge_gate.GREEN_CONCLUSIONS`, so a run
+    GitHub concludes `skipped` because every job was is read. Any other run,
+    or none finished yet, counts as marked and neither raises nor clears.
+  * **Each job of the marked id**: a `skipped` job skipped its step, although
+    GitHub lists no steps for it; a job that ran and lists the step did it
+    unless the step is `skipped`; a job that ran and does not list it is not
+    read. One leg that did the step is DONE; else one not read, or no job of
+    that id, is not read; else SKIPPED, or on purpose with the second line.
+  * **Not read is UNKNOWN**, the existing `cannot_read`, and never fine. So is
+    a mark that names no step or is written twice.
+  * **Never an age.** The 26 hours stay with the nightlies: a schedule-only
+    workflow may be weekly.
+  * **A scheduled workflow without the mark is counted**, never raised, so
+    nobody takes it for watched. An archived repo runs no schedule and is not
+    read for this.
+
+Each watch run prints one count line per owner to standard error — the
+`Decide` step sends standard output to the summary page. A workflow whose file
+could not be read is in none of its counts: whether it carries a mark is
+unknown, and its own UNKNOWN reading says so.
+
 THE CONSOLE ALERT (DRE-7456)
 ----------------------------
 Each nightly condition is one console alert per owner, at WARN: a missing
@@ -177,7 +211,11 @@ readings and verdict, which keys the hour raises and which it resolves:
   * beside those, and never displacing them, it raises each silent repo's
     `sweep_silent` key and resolves the key of each repo whose sweep ran
     inside the threshold. A repo with anything unknown or throttled that hour
-    has its `sweep_silent` key resolved by nothing.
+    has its `sweep_silent` key resolved by nothing;
+  * in the same way it raises `nightly_watch:<roster-slug>:main_work_skipped`
+    for each repo with a green scheduled run that skipped its main work, and
+    resolves it when no marked workflow of the repo is skipped, not read or
+    red (DRE-15168).
 
 The workflow raises on every hour the condition holds; the console answers
 `repeat` to a key already open and delivers nothing, so the daily re-confirm
@@ -226,6 +264,7 @@ from check_workflow_watchers import on_block  # noqa: E402
 from gh_read_retry import (  # noqa: E402
     ATTEMPTS, GhReadError, backoff_seconds, read as gh_read,
 )
+from merge_gate import GREEN_CONCLUSIONS  # noqa: E402
 from release_train import fleet_owners, fleet_roster as roster  # noqa: E402
 
 #: Hours since the newest schedule run at which a nightly is late. A nightly
@@ -331,6 +370,37 @@ SWEEP_SILENT = "sweep_silent"
 #: appended — constant per repo, so `find_open` matches it hour after hour.
 SWEEP_SILENT_TITLE = "A repo's sweep has stopped running"
 
+# --- a scheduled run that skipped its main work (DRE-15168) ------------------
+
+#: The mark's tag in a workflow file, and the count line's in the run log.
+MAIN_WORK_TAG = "nightly-main-work:"
+
+#: The mark's two comment lines, each on a line of its own.
+_MARK = re.compile(rf"^[ \t]*#[ \t]*{re.escape(MAIN_WORK_TAG)}(.*)$", re.M)
+_MARK_SKIPS = re.compile(
+    rf"^[ \t]*#[ \t]*{re.escape(MAIN_WORK_TAG[:-1])}-skips:(.*)$", re.M)
+
+#: Per-workflow readings of the main work. Not read is UNKNOWN or THROTTLED,
+#: like every other reading.
+MAIN_DONE = "main_work_done"
+MAIN_SKIPPED = "main_work_skipped"
+MAIN_ON_PURPOSE = "main_work_on_purpose"
+#: The newest finished run did not end green: another rail's business.
+MAIN_RED = "main_work_red"
+#: No finished scheduled run on the default branch yet.
+MAIN_NO_RUN = "main_work_no_run"
+
+#: The last part of the per-repository key,
+#: `nightly_watch:<slug>:main_work_skipped`, and the head of its token in the
+#: decision's outputs, `main_work_skipped:<slug>`.
+MAIN_WORK_SKIPPED = "main_work_skipped"
+
+#: That alert's title, and its fallback card's, with the repo appended.
+MAIN_WORK_SKIPPED_TITLE = "A scheduled run skipped its main work"
+
+#: Jobs per page of a run's jobs listing: GitHub's own maximum.
+JOBS_PAGE = 100
+
 #: Printed inside every alarm so a later reader can tell a considered threshold
 #: from a guess without coming to find this file.
 DERIVATION = (
@@ -388,6 +458,10 @@ class Reading:
     # (DRE-9866) — the per-repository sweep key is read off them.
     slug: str = ""
     repo: str = ""
+    # True for a marked workflow's main-work reading, False for any other
+    # reading of a file that was read, None when the file was not: whether it
+    # carries a mark is then unknown (DRE-15168).
+    marked: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -450,6 +524,96 @@ def _calls_the_sweep(uses) -> bool:
         return False
     target, at, ref = uses.strip().partition("@")
     return bool(at and ref.strip()) and target.lower() == SWEEP_CALLEE.lower()
+
+
+@dataclass(frozen=True)
+class MainWork:
+    """A workflow file's `nightly-main-work:` mark (DRE-15168)."""
+
+    job: str = ""
+    step: str = ""
+    skips: str = ""     # why a skip is on purpose; empty when none is given
+    problem: str = ""   # why the mark cannot be followed; empty when it can
+
+
+def main_work_mark(text: str) -> MainWork | None:
+    """The file's mark, or None when it carries none. Pure.
+
+    A mark that names no job or no step, or that is written twice, comes back
+    with its `problem`: it is a workflow that asked to be watched, so it is
+    never read as unmarked. A skips line with no reason excuses nothing."""
+    marks = _MARK.findall(text)
+    if not marks:
+        return None
+    if len(marks) > 1:
+        return MainWork(problem=f"the file carries {len(marks)} "
+                                f"`{MAIN_WORK_TAG}` lines and one is read")
+    job, _, step = (part.strip() for part in marks[0].partition("/"))
+    if not job or not step:
+        return MainWork(problem=f"its `{MAIN_WORK_TAG}` line does not read "
+                                f"`<job id> / <step name>`")
+    skips = next((why.strip() for why in _MARK_SKIPS.findall(text)
+                  if why.strip()), "")
+    return MainWork(job, step, skips)
+
+
+def is_scheduled(text: str) -> bool:
+    """Does this workflow file, already known to parse, have a `schedule`?"""
+    return "schedule" in on_block(yaml.safe_load(text))
+
+
+def _listed_as(job_id: str, job) -> tuple:
+    """`(pattern, literal characters)` of the names GitHub lists a job under.
+
+    Its `name:` with every expression filled in or, for a matrix job skipped
+    whole, left as written; its id when it has no `name:`. A matrix job whose
+    name holds no expression gets its values appended, `test (3.12)`, and a
+    reusable call lists its inner jobs as `call / inner`."""
+    job = job if isinstance(job, dict) else {}
+    parts = re.split(r"\$\{\{.*?\}\}", str(job.get("name") or job_id).strip(),
+                     flags=re.S)
+    pattern = ".*".join(re.escape(part) for part in parts)
+    if len(parts) == 1 and (job.get("strategy") or {}).get("matrix"):
+        pattern += r"(?: \(.*\))?"
+    if job.get("uses"):
+        pattern += r"(?: / .*)?"
+    return re.compile(pattern, re.S), sum(len(part) for part in parts)
+
+
+def jobs_of(job_id: str, file_jobs: dict, listed: list) -> list:
+    """The run's jobs that belong to `job_id`. Pure.
+
+    A name made mostly of an expression can match another job's listing too,
+    so a listed job belongs to the job whose name spells out most of it."""
+    names = {key: _listed_as(str(key), job) for key, job in file_jobs.items()}
+    mine = []
+    for job in listed:
+        name = str(job.get("name") or "").strip()
+        fits = {key: literal for key, (pattern, literal) in names.items()
+                if pattern.fullmatch(name)}
+        if job_id in fits and fits[job_id] == max(fits.values()):
+            mine.append(job)
+    return mine
+
+
+def judge_main_work(mark: MainWork, legs: list) -> str:
+    """What the marked job's legs in one green run say. Pure."""
+    seen = {_leg(mark.step, leg) for leg in legs}
+    if MAIN_DONE in seen:
+        return MAIN_DONE
+    if not seen or UNKNOWN in seen:
+        return UNKNOWN
+    return MAIN_ON_PURPOSE if mark.skips else MAIN_SKIPPED
+
+
+def _leg(step: str, leg: dict) -> str:
+    if leg.get("conclusion") == "skipped":
+        return MAIN_SKIPPED
+    endings = {s.get("conclusion") for s in leg.get("steps") or []
+               if isinstance(s, dict) and str(s.get("name") or "").strip() == step}
+    if endings - {"skipped", None}:
+        return MAIN_DONE
+    return MAIN_SKIPPED if endings == {"skipped"} else UNKNOWN
 
 
 def silent_after_minutes(path: Path | str | None = None) -> float:
@@ -555,7 +719,8 @@ def _decode(blob: dict) -> str | None:
 
 def collect(api: Callable[[str], object], *, roster: dict,
             now: str | None = None,
-            silent_after: float | None = None) -> list:
+            silent_after: float | None = None,
+            unmarked: list | None = None) -> list:
     """Every watched nightly's and sweep's reading, for the repos in `roster`.
 
     `api(path)` returns GitHub's parsed JSON answer and raises `Unreadable`
@@ -574,20 +739,24 @@ def collect(api: Callable[[str], object], *, roster: dict,
     (DRE-9866): the per-repository sweep key is read off them, and a repo's
     UNKNOWN or THROTTLED reading is what keeps its sweep key from resolving.
     `silent_after` is the sweep threshold in minutes, read from
-    `config/sweep-watch.json` when not given.
+    `config/sweep-watch.json` when not given. `unmarked`, when given, is
+    filled with the subject of each scheduled workflow that carries no
+    main-work mark (DRE-15168): counted, and never a reading.
     """
+    unmarked = unmarked if unmarked is not None else []
     if silent_after is None:
         silent_after = silent_after_minutes()
     readings: list = []
     throttled = False
     for slug, repo in sorted(roster.items(), key=lambda item: item[1]):
-        found, throttled = _read_repo(api, repo, now, throttled, silent_after)
+        found, throttled = _read_repo(api, repo, now, throttled, silent_after,
+                                      unmarked)
         readings.extend(replace(r, slug=slug, repo=repo) for r in found)
     return readings
 
 
 def _read_repo(api, repo: str, now: str | None, throttled: bool,
-               silent_after: float) -> tuple:
+               silent_after: float, unmarked: list) -> tuple:
     """One roster repo's readings, and whether the reading is now throttled."""
     if throttled:
         return [Reading(repo, THROTTLED, _not_asked(repo))], True
@@ -600,7 +769,8 @@ def _read_repo(api, repo: str, now: str | None, throttled: bool,
     if not branch:
         return [Reading(repo, UNKNOWN, _unreadable_repo(
             repo, "GitHub named no default branch"))], False
-    # An archived repo runs no sweep and is owed none (DRE-9866). Only
+    # An archived repo runs no sweep and is owed none (DRE-9866), nor any
+    # other scheduled run whose main work could be looked for. Only
     # GitHub's own `true` says so; its nightly is read as it always was.
     archived = answer.get("archived") is True
     try:
@@ -626,7 +796,8 @@ def _read_repo(api, repo: str, now: str | None, throttled: bool,
                 readings.append(Reading(subject, THROTTLED, _not_asked(subject)))
             continue
         found = _read_workflow(api, repo, branch, workflow, now,
-                               sweeps=not archived, silent_after=silent_after)
+                               archived=archived, silent_after=silent_after,
+                               unmarked=unmarked)
         readings.extend(found)
         throttled = any(r.state == THROTTLED for r in found)
     return readings, throttled
@@ -674,10 +845,11 @@ def _subject(repo: str, workflow: dict) -> str:
 
 
 def _read_workflow(api, repo: str, branch: str, workflow: dict,
-                   now: str | None, *, sweeps: bool = True,
-                   silent_after: float | None = None) -> list:
-    """The readings one workflow file produces: none, its nightly's, its
-    sweep's (DRE-9866), or both — from one read of the file."""
+                   now: str | None, *, archived: bool,
+                   silent_after: float | None, unmarked: list) -> list:
+    """The readings one workflow file produces — its nightly's, its sweep's
+    (DRE-9866) and its main work's (DRE-15168), each only when the file calls
+    for it — from one read of the file."""
     subject = _subject(repo, workflow)
     if not subject:
         return []
@@ -703,12 +875,23 @@ def _read_workflow(api, repo: str, branch: str, workflow: dict,
     found: list = []
     if nightly:
         found.append(_read_nightly(api, repo, branch, path, subject, now))
-    if sweeps and is_sweep(text):
+    if not archived and is_sweep(text):
         if found and found[-1].state == THROTTLED:
             found.append(Reading(subject, THROTTLED, _not_asked(subject)))
         else:
             found.append(_read_sweep(api, repo, branch, workflow, path,
                                      subject, now, silent_after))
+    found = [replace(r, marked=False) for r in found]
+    if archived or not is_scheduled(text):
+        return found
+    mark = main_work_mark(text)
+    if mark is None:
+        unmarked.append(subject)
+    elif found and found[-1].state == THROTTLED:
+        found.append(Reading(subject, THROTTLED, _not_asked(subject), marked=True))
+    else:
+        found.append(replace(_read_main_work(api, repo, branch, path, subject,
+                                             text, mark), marked=True))
     return found
 
 
@@ -793,6 +976,125 @@ def _unreadable_file(subject: str, path: str, why) -> str:
     return (f"{subject}: UNKNOWN — `{path}` could not be fetched, so whether it "
             f"is a nightly, and whether that nightly ran, are both unanswered. "
             f"Never reported as ok. GitHub said: {why}")
+
+
+# --------------------------------------------------------------------------- #
+# the main work — a green scheduled run that skipped it (DRE-15168)            #
+# --------------------------------------------------------------------------- #
+
+
+def _read_main_work(api, repo: str, branch: str, path: str, subject: str,
+                    text: str, mark: MainWork) -> Reading:
+    """A marked workflow's one main-work reading — see A SCHEDULED RUN THAT
+    SKIPPED ITS MAIN WORK above."""
+    filename = path.rsplit("/", 1)[-1]
+    try:
+        # No `branch=`, for the reason `_read_nightly` gives (DRE-6124).
+        runs = api(f"repos/{repo}/actions/workflows/{filename}/runs"
+                   f"?event=schedule&per_page={RUNS_PAGE}")
+        listed = runs.get("workflow_runs") if isinstance(runs, dict) else None
+        if not isinstance(listed, list):
+            raise Unreadable("the answer carried no list of runs")
+        record = next((run for run in listed if isinstance(run, dict)
+                       and run.get("head_branch") == branch
+                       and run.get("status") == "completed"), None)
+        if record is None:
+            return Reading(subject, MAIN_NO_RUN, (
+                f"{subject}: no finished scheduled run on the default branch "
+                f"among the newest {RUNS_PAGE}, so its main work is not judged."))
+        where = (f"run {record.get('id')} "
+                 f"(https://github.com/{repo}/actions/runs/{record.get('id')})")
+        if record.get("conclusion") not in GREEN_CONCLUSIONS:
+            return Reading(subject, MAIN_RED, (
+                f"{subject}: the newest finished scheduled run, {where}, ended "
+                f"`{record.get('conclusion')}`, so its main work is not judged "
+                f"here — a run that did not end green is not this alert's."))
+        if mark.problem:
+            return Reading(subject, UNKNOWN, _unread_main_work(subject, mark.problem))
+        file_jobs = yaml.safe_load(text).get("jobs")
+        if not isinstance(file_jobs, dict) or mark.job not in file_jobs:
+            return Reading(subject, UNKNOWN, _unread_main_work(
+                subject, f"its mark names the job `{mark.job}`, which its file "
+                         f"does not have"))
+        legs = jobs_of(mark.job, file_jobs, _run_jobs(api, repo, record.get("id")))
+    except Unreadable as refusal:
+        return _refused(subject, refusal, _unread_main_work(
+            subject, f"GitHub said: {refusal}"))
+    state = judge_main_work(mark, legs)
+    step = f"`{mark.step}` (job `{mark.job}`)"
+    if state == UNKNOWN:
+        return Reading(subject, state, _unread_main_work(subject, (
+            f"{where} lists no job for `{mark.job}`" if not legs else
+            f"{where} ran the job `{mark.job}` and lists no finished step "
+            f"`{mark.step}` in it")))
+    said = {
+        MAIN_DONE: f"{subject}: {step} did its work in {where}.",
+        MAIN_SKIPPED: f"{subject}: {step} was skipped in {where}, which ended green.",
+        MAIN_ON_PURPOSE: (f"{subject}: {step} was skipped in {where}, on "
+                          f"purpose, as its file says: {mark.skips}"),
+    }
+    return Reading(subject, state, said[state])
+
+
+def _run_jobs(api, repo: str, run_id) -> list:
+    """Every job of one run, to the end of the list. Raises `Unreadable` when
+    a page is refused, or the list ends short of GitHub's own total."""
+    jobs: list = []
+    page = 1
+    while True:
+        answer = api(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page={JOBS_PAGE}"
+                     + (f"&page={page}" if page > 1 else ""))
+        listed = answer.get("jobs") if isinstance(answer, dict) else None
+        total = answer.get("total_count") if isinstance(answer, dict) else None
+        if not isinstance(listed, list) or not isinstance(total, int):
+            raise Unreadable(f"the jobs of run {run_id} came back with no list "
+                             f"and total in them")
+        jobs.extend(job for job in listed if isinstance(job, dict))
+        if len(jobs) >= total:
+            return jobs
+        if not listed:
+            raise Unreadable(f"run {run_id} has {total} jobs and only "
+                             f"{len(jobs)} came back")
+        page += 1
+
+
+def _unread_main_work(subject: str, why: str) -> str:
+    return (f"{subject}: UNKNOWN — its file marks a job and step as its main "
+            f"work, and whether the newest finished scheduled run did it could "
+            f"not be read. Never reported as done. {why}")
+
+
+def main_work_notice(readings: list, slug: str) -> tuple:
+    """`(title, body)` of the alert for `slug`'s skipped main work. Pure. The
+    title is constant per repository, as `sweep_notice`'s is."""
+    mine = [r for r in readings if r.slug == slug and r.state == MAIN_SKIPPED]
+    repo = mine[0].repo if mine else slug
+    body = "\n\n".join((
+        f"A scheduled run in {repo} ended green without doing its main work. "
+        f"Nothing failed, so nothing else says so.",
+        "Skipped:\n" + "\n".join(f"  - {r.detail}" for r in mine),
+        "The run's page shows why the step was skipped: a condition in the "
+        "workflow was not met. The alert clears on the first hourly watch that "
+        "finds a later scheduled run that did the work. When the skip is on "
+        "purpose, the workflow's file says so with a comment line "
+        f"`{MAIN_WORK_TAG[:-1]}-skips: <reason>`.",
+        f"What is read: the job and step the workflow's own file names on its "
+        f"`{MAIN_WORK_TAG}` line, in its newest finished scheduled run on the "
+        f"default branch, when that run ended green.",
+    ))
+    return title_for(MAIN_WORK_SKIPPED_TITLE, repo), body
+
+
+def main_work_counts(readings: list, unmarked: list, owner: str) -> str:
+    """The run log's one line per owner. Each number counts workflows; a red
+    run, or none finished, is in `marked` alone. Pure."""
+    states = [r.state for r in readings if r.marked]
+    unread = sum(state in (UNKNOWN, THROTTLED) for state in states)
+    return (f"{MAIN_WORK_TAG} owner={owner} marked={len(states)} "
+            f"done={states.count(MAIN_DONE)} "
+            f"skipped={states.count(MAIN_SKIPPED)} "
+            f"on-purpose={states.count(MAIN_ON_PURPOSE)} "
+            f"unread={unread} unmarked={len(unmarked)}")
 
 
 # --------------------------------------------------------------------------- #
@@ -1024,6 +1326,8 @@ def evaluate(readings: list, *, owner: str = "",
     silent = [r for r in readings if r.state == SILENT]
     swept = [r for r in readings if r.state == SWEPT]
     sweep_waiting = [r for r in readings if r.state == SWEEP_WAITING]
+    # The main work (DRE-15168), the same way.
+    marked = [r for r in readings if r.marked]
 
     def _detail(head: str, *blocks: str) -> str:
         parts = [head]
@@ -1036,6 +1340,11 @@ def evaluate(readings: list, *, owner: str = "",
             ("Sweeps that have stopped running:", silent),
             ("Sweeps running:", swept),
             ("Sweeps waiting for a first run:", sweep_waiting),
+            ("Main work skipped:", [r for r in marked if r.state == MAIN_SKIPPED]),
+            ("Main work done, or skipped on purpose:",
+             [r for r in marked if r.state in (MAIN_DONE, MAIN_ON_PURPOSE)]),
+            ("Main work not judged:",
+             [r for r in marked if r.state in (MAIN_RED, MAIN_NO_RUN)]),
         ):
             if lines:
                 parts.append(block + "\n" + "\n".join(f"  - {r.detail}" for r in lines))
@@ -1118,6 +1427,9 @@ def evaluate(readings: list, *, owner: str = "",
     elif silent or swept or sweep_waiting:
         head = (f"No workflow in the roster declares a nightly. "
                 f"{len(silent) + len(swept) + len(sweep_waiting)} sweep(s) watched.")
+    elif marked:
+        head = (f"No workflow in the roster declares a nightly. {len(marked)} "
+                f"scheduled workflow(s) watched for their main work.")
     else:
         head = ("No workflow in the roster declares a nightly, so there is "
                 "nothing to watch.")
@@ -1128,7 +1440,7 @@ def evaluate(readings: list, *, owner: str = "",
                    detail=_detail(head))
 
 
-def notice_actions(readings: list, verdict: Verdict) -> tuple:
+def notice_actions(readings: list, verdict: Verdict, slugs=()) -> tuple:
     """`(the key parts to raise, the key parts to resolve)`. Pure.
 
     The owner's raise, at most one, is the verdict's title as a key; a key is
@@ -1137,6 +1449,10 @@ def notice_actions(readings: list, verdict: Verdict) -> tuple:
     whose sweep is silent raises `sweep_silent:<slug>`, and each whose sweep
     ran inside the threshold — with nothing in that repo unknown or
     throttled — resolves it (DRE-9866).
+
+    `main_work_skipped:<slug>` is raised and resolved the same way
+    (DRE-15168). `slugs` is the roster this hour read, so the alert of a repo
+    whose last mark was removed clears too.
     """
     states = {r.state for r in readings}
     unread = bool(states & {UNKNOWN, THROTTLED})
@@ -1158,6 +1474,19 @@ def notice_actions(readings: list, verdict: Verdict) -> tuple:
             raised.append(f"{SWEEP_SILENT}:{slug}")
         elif SWEPT in seen and not seen & {UNKNOWN, THROTTLED}:
             resolved.append(f"{SWEEP_SILENT}:{slug}")
+    marked = {r.slug for r in readings if r.marked and r.slug}
+    for slug in sorted(marked | set(slugs)):
+        mine = [r for r in readings if r.slug == slug]
+        states = {r.state for r in mine if r.marked}
+        if MAIN_SKIPPED in states:
+            raised.append(f"{MAIN_WORK_SKIPPED}:{slug}")
+        elif (MAIN_RED in states or states == {MAIN_NO_RUN}
+              # Not read, or a file whose mark is unknown because it was not.
+              or any(r.state in (UNKNOWN, THROTTLED) and r.marked is not False
+                     for r in mine)):
+            continue
+        else:
+            resolved.append(f"{MAIN_WORK_SKIPPED}:{slug}")
     return tuple(raised), tuple(resolved)
 
 
@@ -1278,26 +1607,35 @@ def _cmd_watch(args) -> int:
     # speaks about standing conditions (DRE-6461).
     # One server-error retry budget for this run's every read (DRE-7352).
     api = functools.partial(_gh_api, budget=RetryBudget())
-    readings = collect(api, roster=fleet, now=args.now or None)
+    unmarked: list = []
+    readings = collect(api, roster=fleet, now=args.now or None, unmarked=unmarked)
     verdict = evaluate(readings, owner=args.owner or "",
                        speak_throttled=reconfirm)
-    raised, resolved = notice_actions(readings, verdict)
+    raised, resolved = notice_actions(readings, verdict, fleet)
 
     print(verdict.detail)
+    # Standard error, so it is on the step's own log: standard output is the
+    # summary page, which a proof run cannot read (DRE-15168).
+    print(main_work_counts(readings, unmarked, args.owner), file=sys.stderr)
 
-    # Each silent sweep's own title and body, one pair per repository, named
-    # by its slug for the raising step to read (DRE-9866).
-    if args.sweep_dir:
-        os.makedirs(args.sweep_dir, exist_ok=True)
+    # Each per-repository alert's own title and body, named by its slug for
+    # the raising step to read (DRE-9866, DRE-15168).
+    for directory, kind, notice in (
+        (args.sweep_dir, SWEEP_SILENT, sweep_notice),
+        (args.main_work_dir, MAIN_WORK_SKIPPED, main_work_notice),
+    ):
+        if not directory:
+            continue
+        os.makedirs(directory, exist_ok=True)
         for token in raised:
-            if not token.startswith(f"{SWEEP_SILENT}:"):
+            if not token.startswith(f"{kind}:"):
                 continue
             slug = token.split(":", 1)[1]
-            title, body = sweep_notice(readings, slug)
-            with open(os.path.join(args.sweep_dir, f"{slug}.title"), "w",
+            title, body = notice(readings, slug)
+            with open(os.path.join(directory, f"{slug}.title"), "w",
                       encoding="utf-8") as fh:
                 fh.write(title)
-            with open(os.path.join(args.sweep_dir, f"{slug}.md"), "w",
+            with open(os.path.join(directory, f"{slug}.md"), "w",
                       encoding="utf-8") as fh:
                 fh.write(body + "\n")
 
@@ -1319,7 +1657,8 @@ def _cmd_watch(args) -> int:
             )
             # The console alerts' key parts (DRE-7456), space-separated: the
             # owner's `did_not_run` or `cannot_read`, and each repository's
-            # `sweep_silent:<slug>` (DRE-9866).
+            # `sweep_silent:<slug>` (DRE-9866) and `main_work_skipped:<slug>`
+            # (DRE-15168).
             fh.write(f"raise={' '.join(raised)}\n")
             fh.write(f"resolve={' '.join(resolved)}\n")
     # A fleet whose nightlies all ran is the ordinary outcome, not a failure:
@@ -1347,6 +1686,9 @@ def main(argv: list | None = None) -> int:
     watch.add_argument("--sweep-dir", default=None,
                        help="where each silent sweep's <slug>.title and "
                             "<slug>.md are written for the raising step")
+    watch.add_argument("--main-work-dir", default=None,
+                       help="the same pair for each repository whose "
+                            "scheduled run skipped its main work")
 
     args = parser.parse_args(argv)
     return {"owners": _cmd_owners, "watch": _cmd_watch}[args.command](args)

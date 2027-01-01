@@ -52,15 +52,18 @@ The declaration is `.github/bureau/merge-recheck.json` in the product checkout:
 each `order_sensitive_paths` entry a repo-relative directory prefix ending in
 `/`, matched with `filename.startswith(prefix)`. `"recheck_new_tests": true`
 switches rule 6 on, and then `order_sensitive_paths` may be absent (read as
-`[]`). The key absent or `false`: rule 6 is off and rules 1 to 5 decide
-exactly as before it existed.
+`[]`), as it may beside `review_first_except`, the review's setting below. The
+key absent or `false`: rule 6 is off and rules 1 to 5 decide exactly as before
+it existed.
 
 The rule, in order:
 
   1. No declaration file → `proceed` (the repo opted out). A declaration that
      does not parse, whose `order_sensitive_paths` is not a list of
      `/`-terminated strings, or whose `recheck_new_tests` is anything but a
-     JSON boolean → `wait`, naming the file (fail closed).
+     JSON boolean → `wait`, naming the file (fail closed). One exception: where
+     a setting's name is misspelled, a change to that file alone → `proceed`
+     once the review approved it, so that it can be corrected.
   2. `behind_by` 0 or missing → `proceed`; the base-advance payload is not
      consulted. The merge gate writes `{}` when its compare read blips, and
      that has always merged.
@@ -182,11 +185,26 @@ when it refreshes for that rule.
 `"require_current_main": true`, `current_main=off` when the file is absent or
 the key is absent or `false`, and `current_main=unreadable` when the file
 does not parse as a JSON object or the key holds anything but a JSON boolean.
+
+`review-first --declaration-file <path> --compare-file <compare json>
+[--proposed-file <path>]` prints one line and exits 0. A project that sets
+`"review_first_except": ["<folder>/", ...]` has every prelaunch change wait for
+an approving review, except one wholly inside those folders.
+`review_first=elsewhere` is a change that touches anything outside them, or the
+settings file. `review_first=no-serious-fault` is the same change, the settings
+file aside, in a project that sets `"review_first_accepts": "no serious fault"`:
+there a finished review with no serious fault is enough.
+`review_first=unreadable` is one nobody could tell about, and waits for the
+APPROVE too. Nothing after the `=` is a change that waits for no review.
+`review_first=ask` is a change to the settings file where `main` doesn't have
+the setting: the caller asks again with the change's own version of the file, a
+path that isn't there when the change deletes it.
 """
 
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import posixpath
 import re
@@ -206,6 +224,28 @@ RECHECK_KEY = "recheck_new_tests"
 # `current_main_on` and the `current-main` subcommand, never by `decide()`:
 # the caller reads it and engages the rule with `current_main=True`.
 CURRENT_MAIN_KEY = "require_current_main"
+
+# The folders whose changes a prelaunch project merges without waiting for the
+# review, once it has every other change wait. Read by `open_folders`, never by
+# `decide()`. It names what is open, not what is locked: a new folder nobody
+# thought of, or a misspelled one, waits.
+OPEN_KEY = "review_first_except"
+REVIEW_OFF = object()
+REVIEW_ELSEWHERE = "elsewhere"
+REVIEW_NO_FAULT = "no-serious-fault"
+# What the review has to say of a change that waits. Each word's answer; the
+# first is what a project that leaves the word out gets.
+ACCEPTS_KEY = "review_first_accepts"
+ACCEPTS = {"approve": REVIEW_ELSEWHERE, "no serious fault": REVIEW_NO_FAULT}
+# The names `_misspells` never takes for a misspelled one.
+SETTING_NAMES = (DECLARATION_KEY, RECHECK_KEY, CURRENT_MAIN_KEY, OPEN_KEY, ACCEPTS_KEY)
+REVIEW_UNREADABLE = "unreadable"
+REVIEW_ASK = "ask"
+# A plain folder from the repo's root, with the slash that keeps `docs/` from
+# opening `docs2/`.
+_FOLDER = re.compile(r"(?:(?!\.{1,2}/)[A-Za-z0-9_.@+()\[\] -]+/)+")
+# GitHub's compare API lists at most this many files.
+COMPARE_CAP = 300
 
 # Which rule a `refresh` came from; the wiring picks its receipt by it.
 RULE_ORDER_SENSITIVE = "order-sensitive"
@@ -322,12 +362,92 @@ def current_main_on(declaration):
     return value if isinstance(value, bool) else None
 
 
+def _misspells(declaration, *names) -> bool:
+    """Does the file hold a name that is nearly one of `names` and isn't a real
+    one, also beside a real one? Whoever wrote it thinks that setting is on."""
+    return any(key not in SETTING_NAMES
+               and difflib.get_close_matches(key.lower(), names, 1)
+               for key in declaration)
+
+
+def open_folders(declaration):
+    """The folders the project opened, REVIEW_OFF when it doesn't have the
+    setting, or None when the setting can't be read, its name misspelled
+    included."""
+    if declaration is NO_DECLARATION:
+        return REVIEW_OFF
+    if not isinstance(declaration, dict) or _misspells(declaration, OPEN_KEY, ACCEPTS_KEY):
+        return None
+    if OPEN_KEY not in declaration:
+        # The word without the list: whoever wrote it thinks the wait is on.
+        return None if ACCEPTS_KEY in declaration else REVIEW_OFF
+    accepts = declaration.get(ACCEPTS_KEY, "approve")
+    if not isinstance(accepts, str) or accepts not in ACCEPTS:
+        return None
+    folders = declaration[OPEN_KEY]
+    if not isinstance(folders, list) or not all(
+            isinstance(f, str) and _FOLDER.fullmatch(f) for f in folders):
+        return None
+    return list(folders)
+
+
+def _touched(compare):
+    """(every path the change touches, a rename's old one included; whether the
+    list is whole)."""
+    files = _read_files(compare)
+    if not files:  # a change with no files is no reading of one either
+        return [], False
+    names, whole = [], len(files) < COMPARE_CAP
+    for entry in files:
+        name = entry.get("filename") if isinstance(entry, dict) else None
+        if not isinstance(name, str):
+            whole = False
+            continue
+        names.append(name)
+        if isinstance(entry.get("previous_filename"), str):
+            names.append(entry["previous_filename"])
+    return names, whole
+
+
+def review_first(declaration, compare, proposed=None) -> str:
+    """Why this change waits for its review: REVIEW_ELSEWHERE, REVIEW_NO_FAULT,
+    REVIEW_UNREADABLE, or "" when it doesn't. Never a file's name, which is the
+    change's own words. REVIEW_NO_FAULT is REVIEW_ELSEWHERE in a project that
+    also accepts a finished review with no serious fault; every other answer
+    needs the APPROVE.
+
+    Where the setting is on, a change to the settings file waits, so no change
+    opens a folder for itself. Where it is off, only one that switches it on
+    does: REVIEW_ASK until the caller has read `proposed`, the change's own
+    version of the settings."""
+    folders = open_folders(declaration)
+    if folders is None:
+        return REVIEW_UNREADABLE
+    names, whole = _touched(compare)
+    if folders is REVIEW_OFF:
+        if DECLARATION_PATH not in names:
+            return ""
+        if proposed is None:
+            return REVIEW_ASK
+        return "" if open_folders(proposed) is REVIEW_OFF else REVIEW_ELSEWHERE
+    if DECLARATION_PATH in names:
+        return REVIEW_ELSEWHERE
+    if not whole:  # the settings file could be among what nobody saw
+        return REVIEW_UNREADABLE
+    if any(not name.startswith(tuple(folders)) for name in names):
+        return ACCEPTS[declaration.get(ACCEPTS_KEY, "approve")]
+    return ""
+
+
 def _read_declaration(declaration, switch=False):
     """The declared prefixes, or None if the declaration is malformed. With
-    the switch on, absent prefixes are an empty list."""
+    the switch on, or beside the review's own setting, absent prefixes are an
+    empty list; beside that setting, a misspelled name for them is malformed."""
     if not isinstance(declaration, dict):
         return None
-    if switch and DECLARATION_KEY not in declaration:
+    if DECLARATION_KEY not in declaration and (
+            switch or OPEN_KEY in declaration
+            and not _misspells(declaration, DECLARATION_KEY)):
         return []
     paths = declaration.get(DECLARATION_KEY)
     if not isinstance(paths, list):
@@ -584,8 +704,11 @@ def _current_main_rule(*, compare, declaration, receipts,
 
 def decide(*, compare, base_advance, declaration, receipts=None,
            since_run={}, declaration_path: str = DECLARATION_PATH,
-           current_main: bool = False) -> Decision:
+           current_main: bool = False, approved: bool = False) -> Decision:
     """Refresh, proceed or wait — over payloads the caller has already read.
+
+    `approved` says the merge rests on the review's APPROVE. Only rule 1's
+    exception reads it.
 
     `declaration` is the parsed declaration, `NO_DECLARATION` when the file
     does not exist, or `UNREADABLE` when it would not parse. `base_advance`,
@@ -614,6 +737,12 @@ def decide(*, compare, base_advance, declaration, receipts=None,
                               f"`true` or `false` — failing closed")
     prefixes = _read_declaration(declaration, switch)
     if prefixes is None:
+        # `main`'s file is read, so without this nothing could correct the name.
+        if (approved and isinstance(declaration, dict)
+                and _misspells(declaration, DECLARATION_KEY, OPEN_KEY, ACCEPTS_KEY)
+                and _touched(compare) == ([DECLARATION_PATH], True)):
+            return Decision(PROCEED, "it changes only the settings file, whose "
+                                     "name for a setting is misspelled on `main`")
         return Decision(WAIT, f"{_one_line(declaration_path)} does not parse "
                               f"as a list of `/`-terminated "
                               f"`{DECLARATION_KEY}` — failing closed")
@@ -730,13 +859,31 @@ def main(argv=None) -> int:
                    help="`on` engages the current-main rule (DRE-10710) in "
                         "place of rules 1 to 6; pass it only after "
                         "`current-main` printed `current_main=on`")
+    d.add_argument("--approved", action="store_true",
+                   help="this merge rests on the review's APPROVE")
     c = sub.add_parser("current-main",
                        help=f"print whether the declaration's "
                             f"`{CURRENT_MAIN_KEY}` switches the current-main "
                             f"rule on")
     c.add_argument("--declaration-file", required=True,
                    help=f"the product checkout's {DECLARATION_PATH}")
+    r = sub.add_parser("review-first",
+                       help=f"print whether this change waits for an approving "
+                            f"review, by the declaration's `{OPEN_KEY}`")
+    r.add_argument("--declaration-file", required=True,
+                   help=f"the product's {DECLARATION_PATH} on its default branch")
+    r.add_argument("--compare-file", required=True,
+                   help="JSON from `gh api repos/{repo}/compare/{base}...{head}`")
+    r.add_argument("--proposed-file",
+                   help="the change's own version of the declaration")
     args = parser.parse_args(argv)
+
+    if args.cmd == "review-first":
+        said = review_first(
+            _declaration(args.declaration_file), _or_unreadable(args.compare_file),
+            _declaration(args.proposed_file) if args.proposed_file else None)
+        print(f"review_first={said}")
+        return 0
 
     if args.cmd == "current-main":
         state = current_main_on(_declaration(args.declaration_file))
@@ -769,6 +916,7 @@ def main(argv=None) -> int:
                    if args.since_run_file else {}),
         declaration_path=args.declaration_file,
         current_main=current_main,
+        approved=args.approved,
     )
     print(f"decision={decision.decision}")
     print(f"reason={decision.reason}")
