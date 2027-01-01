@@ -82,8 +82,9 @@ BEGIN = "--- BEGIN generated repo mirror (from config/repo-map.json) ---"
 END = "--- END generated repo mirror ---"
 
 
-# What the generator writes into each mirror: the list's opening line, and one
-# entry line.
+# What the generator writes into each mirror: a comment, the list's opening
+# line, and one entry line.
+NOTE = "Generated from config/repo-map.json — run `make sync-mirrors` to update."
 PYTHON_ROW = '    "{slug}": "dreadnought-foundry/{slug}",\n'
 TS_ROW = "  {slug}: 'dreadnought-foundry/{slug}',\n"
 LITERALS = {
@@ -108,9 +109,9 @@ def mirror(path, slugs, logic="route", begin=BEGIN, end=END):
     opening, row = LITERALS[path]
     rows = "".join(row.format(slug=slug) for slug in slugs)
     if path.endswith(".ts"):
-        return (f"// {begin}\n{opening}\n{rows}}}\n// {end}\n"
+        return (f"// {begin}\n// {NOTE}\n{opening}\n{rows}}}\n// {end}\n"
                 f"export function {logic}(s: string) {{ return s; }}\n")
-    return (f"# {begin}\n{opening}\n{rows}}}\n# {end}\n\n\n"
+    return (f"# {begin}\n# {NOTE}\n{opening}\n{rows}}}\n# {end}\n\n\n"
             f"def {logic}(s):\n    return s\n")
 
 
@@ -159,6 +160,13 @@ class RoutingSetTest(unittest.TestCase):
         # Guards the end-to-end tests below from going vacuous: if these
         # paths were docs or ops already, a pass would prove nothing.
         self.assertEqual(len(CODE_ROUTING), 5)
+
+    def test_every_mirror_has_its_list_in_the_table(self):
+        # A mirror without one would be code on every routing PR.
+        for path in tdd.ONBOARD_ROUTING_PATHS - tdd._ROUTING_FACT_FILES:
+            if tdd.classify_path(path) == "code":
+                with self.subTest(path=path):
+                    self.assertIn(path, tdd._GENERATED_LITERALS)
 
 
 class IsOnboardRoutingPrTest(unittest.TestCase):
@@ -253,7 +261,8 @@ class RoutingClassificationTest(unittest.TestCase):
         for path in CODE_ROUTING:
             comment = "//" if path.endswith(".ts") else "#"
             closing = f"{comment} {END}\n"
-            limit = "const LIMIT = {}\n" if path.endswith(".ts") else "LIMIT = {}\n"
+            limit = ("const LIMIT = {}\n" if path.endswith(".ts")
+                     else "LIMIT = {}\n")
             with self.subTest(path=path):
                 text = mirror(path, BEFORE)
                 self.assert_code(
@@ -262,6 +271,21 @@ class RoutingClassificationTest(unittest.TestCase):
                 self.assert_code(
                     path, text.replace(closing, "") + limit.format(5) + closing,
                     text.replace(closing, "") + limit.format(6) + closing)
+
+    def test_more_than_the_list_is_code_also_when_only_an_entry_changes(self):
+        # What stands beside the list is the same on both sides.
+        for path in CODE_ROUTING:
+            comment = "//" if path.endswith(".ts") else "#"
+            closing = f"{comment} {END}\n"
+            opening, row = LITERALS[path]
+            limit = ("const LIMIT = 5\n" if path.endswith(".ts")
+                     else "LIMIT = 5\n")
+            second = f"{opening}\n{row.format(slug='atlas')}}}\n"
+            for more in (limit, second):
+                with self.subTest(path=path, more=more):
+                    self.assert_code(path, *(
+                        mirror(path, slugs).replace(closing, more + closing)
+                        for slugs in (BEFORE, AFTER)))
 
     def test_an_entry_that_is_not_plain_text_is_code(self):
         for path in CODE_ROUTING:
