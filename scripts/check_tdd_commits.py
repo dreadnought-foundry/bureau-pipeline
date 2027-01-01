@@ -90,11 +90,12 @@ The rule (engineering standard: "commit the failing test FIRST"):
     writes, read generically here — and it holds the literal that command
     writes and nothing else (`_GENERATED_LITERALS`). The live shape: an
     onboarding PR edits `config/repo-map.json` and reruns that generator,
-    which rewrites the `_FALLBACK_REPO_MAP` literal in `scripts/validate_card.py`. That literal
-    moves the AST, so the docstring rule cannot exempt it, and there is no
-    author to write a RED test for a rendered literal — a failure DRE-2694
-    makes unfixable by adding a commit. (The rule was written for the model
-    adoption PR's rendered literal, whose generator DRE-6982 deleted.)
+    which rewrites the `_FALLBACK_REPO_MAP` literal in
+    `scripts/validate_card.py`. That literal moves the AST, so the docstring
+    rule cannot exempt it, and there is no author to write a RED test for a
+    rendered literal — a failure DRE-2694 makes unfixable by adding a commit.
+    (The rule was written for the model adoption PR's rendered literal, whose
+    generator DRE-6982 deleted.)
     **The exemption is safe because the region's content is proved
     elsewhere:** `python3 scripts/sync_fallback_map.py --check` fails when a
     generated region does not match its canonical render, and it runs in CI
@@ -924,15 +925,17 @@ def _around_generated_literal(
     if len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0]:
         return None
     first, last = begins[0], ends[0]
-    kept = [line for line in lines[first + 1:last] if not entry.fullmatch(line)]
-    if [line for line in kept if not line.startswith(("#", "//"))] != [opening, "}"]:
+    kept = [line for line in lines[first + 1:last]
+            if not entry.fullmatch(line)]
+    if [line for line in kept
+            if not line.startswith(("#", "//"))] != [opening, "}"]:
         return None
     return lines[:first + 1] + kept + lines[last:]
 
 
 def has_generated_region_proof(path: str) -> bool:
-    """True iff `path` is a file whose generated regions are PROVED by a
-    command this repo runs on every PR (`_GENERATED_REGION_PROOFS`).
+    """True iff `path` is a file whose generated region is PROVED by a command
+    this repo runs on every PR (`_GENERATED_REGION_PROOFS`).
 
     Exact path match, never a prefix or a suffix: the proof is per-file, so a
     neighbouring file in the same directory is not covered by it."""
@@ -942,8 +945,9 @@ def has_generated_region_proof(path: str) -> bool:
 def is_generated_region_change(
     path: str, before: str | None, after: str | None
 ) -> bool:
-    """True iff `path` is a file with a generator proving its regions AND its
-    two versions differ ONLY inside those regions (DRE-3896).
+    """True iff `path` is a file with a generator proving its one region AND
+    its two versions differ ONLY in the entries of the literal inside it
+    (DRE-3896).
 
     `before`/`after` are the file's contents on either side of the commit, or
     None when the file does not exist there. Same contract as
@@ -953,11 +957,12 @@ def is_generated_region_change(
     waved through as "generated". (The docstring rule, since DRE-11199,
     compares unparseable source by its tokens instead.)
 
-    Everything outside the regions is compared line for line, markers
-    included, so a change that touches one line outside a region, or a marker
-    line itself, is authored code and stays `code`. So does a region that
-    holds anything but the file's generated literal
-    (`_around_generated_literal`).
+    Everything outside the region is compared line for line, markers
+    included: a change to one line outside it, or to a marker line, is False
+    here. So is a region that holds anything but the file's generated literal
+    (`_around_generated_literal`). False here isn't yet `code`:
+    `classify_path` asks the docstring rule as well, and a comment edited
+    alone, a marker line too, is docs by that rule.
 
     The `path` test comes first and is the load-bearing one. Without it the
     markers alone would carry the exemption, and markers are comment lines
@@ -989,9 +994,10 @@ def is_routing_mirror_change(
     generic ones, and the same fail-closed edges: a path outside the set, a
     missing counterpart, Python that will not parse on either side, a missing
     or unterminated region, a region that holds more than the list, and a line
-    changed outside the region or on a marker are all False. Non-`.py` mirrors (the `.ts` ones) are compared by
-    lines alone; nothing here parses them. A fact file that is not a mirror
-    (`_ROUTING_FACT_FILES`) is always False: nothing proves a region in it."""
+    changed outside the region or on a marker are all False. Non-`.py` mirrors
+    (the `.ts` ones) are compared by lines alone; nothing here parses them. A
+    fact file that is not a mirror (`_ROUTING_FACT_FILES`) is always False:
+    nothing proves a region in it."""
     if path not in ONBOARD_ROUTING_PATHS or path in _ROUTING_FACT_FILES:
         return False
     if before is None or after is None:
