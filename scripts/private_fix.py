@@ -437,8 +437,12 @@ def shorten(body: str, case: str, run: str,
     """The comment a private fix gets in place of `body`, which `by` wrote. `read_change`
     answers the pull request's branch and diff, and is asked only when an approval
     holds a line of `_records`."""
+    import merge_gate
+
     first, verdict = _first_line(body.splitlines()[0] if body.strip() else "", by, case)
     kept = _records(body, read_change) if verdict == "APPROVE" else []
+    if verdict and merge_gate.read_every_file(body):
+        kept.append(merge_gate.READ_EVERY_FILE)  # the merge step waits for this fixed line
     return "\n\n".join([first, _MARK.format(case=case), sentence(case, verdict, run),
                         *kept, *_hold_line(body)]) + "\n"
 
