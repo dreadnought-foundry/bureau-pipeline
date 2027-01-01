@@ -76,7 +76,11 @@ every check it has. (Decided)
    the design critic reads too. This takes the place of the full tests and the code
    review. (Planned)
 4. **Machine check one: only text changed.** The changed files and lines decide, never
-   a person. If the check isn't sure, the change is an ordinary one. (Planned)
+   a person. If the check isn't sure, the change is an ordinary one. The program for it
+   is `scripts/text_only.py`. No repo uses it yet; each is connected by its own card.
+   (Planned) It knows words, not meaning: a reader who sees that a text is about signing
+   in, agreeing to something, people's data, a price, a limit, a role or safety says so
+   in the record of the read, and the full tests run. (Guidance)
 5. **Machine check two:** the project builds, and its pages open. (Planned)
 
 **Tests first:** a What's new line and the record of a read each need a test written
