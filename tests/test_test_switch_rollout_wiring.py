@@ -17,6 +17,8 @@ POINTER = f"`standards/{NAME}`"
 STATES = ("Decided", "Planned", "Proposed", "Guidance")
 HEADINGS = (
     "## What runs when",
+    "## Text changes",
+    "## Practices",
     "## Switches",
     "## A release never blocks work",
     "## When something breaks after a release",
