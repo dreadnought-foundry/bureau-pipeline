@@ -116,6 +116,48 @@ malformed, or a read that failed. Every doubt reads `live`, the full gate.
 - Every customer's data walled off, row-level security included.
 - No agent migrates a live database or deploys.
 
+## Version and build numbers
+
+**The version says which goal is live. The build counts the releases.** The
+owner decided this on 2026-12-31 for every project, in both stages (DRE-15387).
+
+Every app shows one line: `1.4 (build 12 · 0a1b2c3d)`.
+
+- **Version, `1.4`.** The goal in the plan that is live. Only the owner changes
+  it, through the plan. No agent and no release program raises, lowers or picks
+  a version. A pull request that changes one names the owner's decision.
+- **Build, `12`.** How many times the app has been released. The release script
+  raises it by one on every release. It never goes down and never starts over,
+  also not at a new version. A repair or a small feature is a build, never a new version.
+- **Hex, `0a1b2c3d`.** The first eight characters of the commit that is running.
+- **Where.** The line stands in the app's corner, on the release's GitHub page
+  and in the release post.
+- **A part nobody can read is left out,** never guessed. After a return to an
+  older release, the line shows that release again.
+- **Only the next goal has a number.** Later goals have a name and a place in
+  the order, so moving one renumbers nothing. Never write a version number on a
+  later goal.
+- **`0.x` comes before the first finished version, and that version is `1.0`.**
+  A product that shows a higher number before its first finished version is
+  renumbered once, on the owner's go and never before. That one time the version
+  goes down. The build does not. Products live with customers keep their numbers
+  until the owner decides about them.
+- **Phone apps.** A store may want a higher version for each store release. A
+  second one for the same goal adds a third number, `1.0.1`, and the owner's yes
+  to that store release covers it. An update sent straight to phones changes
+  only the build. The store's internal number is separate and always rises.
+- **Websites** show visitors no number. The release page and the post carry the
+  line.
+- **Libraries** that other code depends on keep three-part numbers
+  (https://semver.org/), with the hex on the release. Their maintainers set them
+  by that rule.
+- **Release tags are internal names.** Tags that exist are never renamed, and a
+  tag's last number is not always the build. Tags never go down with the shown
+  version: tools that look for the newest release may sort by the tag's number.
+
+An app that still shows an older line keeps it until its own card changes it.
+That gap is not a finding on an unrelated pull request.
+
 ## Who changes the mark
 
 Only the CEO, by a recorded decision.
