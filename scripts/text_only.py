@@ -13,51 +13,63 @@ THE PROJECT'S SETTINGS, `.github/bureau/text-only.json`:
       "texts": {"docs/": [".md", ".png"]},          folders of documents, and their kinds of file
       "files": ["README.md"],                       single documents
       "whats_new": "app/news.d/",                   What's new lines, one file for a card
-      "pages": ["site/pages/"],                     website pages (.tsx) and word lists (.json)
-      "never_short": ["docs/help/your-data.md"],    more texts that need the CEO's yes
+      "pages": ["site/pages/"],                     folders of website pages (.tsx)
+      "words": ["site/words/en.json"],              word lists, each by its own name
+      "never_short": ["docs/help/your-data.md"],    more texts that always get the full tests
       "reads": "release/text-reads.json",           the record of the reads
       "tests": {"folder": "tests/", "list": "scripts/ci/short_check_tests.txt"},
       "on_while_live": false                        the CEO's switch for a project with customers
     }
 
-`reads` and `tests` are needed, the others can be left out. The settings and the project's stage
-are read from the BASE, so a change can't name itself text. The list of tests is read from the
-HEAD, because a new test comes with its text; it may only grow. Without a list, the full tests run.
+`reads` and `tests` are needed, the others can be left out. What decides is read from the BASE, by
+every command: the settings, the project's stage, and whether there is a list of tests. So a change
+can't name itself text. The list's lines are read from the HEAD, because a new test comes with its
+text, and the list may grow by exactly those tests. Without a list, the full tests run.
 
 ON OR OFF. `release_stage.read` decides the stage. `prelaunch` is on. Anything else, a mark that
 can't be read included, is live, and off until `on_while_live` is `true`.
 
 WHAT IS TEXT
-  * A document, a drawing or a picture in a named folder, of a named kind. Deleting one too. Its
-    links, its settings at the top, and every tag and attribute that isn't on the lists of plain
-    ones have to stay as they were (`machinery`). So a new page with a link in it gets the full
-    tests. A file that agents obey, such as CLAUDE.md, is no text.
-  * A What's new file named for its card. In one that was there before, only sentences.
+  * A document, a drawing or a picture in a named folder, of a named kind. Its links, its settings
+    at the top, what stands in braces, each mark that isn't a writer's, and every tag and attribute
+    that isn't on the lists of plain ones have to stay as they were (`machinery`), with the words
+    inside them. A tag that isn't whole gets the full tests. So does a new page with a link in it,
+    and a page that was taken away. A file that agents obey, such as CLAUDE.md, is no text. An
+    example of code inside a document is words like the rest of it.
+  * A What's new file named for its card: its sentences (`SENTENCES`). All else in a new line, such
+    as the kind of news and who sees it, has to be the same as in one line that main has.
   * The record of the reads, when entries were only added at its end.
-  * A page, when the program around its words is the same before and after (`skeleton`). Words in
-    an expression, such as a condition, are left in the program: the rule can't tell who reads
-    them. New and deleted pages are ordinary changes.
-  * A word list, when its keys, blanks, tags and addresses are the same.
-  * A test file, when every test in it is on the list and nothing in it was changed or taken away.
-    The list itself may only grow. Tests alone are an ordinary change.
+  * A page, when the program around its words is the same before and after (`skeleton`). The words
+    in an expression, on a link or a button, and in a part of the project's own are left in the
+    program. New and deleted pages are ordinary changes.
+  * A word list, when its keys and blanks are the same. Any other data file is an ordinary change,
+    also one that lies beside the pages.
+  * On a page, in a word list and in a What's new line, a text may change only when it holds letters,
+    a writer's marks and blanks, before and after (`ONLY_WORDS`).
+  * A test that comes along and only looks for words in the change's own texts (`only_looks`).
+    Nobody reviews it, so any other code in it, and any other line on the list, is an ordinary
+    change. So are tests alone.
 
 NEVER SHORT: a file named for terms, privacy, consent, sign-in or security (`SENSITIVE_NAME`), a
 changed paragraph that speaks of them (`SENSITIVE_WORDS`, and `SIGN_IN_WORDS` in what the product
-itself says; English and Spanish), and what the project names in `never_short`. It knows words,
-not meaning, so the reader still looks.
+itself says; English and Spanish) or of prices, limits, roles or safety (`OPERATING_WORDS`), one
+that holds a number, a price or a day (`VALUES`), and what the project names in `never_short`. It
+knows words, not meaning, and no list of words is whole, so the reader still looks.
 
 THE READ. An entry in the record names each file it read and the file's git blob, so one more
-changed letter needs a new read (null for a deleted file):
+changed letter needs a new read. It has to come with the change, not from an earlier one:
 
     {"files": {"docs/guide.md": "<blob>"}, "read_by": "technical-writer",
      "written_by": "designer", "read_at": "2026-12-31T19:00:00-08:00", "card": "DRE-1"}
 
-Nobody reads their own text: the design critic reads the technical writer's.
+An entry that names the same writer and reader doesn't count: the design critic reads the technical
+writer's texts. Whether the names are true is for the project to check. A reader who finds
+more than words adds an entry with `"full_tests": true`, and the full tests run.
 
-    text_only.py decide --base SHA --head SHA    prints short=true|false and reason=…; exit 0
-    text_only.py read --base SHA --head SHA      exit 1 when a text in a short change has no read
-    text_only.py tests --head SHA                prints the list; exit 1 when a test on it is gone
-    text_only.py ran --head SHA REPORT           exit 1 unless every test on the list passed
+    text_only.py decide --base SHA --head SHA        prints short=true|false and reason=…; exit 0
+    text_only.py read --base SHA --head SHA          exit 1 when a text in a short change has no read
+    text_only.py tests --base SHA --head SHA         prints the list; exit 1 when a test on it is gone
+    text_only.py ran --base SHA --head SHA REPORT    exit 1 unless every test on the list passed
 
 Run it in the project's checkout. Nothing calls it yet: each project is connected by its own card.
 """
@@ -73,7 +85,7 @@ import subprocess
 import sys
 import unicodedata
 import xml.etree.ElementTree as ElementTree
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from datetime import datetime
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
@@ -89,9 +101,16 @@ KINDS = frozenset({".md", ".html", ".png", ".jpg", ".jpeg", ".svg"})
 #: Nothing in these can be searched for words.
 PICTURES = frozenset({".png", ".jpg", ".jpeg"})
 #: What an agent obeys is a program of a kind, wherever it lies.
-FOR_AGENTS = re.compile(r"(claude|agents?|gemini|skill|copilot-instructions)(\..*)?\.md", re.I)
-NAMES =frozenset(
-    {"texts", "files", "whats_new", "pages", "never_short", "reads", "tests", "on_while_live"}
+FOR_AGENTS = re.compile(
+    r"(.*[-_. ])?(claude|agents?|gemini|skills?|instructions?|prompts?|rules?|playbooks?)(\..*)?\.md",
+    re.I,
+)
+AGENT_FOLDERS = frozenset(
+    """agent agents skill skills prompt prompts command commands instructions rule rules playbook
+    playbooks""".split()
+)
+NAMES = frozenset(
+    "texts files whats_new pages words never_short reads tests on_while_live".split()
 )
 READERS = ("technical-writer", "design-critic")
 WHATS_NEW_NAME = re.compile(r"DRE-\d+(-[a-z0-9-]+)?\.json")
@@ -103,22 +122,62 @@ SENSITIVE_NAME = re.compile(
     r"|privacidad|terminos|seguridad|contrasena|permisos|(iniciar|cerrar)[-_ ]?sesion"
 )
 _KEEPING = r"(keep|kept|delet|shar|stor|see\b|sees\b|seen\b|sell|sold|collect)"
-_GUARDAR = r"(borr|elimin|guard|compart|almacen|conserv|vend|recog)"
+_GUARDAR = r"(borr|elimin|guard|compart|almacen|conserv|vend|recog|recopil)"
 #: Counted in every text that can be searched. Any code may be one that lets somebody in, so each
 #: counts, except a cost code.
 SENSITIVE_WORDS = re.compile(
     r"\b(passwords?|passkeys?|privacy|consents?|terms|security|authenticators?"
     r"|(?<!\bcost )codes?|pins?|digits?|verifications?|log(s|ged|ging)?[- ](in|out)"
     r"|sign(s|ed|ing)?[- ]out|polic(y|ies)|locations?|permissions?|reset links?"
-    r"|cookies?|(you|i|we) (agree|accept)|agree and|agree(s|d)? to|agreements?"
+    r"|logins?|logouts?|sign(ins?|ups?|outs?)|access(es|ed|ible)?|keys?|tokens?|backups?"
+    r"|(phone|telephone) numbers?|recorded|recordings?|accesos?|copias? de seguridad|telefonos?"
+    r"|cookies?|agree(s|d|ing|ments?)?|accept(s|ed|ing|ance)?"
+    r"|authenticat\w+|two[- ](factor|step)|2fa|mfa|fingerprints?|(face|touch) id|biometric\w*"
+    r"|encrypt\w*|secure(s|d|ly)?|legal(ly)?|liab\w+|warrant(y|ies)|refunds?|guarante\w+"
+    r"|(delet|clos|remov)\w*\b.{0,30}?\baccounts?"
+    r"|huellas?|biometri\w+|cifra(r|d\w*)|legal(es|mente)?|garanti\w+|reembols\w+"
+    r"|(elimin|borr|cerr|cierr)\w*\b.{0,30}?\bcuentas?|(doble|dos) (factor|pasos)"
+    r"|datos\b.{0,30}?\b(client|usuari|person|emplead)\w*"
     r"|personal (data|information)|(your|their|customers?['’]s?|people['’]s) (data|information)"
     rf"|data\b.{{0,60}}?\b{_KEEPING}\w*|{_KEEPING}\w*\b.{{0,60}}?\bdata"
-    r"|datos personales|(sus?|tus?) datos|acept(o|a|ar|an|as|ado|amos)|acuerdos?"
+    r"|datos personales|(sus?|tus?) datos|acept\w*|acuerdos?"
     rf"|datos\b.{{0,60}}?\b{_GUARDAR}\w*|{_GUARDAR}\w*\b.{{0,60}}?\bdatos"
     r"|contrasenas?|claves?|privacidad|consentimientos?|terminos|seguridad"
     r"|ingres(e|a|ar|en)|registr(ese|arse|ate|ense)|informacion|ubicacion(es)?|politicas?"
     r"|permisos?|verificacion(es)?|digitos?"
     r"|autenticador(es)?|autenticacion|codigos?(?! de costos?\b))\b"
+)
+#: Counted in every text too: prices, limits, roles and safety. What somebody does because of them
+#: costs money, lets a person in or hurts one.
+OPERATING_WORDS = re.compile(
+    r"\b(prices?|pricing|priced|fees?|discounts?|free of charge|for free|limits?|limited|maximum"
+    r"|minimum|up to|at (least|most)|no more than|owners?|admins?|administrators?|moderators?|roles?"
+    r"|precios?|tarifas?|descuentos?|gratis|limites?|maxim[oa]|minim[oa]|hasta|propietari[oa]s?"
+    r"|administrador(a|es|as)?|moderador(a|es|as)?|rol(es)?"
+    r"|staff|managers?|approv\w+|only|any(body|one)|every(body|one)|nobody|no one"
+    r"|free|pay(s|ing|ments?)?|paid|costs?(?! codes?\b)|charg(e|es|ed|ing)"
+    r"|gerentes?|personal|aprueb\w+|aprob\w+|solo|solamente|todos|todas|cualquiera|nadie"
+    r"|pag(a|an|ar|o|os|ue|uen)|(?<!\bde )costos?|cuestan?|cobr\w+"
+    r"|gas|gloves?|helmets?|goggles|unplug(s|ged)?|guantes?|cascos?|gafas|desconect\w+|desenchuf\w+"
+    r"|warnings?|dangers?|dangerous|caution|careful(ly)?|hazard(s|ous)?|injur(y|ies|ed|e)"
+    r"|emergenc(y|ies)|safety|power|voltage|electric(al|ity)?|lockout|fire"
+    r"|advertencias?|peligros?|peligros[oa]s?|precaucion(es)?|cuidado|lesion(es)?|emergencias?"
+    r"|corriente|voltaje|electric(a|o|idad)|incendios?)\b"
+)
+#: Numbers, prices, months and days. A changed paragraph that holds one gets the full tests, since
+#: its unit, or what it belongs to, may be what changed.
+VALUES = re.compile(
+    r"\d|[$€£%]"
+    r"|\b(?:zero|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty"
+    r"|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|millions?|billions?|dozens?"
+    r"|half|halves|quarters?|twice|double|triple|percent|minus|daily|weekly|monthly|yearly"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)days?"
+    r"|january|february|april|june|july|august|september|october|november|december"
+    r"|cero|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince"
+    r"|dieci\w+|veinti?\w*|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|cientos?"
+    r"|\w+cientos|quinientos|mil|miles|millon(?:es)?|docenas?|mitad|cuartos?|doble|triple|menos|diari[oa]|semanal|mensual|anual"
+    r"|lunes|martes|miercoles|jueves|viernes|sabados?|domingos?"
+    r"|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b"
 )
 #: Counted in what the product itself says: a page, a word list, a What's new line. Not in
 #: documents and Help, where nearly every page says who is signed in.
@@ -132,36 +191,82 @@ BLOCKS = re.compile(
 )
 #: Headings, each turned into `# …`. A term in a list of terms is the lowest kind.
 HEADING_TAG = re.compile(r"<(?:h([1-6])|dt)\b[^<>]*>", re.I)
+#: A table or a list with no other in it.
+HELD = re.compile(
+    r"<(table|ul|ol|dl)\b[^<>]*>((?:(?!<(?:table|ul|ol|dl)\b).)*?)</\1\s*>", re.S | re.I
+)
+#: A line or a paragraph in bold letters only, which stands for a heading.
+BOLD_LINE = re.compile(r"^[ \t]*(?:\*\*|__)(?=\S)([^\n]+?)(?:\*\*|__):?[ \t]*$", re.M)
+BOLD_TAG = re.compile(
+    r"<(?:p|div)\b[^<>]*>\s*<(strong|b)\b[^<>]*>([^<>]*)</\1\s*>\s*:?\s*</(?:p|div)\s*>", re.I
+)
 UNDERLINED = re.compile(r"^(?=.*\w)(.+)\n(?:=+|-+)[ \t]*$", re.M)
 HEADING_LINE = re.compile(r"^ {0,3}(#{1,6} .*)$", re.M)
 #: A page's settings at its top, and those of them that people read.
 FRONT = re.compile(r"\A---\n(.*?)\n---[ \t]*$", re.S | re.M)
-FRONT_WORDS = re.compile(r"^(title|summary|description):(.*)$", re.M)
+FRONT_WORDS = re.compile(
+    r"^(title|summary|description):([ \t]+[\"']?\w[^{}\[\]<>#&*|:\\]*)$", re.M
+)
 ANY_TAG = re.compile(r"</?[A-Za-z!][^<>]*>")
 #: A Markdown link's target, and the marks that can stand in the middle of a word.
 MARKS = re.compile(r"\]\((?:[^()]|\([^()]*\))*\)|[\[\]*_`~\\]")
-#: Every way a document leads somewhere else.
+#: Every way a document leads somewhere else, with the words on it: two links can't change places.
+#: So does anything in square brackets, and any word with a slash, an @, or a dot or colon inside.
 LINKS = re.compile(
-    r"\]\((?:[^()]|\([^()]*\))*\)|\]\(\S*|\]\[[^\]]*\]|^ {0,3}\[[^\]]+\]:.*$"
-    r"|\b[a-z][a-z0-9+.-]*://\S+|\b(?:mailto|javascript|data|tel|sms):\S+|\bwww\.\S+|\S+@\S+",
-    re.M | re.I,
+    r"\[[^\[\]]*\]\((?:[^()]|\([^()]*\))*\)|\[[^\[\]]*\]\[[^\]]*\]"
+    r"|\]\((?:[^()]|\([^()]*\))*\)|\]\(\S*|\]\[[^\]]*\]|^[ \t>*+-]*\[[^\]]+\]:\s*\S.*$"
+    r"|\[[^\[\]]*\]|\S*[/@]\S*|\S*\w[.:]\w\S*",
+    re.M,
 )
+#: What else can be more than words in a document: a line that some site builders run, words struck
+#: out, and every mark that isn't a writer's. Each has to stay, in its order.
+ODD = re.compile(
+    r"^[ \t]*(?:import|export)\b.*$|^[ \t]*(?::::|!!!|\?\?\?|%%|\$\$).*$|~+[^~]*~+"
+    r"|&(?!\s)\S*|[~@$%^=+\\\[\]{}]",
+    re.M,
+)
+#: Each `<` that begins more than words has to begin one of these, whole: a tag whose values hold no
+#: other, a comment, the line at the top of a file, or an address. Else nobody can say where it ends.
+_VALUE = r"\"[^\"<>\n]*\"|'[^'<>\n]*'|[^\s\"'<>=`]+"
+WHOLE_TAG = re.compile(
+    rf"</[A-Za-z][\w-]*\s*>|<[A-Za-z][\w-]*(?:\s+[A-Za-z_][\w:.-]*(?:\s*=\s*(?:{_VALUE}))?)*\s*/?>"
+    r"|<!--(?!-?>)[^<>]*-->|<!doctype html>|<\?xml [^<>]*\?>",
+    re.I,
+)
+ADDRESS_TAG = re.compile(r"<(?:[a-z][a-z0-9+.-]*:|[^\s<>@/]+@)[^\s<>]*>", re.I)
 #: Tags that only hold or arrange words and shapes, and attributes that do nothing. What isn't
 #: here counts as a program: a list of the dangerous ones would miss the next one.
 PLAIN_TAGS = frozenset(
     """p li ul ol dl dt dd h1 h2 h3 h4 h5 h6 strong em b i u s small sub sup br hr span div section
     article header footer main nav aside figure figcaption table caption colgroup col thead tbody
-    tfoot tr th td blockquote code pre kbd html head body title mark svg g path rect circle ellipse
-    line polyline polygon text tspan defs""".split()
+    tfoot tr th td blockquote code pre kbd html body mark svg g path rect circle ellipse line
+    polyline polygon text tspan""".split()
 )
+#: Tags that hold nothing, so nothing closes them.
+VOID = frozenset("br hr img input col meta link area base embed source track wbr".split())
 PLAIN_ATTRIBUTES = frozenset(
-    """class id lang dir width height colspan rowspan scope x y x1 y1 x2 y2 dx dy d cx cy r rx ry
+    """class lang dir width height colspan rowspan scope x y x1 y1 x2 y2 dx dy d cx cy r rx ry
     points viewbox preserveaspectratio fill fill-opacity fill-rule stroke stroke-width
     stroke-linecap stroke-linejoin stroke-dasharray stroke-opacity font-size font-family font-weight
     text-anchor dominant-baseline opacity transform xmlns""".split()
 )
-#: What a word list's words may not change: a blank, a tag, an address, an entity.
-FIXED = re.compile(r"\{[^{}]*\}|</?[^<>]*>|\bhttps?:\S+|\bmailto:\S+|\bwww\.\S+|\S+@\S+|&#?\w+;")
+#: Words on a page, in a word list or in a What's new line that may change: letters, a writer's
+#: marks and whole `{blanks}`. Any other mark may mean something to a program, so a text that holds
+#: one has to stay. A dot inside a word may be an address.
+ONLY_WORDS = re.compile(
+    r"(?:[^\W\d_]|\s|[,;!?¿¡'\"’‘“”()–—…-]|\.(?!\w)|:(?=\s|$)|\{[A-Za-z]\w*\}"
+    r"|&(?:apos|quot|[lr][sd]quo|nbsp|[nm]dash|hellip);)*"
+)
+BLANK = re.compile(r"\{\w+\}")
+#: Where a key's words part, and last words of keys that hold no words for people.
+KEY_WORDS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[_\-.]")
+NO_WORDS = [
+    [word]
+    for word in """url href src link path route slug id key icon type kind variant color class format
+    pattern currency locale lang language zone timezone mode theme size status state""".split()
+]
+#: The sentences of a What's new line.
+SENTENCES = frozenset({"title", "body", "text", "summary"})
 GONE = "000000"
 PLAIN = "100644"
 
@@ -192,9 +297,14 @@ def git(*words: str) -> bytes:
 
 def text_of(blob: str) -> str:
     try:
-        return git("cat-file", "blob", blob).decode("utf-8")
+        text = git("cat-file", "blob", blob).decode("utf-8")
     except UnicodeDecodeError:
         raise FullError("a text isn't UTF-8") from None
+    if "\r" in text:
+        raise FullError("a text has line ends that the rule doesn't read")
+    if re.search(r"\S{2000}", text):
+        raise FullError("a text has a word too long to search")  # some patterns would need minutes
+    return text
 
 
 def at(commit: str, path: str) -> str | None:
@@ -207,7 +317,8 @@ def at(commit: str, path: str) -> str | None:
 def changes(base: str, head: str) -> list[Change]:
     """What differs between two commits. A moved file is there under both names. Anything but a
     plain file, such as a link or a program, is no text."""
-    fields = git("diff", "--raw", "-z", "--no-abbrev", "--no-renames", base, head).split(b"\0")
+    how = ("--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none")
+    fields = git("diff", *how, base, head).split(b"\0")
     found = []
     for about, name in zip(fields[0::2], fields[1::2], strict=False):
         try:
@@ -224,8 +335,20 @@ def changes(base: str, head: str) -> list[Change]:
 # --- the project's settings ----------------------------------------------------------------------
 
 
+def is_path(value: Any) -> bool:
+    """A path written the way git writes it. Another way would match nothing, without a word."""
+    if not isinstance(value, str) or value.startswith("/"):
+        return False
+    path = PurePosixPath(value)
+    return bool(path.parts) and ".." not in path.parts and str(path) == value.removesuffix("/")
+
+
 def is_folder(value: Any) -> bool:
-    return isinstance(value, str) and value.endswith("/") and not value.startswith("/")
+    return is_path(value) and value.endswith("/")
+
+
+def is_file(value: Any, kinds: Collection[str]) -> bool:
+    return is_path(value) and not value.endswith("/") and PurePosixPath(value).suffix in kinds
 
 
 def strings(value: Any) -> bool:
@@ -248,21 +371,24 @@ def settings(commit: str) -> dict[str, Any]:
         "names": not set(data) - NAMES,
         "texts": isinstance(texts, dict)
         and all(is_folder(f) and strings(k) and set(k) <= KINDS for f, k in texts.items()),
-        "files": strings(data.get("files", [])),
+        "files": strings(data.get("files", []))
+        and all(is_file(one, KINDS) for one in data.get("files", [])),
         "whats_new": "whats_new" not in data or is_folder(data["whats_new"]),
-        "pages": isinstance(data.get("pages", []), list) and all(map(is_folder, data.get("pages", []))),
-        "never_short": strings(data.get("never_short", [])),
-        "reads": isinstance(data.get("reads"), str) and data["reads"].endswith(".json"),
+        "pages": strings(data.get("pages", [])) and all(map(is_folder, data.get("pages", []))),
+        "words": strings(data.get("words", []))
+        and all(is_file(one, {".json"}) for one in data.get("words", [])),
+        "never_short": strings(data.get("never_short", []))
+        and all(map(is_path, data.get("never_short", []))),
+        "reads": is_file(data.get("reads"), {".json"}),
         "tests": isinstance(tests, dict)
         and set(tests) == {"folder", "list"}
         and is_folder(tests["folder"])
-        and isinstance(tests["list"], str)
-        and bool(tests["list"]),
+        and is_file(tests["list"], {".txt"}),
     }
     wrong = [name for name, fine in right.items() if not fine]
     if wrong:
         raise FullError(f"{SETTINGS} can't be read: {', '.join(wrong)}")
-    empty: dict[str, Any] = {"texts": {}, "files": [], "whats_new": None, "pages": []}
+    empty: dict[str, Any] = {"texts": {}, "files": [], "whats_new": None, "pages": [], "words": []}
     return {**empty, "never_short": [], "on_while_live": False, **data}
 
 
@@ -278,7 +404,14 @@ def is_on(commit: str, chosen: dict[str, Any]) -> None:
 ROOTS = (
     "section|div|main|article|header|footer|nav|figure|h[1-6]|p|ul|ol|li|dl|table|span|strong|em"
 )
-ROOT = re.compile(rf"(?:[(>}}?:&={{,|]|\breturn)\s*(?=<(?:>|(?:{ROOTS})[\s>]))")
+#: Only what a line of the program plainly gives back. Any other markup stays in the program.
+ROOT = re.compile(
+    rf"^[ \t]*(?:if \([^'\"\n]*\) )?return\s*(\(?)\s*(?=<(?:>|(?:{ROOTS})[\s>]))", re.M
+)
+#: Elements that show their words and do nothing else with them. An `<option>` sends its words to
+#: the program, a part of the project's own can do anything, and the words on a link or a button say
+#: what it does.
+HOLDS_WORDS = (PLAIN_TAGS - {"code", "pre"}) | {""}
 TAG = re.compile(r"</?([A-Za-z][\w.]*)?")
 #: Plain elements that only hold words, which a writer may add or take away.
 BARE = frozenset({"<p>", "<li>", "<strong>", "<em>"})
@@ -328,10 +461,14 @@ def tag_at(text: str, start: int) -> tuple[str, str, int]:
     raise FullError("a page's tag can't be read")
 
 
-def element(text: str, start: int) -> tuple[str, int]:
+def element(text: str, start: int, *, free: bool) -> tuple[str, int]:
     """The element that begins at `start` without its words, and where it ends. What stands in
-    braces stays as it is, words included. A plain element that holds only words leaves nothing."""
+    braces stays as it is, words included, and so does a text that is more than words
+    (`ONLY_WORDS`). `free` says that every element around this one only shows its words
+    (`HOLDS_WORDS`): inside any other, all stays. A plain element that holds only words leaves
+    nothing."""
     name, opening, here = tag_at(text, start)
+    shows = free and name in HOLDS_WORDS
     if opening.startswith("</"):
         raise FullError("a page's tags don't match")
     if opening.endswith("/>") or name in EMPTY:
@@ -342,9 +479,10 @@ def element(text: str, start: int) -> tuple[str, int]:
             closed, closing, here = tag_at(text, here)
             if closed != name:
                 raise FullError("a page's tags don't match")
-            return ("" if opening in BARE and not inside else opening + inside + closing), here
+            gone = free and opening in BARE and not inside
+            return ("" if gone else opening + inside + closing), here
         if text[here] == "<":
-            part, here = element(text, here)
+            part, here = element(text, here, free=shows)
             inside += part
         elif text[here] == "{":
             end = braced(text, here)
@@ -353,49 +491,97 @@ def element(text: str, start: int) -> tuple[str, int]:
         elif text[here] in ">}":
             raise FullError("a page's words can't be told from its program")
         else:
-            here += 1
+            words = re.compile(r"[^<>{}]+").match(text, here)
+            assert words is not None
+            inside += "" if shows and ONLY_WORDS.fullmatch(words[0]) else words[0]
+            here = words.end()
     raise FullError("a page's tags don't match")
 
 
-def skeleton(text: str) -> str:
-    """A page's program: everything except the words that stand between its tags."""
-    kept, here = "", 0
+def is_all(rest: str) -> bool:
+    """Whether a `return` ends before `rest`, so that nothing else happens to its markup."""
+    after = rest.lstrip()
+    new_line = "\n" in rest[: len(rest) - len(after)]
+    return not after or after[0] in ";}" or (new_line and after[0].isalpha())
+
+
+def skeleton(text: str) -> tuple[str, list[str]]:
+    """A page's program, which is everything except the words that stand between its tags, and each
+    piece of markup that it gives back."""
+    kept, outside, here = "", "", 0
+    pieces = []
     while found := ROOT.search(text, here):
-        kept += text[here : found.end()]
-        part, here = element(text, found.end())
-        # The mark keeps an element that left nothing from hiding that one stood here.
-        kept += f"\0{part}\0"
-    return kept + text[here:]
+        outside += text[here : found.start()]
+        part, end = element(text, found.end(), free=True)
+        rest = text[end:]
+        if found.group(1):
+            rest = rest.lstrip().removeprefix(")") if rest.lstrip().startswith(")") else "?"
+        # Inside brackets, the markup is handed to something that may use its words.
+        open_ones = any(outside.count(a) != outside.count(b) for a, b in ("()", "[]"))
+        if open_ones or not is_all(rest):
+            kept += text[here:end]
+        else:
+            # The mark keeps an element that left nothing from hiding that one stood here.
+            kept += f"{text[here : found.end()]}\0{part}\0"
+            pieces.append(text[found.end() : end])
+        here = end
+    if "`" in outside + text[here:]:
+        return text, []  # what looks like markup may stand inside a longer text
+    return kept + text[here:], pieces
 
 
-def same_words_shape(before: Any, after: Any) -> bool:
-    """Whether two word lists differ only in words: the same keys, blanks, tags and addresses."""
+def is_words(key: str, sentences: frozenset[str] | None) -> bool:
+    """Whether what stands under a key is words. `helpUrl` is two words, and the last one counts."""
+    if sentences is not None:
+        return key in sentences
+    return KEY_WORDS.sub(" ", key).lower().split()[-1:] not in NO_WORDS
+
+
+def same_words_shape(before: Any, after: Any, sentences: frozenset[str] | None = None) -> bool:
+    """Whether two word lists differ only in words: the same keys and blanks, and no other mark in
+    a text that changed (`ONLY_WORDS`)."""
+    if json.dumps(before) == json.dumps(after):  # `==` takes `true` for 1
+        return True
     if isinstance(before, dict) and isinstance(after, dict):
         return list(before) == list(after) and all(
-            same_words_shape(before[key], after[key]) for key in before
+            json.dumps(before[key]) == json.dumps(after[key])
+            or (is_words(key, sentences) and same_words_shape(before[key], after[key], sentences))
+            for key in before
         )
     if isinstance(before, list) and isinstance(after, list):
-        return len(before) == len(after) and all(map(same_words_shape, before, after))
+        return len(before) == len(after) and all(
+            same_words_shape(*both, sentences) for both in zip(before, after, strict=True)
+        )
     if isinstance(before, str) and isinstance(after, str):
-        return before == after or FIXED.findall(before) == FIXED.findall(after)
-    return type(before) is type(after) and bool(before == after)
+        return all(ONLY_WORDS.fullmatch(one) for one in (before, after)) and (
+            BLANK.findall(before) == BLANK.findall(after)
+        )
+    return False
+
+
+def both_sides(change: Change) -> tuple[str, str]:
+    if change.before is None or change.after is None:
+        raise FullError(f"a page or a word list was added or taken away: {change.path}")
+    return text_of(change.before), text_of(change.after)
+
+
+def word_list(change: Change) -> None:
+    try:
+        before, after = map(json.loads, both_sides(change))
+    except ValueError:
+        raise FullError(f"not JSON: {change.path}") from None
+    if not same_words_shape(before, after):
+        raise FullError(f"more than words changed: {change.path}")
+    old, new = ([value for _, value in leaves(one)] for one in (before, after))
+    if {now for was, now in zip(old, new, strict=True) if was != now} & set(old):
+        raise FullError(f"words changed places: {change.path}")
 
 
 def page(change: Change) -> None:
-    if change.before is None or change.after is None:
-        raise FullError(f"a page was added or taken away: {change.path}")
-    before, after = text_of(change.before), text_of(change.after)
-    kind = PurePosixPath(change.path).suffix
-    if kind == ".tsx":
-        same = skeleton(before) == skeleton(after)
-    elif kind == ".json":
-        try:
-            same = same_words_shape(json.loads(before), json.loads(after))
-        except ValueError:
-            raise FullError(f"not JSON: {change.path}") from None
-    else:
-        same = False
-    if not same:
+    """The program stays, and the words change in one answer of it at most: when a page has two,
+    such as one for "open" and one for "closed", their words can't change places."""
+    (before, old), (after, new) = map(skeleton, both_sides(change))
+    if before != after or sum(one != other for one, other in zip(old, new, strict=True)) > 1:
         raise FullError(f"more than words changed: {change.path}")
 
 
@@ -408,9 +594,10 @@ def listed(text: str | None) -> list[str]:
 
 def tests_in(path: str, text: str) -> tuple[list[str], list[str]]:
     """The names of a test file's tests, and each of its statements. Only plain functions count:
-    the rule can't be sure of the tests in a class or behind a condition."""
+    the rule can't be sure of the tests in a class or behind a condition. It is read as bytes, as
+    Python does, because its first lines can name another encoding."""
     try:
-        body = ast.parse(text).body
+        body = ast.parse(text.encode()).body
     except (SyntaxError, ValueError):
         raise FullError(f"not Python: {path}") from None
     names = []
@@ -426,7 +613,7 @@ def tests_in(path: str, text: str) -> tuple[list[str], list[str]]:
 def names_in(text: str) -> set[str]:
     """Every name a test file uses or makes, the fixtures its tests ask for included."""
     found: set[str] = set()
-    for part in ast.walk(ast.parse(text)):
+    for part in ast.walk(ast.parse(text.encode())):
         if isinstance(part, ast.Name):
             found.add(part.id)
         elif isinstance(part, ast.arg):
@@ -438,48 +625,85 @@ def names_in(text: str) -> set[str]:
     return found
 
 
-def is_new(part: ast.stmt, used: set[str]) -> bool:
-    """Whether an added part leaves the file's old tests as they were: a test, a plain helper or a
-    plain value, under a name the old file never used. pytest calls some names by itself, and a
-    decorator can reach every test, so those don't count."""
-    if isinstance(part, ast.FunctionDef | ast.AsyncFunctionDef):
-        name = part.name
-        plain = all(ast.unparse(one).startswith("pytest.mark.") for one in part.decorator_list)
-    elif isinstance(part, ast.Assign) and len(part.targets) == 1:
-        target = part.targets[0]
-        name = target.id if isinstance(target, ast.Name) else ""
-        try:
-            ast.literal_eval(part.value)
-            plain = True
-        except (ValueError, TypeError, MemoryError):
-            plain = False
-    else:
-        return False
-    by_pytest = re.match(r"pytest|setup|teardown|__|collect_ignore", name)
-    return bool(name) and plain and name not in used and not by_pytest
+def shape_of(code: str) -> str:
+    return ast.dump(ast.parse(code).body[0])
 
 
-def along(change: Change, on_list: set[str]) -> None:
-    """A test file that may come along with a text."""
+PATH_IMPORT = shape_of("from pathlib import Path")
+
+
+def is_note(part: ast.stmt) -> bool:
+    return (
+        isinstance(part, ast.Expr)
+        and isinstance(part.value, ast.Constant)
+        and isinstance(part.value.value, str)
+    )
+
+
+def only_looks(part: ast.stmt, about: set[str]) -> str:
+    """The name of a test that does one thing, which is to look for words in the change's texts.
+    Empty for any other statement.
+
+        def test_name() -> None:
+            assert "words" in Path("docs/guide.md").read_text(encoding="utf-8")
+
+    Nobody reviews a short change's code, so a test that comes along can't hold any other. It is
+    written again here from its words and its paths, and has to be exactly that. A path has to be
+    one of the change's own texts: a red test prints what stands in the file it read."""
+    if not isinstance(part, ast.FunctionDef):
+        return ""
+    lines, asserts = [], 0
+    for one in part.body:
+        said = [
+            each.value
+            for each in ast.walk(one)
+            if isinstance(each, ast.Constant) and isinstance(each.value, str)
+        ]
+        if is_note(one):
+            lines.append(f"    {said[0]!r}\n")
+            continue
+        # In the order of `ast.walk`: the words, the encoding, the path.
+        if not isinstance(one, ast.Assert) or len(said) != 3 or said[2] not in about:
+            return ""
+        test = one.test
+        apart = isinstance(test, ast.Compare) and isinstance(test.ops[0], ast.NotIn)
+        file = f'Path({said[2]!r}).read_text(encoding="utf-8")'
+        lines.append(f"    assert {said[0]!r} {'not in' if apart else 'in'} {file}\n")
+        asserts += 1
+    heads = (f"def {part.name}():\n", f"def {part.name}() -> None:\n")
+    exact = asserts > 0 and ast.dump(part) in [shape_of(head + "".join(lines)) for head in heads]
+    return part.name if exact else ""
+
+
+def along(change: Change, on_list: set[str], about: set[str]) -> set[str]:
+    """The tests that came along with a text, in a new file or added to an old one."""
     if change.after is None:
         raise FullError(f"a test file was taken away: {change.path}")
-    names, now = tests_in(change.path, text_of(change.after))
+    text = text_of(change.after)
+    names, now = tests_in(change.path, text)
     if not names or len(names) != len(set(names)):
         raise FullError(f"its tests can't be counted: {change.path}")
     missing = [name for name in names if name not in on_list]
     if missing:
         raise FullError(f"not on the list of tests that read texts: {missing[0]}")
+    before, used = [PATH_IMPORT], {"Path"}
     if change.before is not None:
-        _, before = tests_in(change.path, text_of(change.before))
-        used = names_in(text_of(change.before))
-        # Without the added parts, what's left has to be the old file, in its old order.
-        left = [
-            shape
-            for part, shape in zip(ast.parse(text_of(change.after)).body, now, strict=True)
-            if shape in before or not is_new(part, used)
-        ]
-        if left != before:
-            raise FullError(f"a test was changed, not only added: {change.path}")
+        old = text_of(change.before)
+        before, used = tests_in(change.path, old)[1], names_in(old)
+        if PATH_IMPORT not in before:
+            raise FullError(f"a test was added where Path isn't pathlib's: {change.path}")
+    left, came = [], set()
+    for part, shape in zip(ast.parse(text.encode()).body, now, strict=True):
+        if shape in before:
+            left.append(shape)
+        elif (name := only_looks(part, about)) and name not in used:
+            came.add(f"{change.path}::{name}")
+        elif not (change.before is None and is_note(part)):
+            raise FullError(f"more than a test that looks for words: {change.path}")
+    # Without the added tests, what's left has to be the old file, in its old order.
+    if left != before:
+        raise FullError(f"a test was changed, not only added: {change.path}")
+    return came
 
 
 def record(text: str | None, path: str) -> dict[str, Any]:
@@ -497,16 +721,26 @@ def only_grew(before: dict[str, Any], after: dict[str, Any]) -> bool:
     return rest[0] == rest[1] and after["reads"][: len(before["reads"])] == before["reads"]
 
 
+def new_reads(base: str, head: str, path: str) -> list[Any]:
+    """The entries that came with the change. An older one read the text of another change."""
+    before, after = (record(at(commit, path), path)["reads"] for commit in (base, head))
+    return after[len(before) :]
+
+
 # --- the answer ------------------------------------------------------------------------------------
 
 
 class Machinery(HTMLParser):
-    """Every part of a text that does more than hold words: see PLAIN_TAGS."""
+    """Every part of a text that does more than hold words: see PLAIN_TAGS. All that stands inside
+    such a part belongs to it, words included: the words of a link, a title or a hidden part."""
 
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__(convert_charrefs=False)  # so a `<` in the words is one in the file
         self.parts: list[object] = []
-        self.program = ""  # the script or style whose content comes next
+        self.open: list[tuple[str, bool]] = []  # the tags around this place, and which aren't plain
+
+    def inside(self) -> bool:
+        return any(odd for _, odd in self.open)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         odd = [
@@ -515,20 +749,26 @@ class Machinery(HTMLParser):
             if name not in PLAIN_ATTRIBUTES
             or (name != "xmlns" and re.search(r"[:\\]|url", value or "", re.I))
         ]
-        if tag not in PLAIN_TAGS or odd:
-            self.parts.append((tag, attrs if tag not in PLAIN_TAGS else odd))
-        if tag in ("script", "style"):
-            self.program = tag
+        plain = tag in PLAIN_TAGS and not odd
+        if not plain or self.inside():
+            self.parts.append((tag, attrs))
+        if tag not in VOID:
+            self.open.append((tag, not plain))
 
     def handle_endtag(self, tag: str) -> None:
-        if tag not in PLAIN_TAGS:
+        if tag not in PLAIN_TAGS or self.inside():
             self.parts.append(f"/{tag}")
-        if tag == self.program:
-            self.program = ""
+        names = [name for name, _ in self.open]
+        if tag in names:
+            del self.open[len(names) - 1 - names[::-1].index(tag) :]
 
     def handle_data(self, data: str) -> None:
-        if self.program:
+        if self.inside() or "<" in data:
             self.parts.append(data)
+
+    def handle_decl(self, decl: str) -> None:
+        if decl.lower() != "doctype html":
+            self.parts.append(("declaration", decl))
 
     def handle_comment(self, data: str) -> None:
         self.parts.append(("comment", data))
@@ -540,45 +780,110 @@ class Machinery(HTMLParser):
         self.parts.append(("declaration", data))
 
 
-def machinery(text: str) -> list[object]:
+def blanks(text: str) -> list[str]:
+    """What stands in braces, which a program may fill in or run. When they don't match, all from
+    the first to the last."""
+    found, depth, start = [], 0, 0
+    for brace in re.finditer(r"[{}]", text):
+        if brace[0] == "{":
+            start = start if depth else brace.start()
+            depth += 1
+        else:
+            depth -= 1
+            if depth == 0:
+                found.append(text[start : brace.end()])
+        if depth < 0:
+            break
+    if depth:
+        every = [brace.start() for brace in re.finditer(r"[{}]", text)]
+        return [text[every[0] : every[-1] + 1]]
+    return found
+
+
+def nobody_sees(text: str) -> bool:
+    """Whether a text holds a letter that isn't there to be seen, or that is drawn over another: it
+    can hide words, strike them out or turn them around. An accent is part of its letter."""
+    return any(
+        one not in "\n\t\ufe0f" and unicodedata.category(one)[0] in "CM"
+        for one in unicodedata.normalize("NFC", html.unescape(text))
+    )
+
+
+def machinery(text: str) -> list[Any]:
     """A document's settings and links, and what in it isn't plain words or shapes, in order."""
+    without = ADDRESS_TAG.sub(" ", text)
+    if re.search(r"<[A-Za-z/!?]", WHOLE_TAG.sub(" ", without)):
+        raise FullError("a tag in a text isn't whole")
     parser = Machinery()
-    parser.feed(text)
+    parser.feed(without)
     parser.close()
     front = FRONT.match(text)
-    at_the_top = FRONT_WORDS.sub(r"\1", front.group(1)) if front else None
-    return [at_the_top, *LINKS.findall(text), *parser.parts]
+    if not front and re.match(r"\s*(---|\+\+\+)", text.lstrip("\ufeff")):
+        raise FullError("the settings at the top of a text can't be read")
+    at_the_top = FRONT_WORDS.sub(r"\1", front.group(1)).splitlines() if front else []
+    said = WHOLE_TAG.sub(" ", text[front.end() :] if front else text)
+    return [at_the_top, *LINKS.findall(said), *ODD.findall(said), *blanks(text), *parser.parts]
 
 
 def document(change: Change) -> None:
-    """Only the words and the plain shapes of a document may change."""
+    """Only the words and the plain shapes of a document may change. One that was taken away may be
+    missed by a page or a program that opens it by its name."""
+    if change.after is None:
+        raise FullError(f"a document was taken away: {change.path}")
     if PurePosixPath(change.path).suffix in PICTURES:
         return
-    before, after = (
-        machinery(text_of(blob)) if blob else None for blob in (change.before, change.after)
-    )
-    # A new page's settings came with it. A reader sees them, and nothing stood there before.
-    if (before or [None])[1:] != (after or [None])[1:] or (
-        before and after and before[0] != after[0]
-    ):
+    text = text_of(change.after)
+    if nobody_sees(text):
+        raise FullError(f"a text holds letters that nobody sees: {change.path}")
+    after = machinery(text)
+    if change.before is not None:
+        same = machinery(text_of(change.before)) == after
+    else:
+        same = after[1:] == [] and set(after[0]) <= {"title", "summary", "description"}
+    if not same:
         raise FullError(f"a setting, a link or a program changed in a text: {change.path}")
 
 
-def news(change: Change) -> None:
-    """In a What's new file that was there before, only sentences may change. A value of one word,
-    such as the kind of news or who sees it, is a setting."""
-    if change.before is None or change.after is None:
-        return
+def news_lines(blob: str, path: str) -> list[dict[str, Any]]:
+    """A What's new file's lines, each a flat map."""
     try:
-        before, after = (json.loads(text_of(blob)) for blob in (change.before, change.after))
+        data = json.loads(text_of(blob))
     except ValueError:
-        raise FullError(f"not JSON: {change.path}") from None
-    settings_of = [
-        [(keys, value) for keys, value in leaves(data) if value and " " not in str(value)]
-        for data in (before, after)
-    ]
-    if not same_words_shape(before, after) or settings_of[0] != settings_of[1]:
-        raise FullError(f"more than a sentence changed: {change.path}")
+        raise FullError(f"not JSON: {path}") from None
+    if not isinstance(data, list) or not all(
+        isinstance(line, dict) and all(isinstance(one, str) for one in line.values())
+        for line in data
+    ):
+        raise FullError(f"not a list of news: {path}")
+    return data
+
+
+def rest_of(line: dict[str, str]) -> dict[str, str]:
+    return {key: value for key, value in line.items() if key not in SENTENCES}
+
+
+def news(change: Change, base: str, folder: str) -> None:
+    """Only the sentences of a What's new file are words (`SENTENCES`). The rest, such as the kind
+    of news and who sees it, has to stay. In a new file, each line has to have exactly the rest of a
+    line that main already has."""
+    if change.after is None:
+        raise FullError(f"a What's new file was taken away: {change.path}")
+    after = news_lines(change.after, change.path)
+    if change.before is not None:
+        if not same_words_shape(news_lines(change.before, change.path), after, SENTENCES):
+            raise FullError(f"more than a sentence changed: {change.path}")
+        return
+    known: list[dict[str, str]] = []
+    for path in git("ls-tree", "-r", "-z", "--name-only", base, "--", folder).decode().split("\0"):
+        if WHATS_NEW_NAME.fullmatch(path.removeprefix(folder)):
+            known += map(rest_of, news_lines(f"{base}:{path}", path))
+    said = [value for line in after for key, value in line.items() if key in SENTENCES]
+    if (
+        not said
+        or not all(ONLY_WORDS.fullmatch(one) and not BLANK.search(one) for one in said)
+        or not all(rest_of(line) in known for line in after)
+    ):
+        raise FullError(f"more than sentences in a new What's new file: {change.path}")
 
 
 def bare(text: str) -> str:
@@ -589,15 +894,42 @@ def bare(text: str) -> str:
     return " ".join("".join(seen).split()).lower()
 
 
+def in_one_piece(text: str) -> str:
+    """The text with each table and each list as one paragraph, from the innermost out: a cell
+    belongs to its column's name, and an item to the one it stands under."""
+    while HELD.search(text):
+        text = HELD.sub(lambda held: f"\n\n{' '.join(BLOCKS.sub(' ', held[2]).split())}\n\n", text)
+    return text
+
+
+def unnumbered(text: str) -> str:
+    """The text without the numbers of its lists and headings, which change when a line is added.
+    Only a number that counts on from the one before is such a number: any other is a value."""
+    lines: list[str] = []
+    last: dict[str, int] = {}
+    for line in text.split("\n"):
+        found = re.match(r"([ \t>]*(?:#{1,6} )?)(\d{1,3})[.)][ \t]", line)
+        if found and int(found[2]) in (1, last.get(found[1], 0) + 1):
+            last[found[1]] = int(found[2])
+            line = found[1] + line[found.end() :]
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def paragraphs(text: str, between: str) -> list[str]:
     """A text's paragraphs without tags and marks; `between` stands where one was. Each comes with
-    what it belongs to: the headings over it, and the last line before it that ends in a colon."""
+    what it belongs to: the headings over it, a line in bold letters included, and the last line
+    before it that ends in a colon."""
     if front := FRONT.match(text):
         said = (
             f"{'# ' if name == 'title' else ''}{words}"
             for name, words in FRONT_WORDS.findall(front.group(1))
         )
         text = "\n\n".join(said) + "\n\n" + text[front.end() :]
+    text = unnumbered(text)
+    text = re.sub(r"\n\s*\n(?=[ \t]+\S)", "\n", text)  # what is set in belongs to what it follows
+    text = in_one_piece(text)
+    text = BOLD_LINE.sub(r"\n\n####### \1\n\n", BOLD_TAG.sub(r"\n\n####### \2\n\n", text))
     text = HEADING_LINE.sub(r"\n\n\1\n\n", UNDERLINED.sub(r"\n\n# \1\n\n", text))
     text = HEADING_TAG.sub(lambda tag: f"\n\n{'#' * int(tag.group(1) or 7)} ", text)
     text = ANY_TAG.sub(between, BLOCKS.sub("\n\n", text))
@@ -619,8 +951,7 @@ def leaves(data: Any, keys: str = "") -> Iterator[tuple[str, Any]]:
     """A word list's texts, each with the keys it stands under: `newPassword` is two words."""
     if isinstance(data, dict):
         for key, value in data.items():
-            words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|[_\-.]", " ", key)
-            yield from leaves(value, f"{keys} {words}")
+            yield from leaves(value, f"{keys} {KEY_WORDS.sub(' ', key)}")
     elif isinstance(data, list):
         for value in data:
             yield from leaves(value, keys)
@@ -629,29 +960,44 @@ def leaves(data: Any, keys: str = "") -> Iterator[tuple[str, Any]]:
 
 
 def parts(blob: str | None, path: str, between: str, *, whole: bool) -> list[str]:
-    """The pieces in which a text is compared. `whole` keeps a What's new file in one piece, so
-    its title and its text are seen together."""
+    """The pieces in which a text is compared. `whole` keeps a What's new file's sentences in one
+    piece, so its title and its text are seen together."""
     if blob is None:
         return []
     text = text_of(blob)
     if PurePosixPath(path).suffix != ".json":
         return paragraphs(text, between)
-    try:
-        found = [f"{keys} {value}" for keys, value in leaves(json.loads(text))]
-    except ValueError:
-        raise FullError(f"not JSON: {path}") from None
-    return [
-        " ".join(paragraphs(one, between)) for one in ([" ".join(found)] if whole else found)
-    ]
+    if whole:
+        said = (line[key] for line in news_lines(blob, path) for key in line if key in SENTENCES)
+        found = [" ".join(said)]
+    else:
+        try:
+            found = [f"{keys} {value}" for keys, value in leaves(json.loads(text))]
+        except ValueError:
+            raise FullError(f"not JSON: {path}") from None
+    return [" ".join(paragraphs(one, between)) for one in found]
+
+
+def looks(blob: str | None) -> list[str]:
+    """What can hide words or strike them out without changing one: a tag with an attribute, or one
+    that does it by itself."""
+    tags = ANY_TAG.findall(text_of(blob) if blob else "")
+    return [tag for tag in tags if "=" in tag or re.match(r"</?(s|small|sub|sup)\b", tag, re.I)]
 
 
 def words_changed(change: Change, *, whole: bool) -> Iterator[str]:
     """The whole paragraphs that a text lost or gained. When one only moved, everything between the
-    first and the last change, since either side of a move may be the one that matters. All of it
-    twice, because a tag can stand in the middle of a word or between two."""
+    first and the last change, since either side of a move may be the one that matters. When the
+    looks changed, every paragraph. All of it twice, because a tag can stand in the middle of a
+    word or between two."""
+    other_looks = looks(change.before) != looks(change.after)
     for between in ("", " "):
         before = parts(change.before, change.path, between, whole=whole)
         after = parts(change.after, change.path, between, whole=whole)
+        if other_looks:
+            yield from before
+            yield from after
+            continue
         matcher = SequenceMatcher(None, before, after, autojunk=False)
         apart = [one for one in matcher.get_opcodes() if one[0] != "equal"]
         lost = [one for _, a, b, _, _ in apart for one in before[a:b]]
@@ -665,19 +1011,29 @@ def words_changed(change: Change, *, whole: bool) -> Iterator[str]:
 
 def sensitive(change: Change, chosen: dict[str, Any], *, product: bool) -> None:
     if SENSITIVE_NAME.search(bare(change.path)) or any(
-        change.path == one or (one.endswith("/") and change.path.startswith(one))
-        for one in chosen["never_short"]
+        f"{change.path}/".startswith(f"{one.rstrip('/')}/") for one in chosen["never_short"]
     ):
         raise FullError(f"it needs more than a reader: {change.path}")
     path = PurePosixPath(change.path)
-    if FOR_AGENTS.fullmatch(path.name) or any(part.startswith(".") for part in path.parts):
+    if FOR_AGENTS.fullmatch(path.name) or any(
+        part.startswith(".") or part.lower() in AGENT_FOLDERS for part in path.parts
+    ):
         raise FullError(f"agents may obey it: {change.path}")
     if path.suffix in PICTURES:
         return
     for paragraph in words_changed(change, whole=is_whats_new(change.path, chosen)):
-        found = SENSITIVE_WORDS.search(paragraph) or (product and SIGN_IN_WORDS.search(paragraph))
+        if value := VALUES.search(paragraph):
+            raise FullError(f'a changed paragraph holds "{value.group(0)}": {change.path}')
+        found = (
+            SENSITIVE_WORDS.search(paragraph)
+            or OPERATING_WORDS.search(paragraph)
+            or (product and SIGN_IN_WORDS.search(paragraph))
+        )
         if found:
             raise FullError(f'a changed paragraph says "{found.group(0)}": {change.path}')
+        # Some letters of another alphabet look like ours, and no list of words would find them.
+        if any(one.isalpha() and "LATIN" not in unicodedata.name(one, "") for one in paragraph):
+            raise FullError(f"letters that the lists of words don't know: {change.path}")
 
 
 def is_document(path: str, chosen: dict[str, Any]) -> bool:
@@ -709,9 +1065,13 @@ def texts(base: str, head: str) -> tuple[list[Change], dict[str, Any]]:
                 raise FullError(f"the record of the reads was taken away: {path}")
             if not only_grew(record(at(base, path), path), record(at(head, path), path)):
                 raise FullError(f"a read on record was changed: {path}")
+            if any(
+                isinstance(entry, dict) and entry.get("full_tests", False) is not False
+                for entry in new_reads(base, head, path)
+            ):
+                raise FullError("a reader asks for the full tests")
         elif path == list_path:
-            if not set(listed(at(base, path))) <= set(listed(at(head, path))):
-                raise FullError(f"a test was taken off the list: {path}")
+            pass  # looked at below, with the tests that came along
         elif path.startswith(folder) and re.fullmatch(r"test_\w+\.py", PurePosixPath(path).name):
             tests.append(change)
         elif is_document(path, chosen):
@@ -719,10 +1079,14 @@ def texts(base: str, head: str) -> tuple[list[Change], dict[str, Any]]:
             sensitive(change, chosen, product=False)
             found.append(change)
         elif is_whats_new(path, chosen):
-            news(change)
+            news(change, base, chosen["whats_new"])
             sensitive(change, chosen, product=True)
             found.append(change)
-        elif any(path.startswith(one) for one in chosen["pages"]):
+        elif path in chosen["words"]:
+            word_list(change)
+            sensitive(change, chosen, product=True)
+            found.append(change)
+        elif path.endswith(".tsx") and any(path.startswith(one) for one in chosen["pages"]):
             page(change)
             sensitive(change, chosen, product=True)
             found.append(change)
@@ -730,11 +1094,14 @@ def texts(base: str, head: str) -> tuple[list[Change], dict[str, Any]]:
             raise FullError(f"not a text: {path}")
     if not found:
         raise FullError("no text changed")
-    on_list = set(listed(at(head, list_path)))
-    if not on_list:
+    before, now = (set(listed(at(commit, list_path))) for commit in (base, head))
+    if not before:
         raise FullError(f"there is no list of the tests that read texts: {list_path}")
-    for change in tests:
-        along(change, on_list)
+    came = {
+        name for change in tests for name in along(change, now, {one.path for one in found})
+    }
+    if now != before | came:
+        raise FullError(f"the list changed by more than the tests that came along: {list_path}")
     return found, chosen
 
 
@@ -749,8 +1116,9 @@ def counts(entry: Any) -> bool:
         when = datetime.fromisoformat(entry["read_at"])
     except ValueError:
         return False
-    writer = entry["written_by"].strip().lower()
-    return when.tzinfo is not None and entry["read_by"] in READERS and writer != entry["read_by"]
+    # By the letters alone, so a name written another way is still the same one.
+    writer, reader = (re.sub(r"[^a-z]", "", bare(entry[name])) for name in ("written_by", "read_by"))
+    return when.tzinfo is not None and entry["read_by"] in READERS and writer != reader
 
 
 def unread(found: list[Change], reads: list[Any]) -> list[str]:
@@ -766,6 +1134,11 @@ def unread(found: list[Change], reads: list[Any]) -> list[str]:
 # --- the commands -----------------------------------------------------------------------------------
 
 
+def one_line(text: str) -> str:
+    """A file's name may hold a line break, and what is printed goes into a workflow."""
+    return re.sub(r"[\x00-\x1f\x7f\x85\u2028\u2029]", "?", text)
+
+
 def decide(base: str, head: str) -> int:
     try:
         found, _ = texts(base, head)
@@ -773,8 +1146,7 @@ def decide(base: str, head: str) -> int:
     except Exception as why:  # whatever went wrong, the full tests run
         answer, reason = "false", str(why) or type(why).__name__
     print(f"short={answer}")
-    # A file's name may hold a line break, and this goes into a workflow's outputs.
-    print("reason=" + re.sub(r"[\x00-\x1f\x7f]", "?", reason))
+    print(f"reason={one_line(reason)}")
     return 0
 
 
@@ -782,14 +1154,14 @@ def read(base: str, head: str) -> int:
     try:
         found, chosen = texts(base, head)
     except GitError:
-        raise  # red: a text nobody has read could be behind it
-    except Exception as why:  # `decide` says "full" to exactly these
-        print(f"an ordinary change, which needs no read here: {why}")
+        raise  # red, as any other error is: a text nobody has read could be behind it
+    except FullError as why:  # the rule looked, and `decide` says "full"
+        print(f"an ordinary change, which needs no read here: {one_line(str(why))}")
         return 0
     path = chosen["reads"]
-    missing = unread(found, record(at(head, path), path)["reads"])
+    missing = unread(found, new_reads(base, head, path))
     for one in missing:
-        print(f"::error::nobody has read this text as it is now: {one}")
+        print(f"::error::nobody has read this text as it is now: {one_line(one)}")
     if missing:
         print(f"The technical writer reads it, or the design critic if the technical writer wrote "
               f"it, and adds the read to {path}.")
@@ -798,9 +1170,9 @@ def read(base: str, head: str) -> int:
     return 0
 
 
-def the_list(head: str) -> tuple[list[str], list[str]]:
+def the_list(base: str, head: str) -> tuple[list[str], list[str]]:
     """The tests on the project's list, and those of them that don't exist."""
-    names = listed(at(head, settings(head)["tests"]["list"]))
+    names = listed(at(head, settings(base)["tests"]["list"]))
     there: set[str] = set()
     for path in {name.partition("::")[0] for name in names}:
         text = at(head, path) if path.endswith(".py") and not path.startswith("-") else None
@@ -813,8 +1185,8 @@ def the_list(head: str) -> tuple[list[str], list[str]]:
     return names, [name for name in names if name not in there]
 
 
-def tests(head: str) -> int:
-    names, gone = the_list(head)
+def tests(base: str, head: str) -> int:
+    names, gone = the_list(base, head)
     for name in gone:
         print(f"::error::on the list of tests that read texts, but not there: {name}")
     if not names:
@@ -825,9 +1197,9 @@ def tests(head: str) -> int:
     return 0
 
 
-def ran(head: str, report: str) -> int:
+def ran(base: str, head: str, report: str) -> int:
     """A skipped test read nothing, so it counts as one that didn't run."""
-    names, _ = the_list(head)
+    names, _ = the_list(base, head)
     passed: set[str] = set()
     failed: set[str] = set()
     for case in ElementTree.parse(report).iter("testcase"):
@@ -847,8 +1219,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("decide", "read", "tests", "ran"):
         command = commands.add_parser(name)
         command.add_argument("--head", required=True)
-        if name in ("decide", "read"):
-            command.add_argument("--base", required=True)
+        command.add_argument("--base", required=True)
         if name == "ran":
             command.add_argument("report")
     args = parser.parse_args(argv)
@@ -858,8 +1229,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "read":
             return read(args.base, args.head)
         if args.command == "tests":
-            return tests(args.head)
-        return ran(args.head, args.report)
+            return tests(args.base, args.head)
+        return ran(args.base, args.head, args.report)
     except (FullError, SyntaxError, OSError, ElementTree.ParseError) as why:
         print(f"::error::{why}")
         return 1
