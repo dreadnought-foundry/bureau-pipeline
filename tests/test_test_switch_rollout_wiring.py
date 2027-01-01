@@ -15,13 +15,16 @@ STANDARDS = Path(__file__).resolve().parent.parent / "standards"
 NAME = "test-switch-rollout.md"
 POINTER = f"`standards/{NAME}`"
 STATES = ("Decided", "Planned", "Proposed", "Guidance")
+TABLE = "## What runs when"
 HEADINGS = (
-    "## What runs when",
+    "## Where it applies",
+    TABLE,
     "## Text changes",
     "## Practices",
     "## Switches",
     "## A release never blocks work",
     "## When something breaks after a release",
+    "## Not decided, not being built",
 )
 
 
@@ -61,7 +64,7 @@ def test_the_words_are_defined_before_the_first_section():
 
 
 def test_every_row_of_what_runs_when_opens_with_its_state():
-    rows = [line for line in section(read(NAME), HEADINGS[0]).splitlines()
+    rows = [line for line in section(read(NAME), TABLE).splitlines()
             if line.startswith("|")]
     assert rows[0] == "| When | What runs | State |"
     assert len(rows) > 2
