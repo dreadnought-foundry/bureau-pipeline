@@ -15563,10 +15563,14 @@ def flag_unlanded_work() -> None:
     the rest of the sweep continues (the DRE-2035 isolation discipline).
 
     THE READ DOOR (DRE-5847): in `BUREAU_READ=on` the lanes of every PR-less
-    branch's card come from ONE door `/cards` read (`_unlanded_door_lanes`),
+    branch's card come from the door's `/cards`, one question per
+    `bureau_read.CARDS_IDS_MAX` cards (`_unlanded_door_lanes`, DRE-15275),
     and a card the door could not answer is read from Linear exactly as
-    before, when its branch reaches the lane check. In `off` and `shadow`
-    nothing changes: one Linear lane read per stale branch, no new line.
+    before, when its branch reaches the lane check. A branch whose card the
+    door calls finished is left out before GitHub is asked about it
+    (DRE-15359); a line says how many were, and how many were asked about. In
+    `off` and `shadow` nothing changes: one Linear lane read per stale branch,
+    no new line.
 
     THE LATE LIST (DRE-7966). Those comments are the chase, once each; what
     comes after them is `hold_deadline`'s `unlanded-work-watchdog` due date.
@@ -15603,19 +15607,23 @@ def flag_unlanded_work() -> None:
     if branches is None:
         print("unlanded: branch listing unreadable — reporting nothing this sweep")
         return  # fail closed: a blip is not "this card has no branch"
+    sent: list[int] = []
     door_lanes = _unlanded_door_lanes(sorted({
         branch_card(b["name"]) for b in branches
         if b["name"] not in pr_refs and b.get("sha")
-    }))
+    }), sent)
     now = datetime.now(UTC)
     late: list[hold_deadline.LateHold] = []
     unread: list[str] = []
     from_linear: list[str] = []
     seen: dict[str, dict] = {}
+    spared: list[str] = []
+    asked: list[str] = []
     for branch in branches:
         try:
             found = _flag_one_unlanded_branch(branch, pr_refs, door_lanes, from_linear,
-                                              now=now, seen=seen)
+                                              now=now, seen=seen, spared=spared,
+                                              asked=asked)
         except Exception as e:  # noqa: BLE001 — isolate one branch, sweep the rest
             found = UNLANDED_UNREAD
             _write_failures.append(
@@ -15630,21 +15638,28 @@ def flag_unlanded_work() -> None:
         elif found == UNLANDED_UNREAD:
             unread.append(branch.get("name") or "")
     if bureau_read.mode() == "on":
-        print(f"unlanded: card lanes — {len(door_lanes)} from the door in one read, "
+        print(f"unlanded: card lanes — {len(door_lanes)} from the door in "
+              f"{'one read' if len(sent) == 1 else f'{len(sent)} reads'}, "
               f"{len(from_linear)} read from Linear (the door could not answer them)")
+        print(f"unlanded: branches — {len(spared)} left out, their card is finished; "
+              f"{len(asked)} asked about at GitHub")
     _flag_hand_built_idle(branches, pr_refs, late=late, unread=unread, now=now)
     _lift_unlanded_notices(branches, pr_refs, seen)
     hold_deadline.settle(UNLANDED_TAG, REPO_SLUG, late, complete=not unread, now=now)
 
 
-def _unlanded_door_lanes(cards: list[str]) -> dict[str, str]:
-    """`{identifier: lane}` for the unlanded watchdog's cards, from ONE door
-    `/cards` read (DRE-5847) — or `{}`, and every card's lane is then read
-    from Linear as it always was.
+def _unlanded_door_lanes(cards: list[str], sent: list[int] | None = None) -> dict[str, str]:
+    """`{identifier: lane}` for the unlanded watchdog's cards, from the door's
+    `/cards` (DRE-5847), at most `bureau_read.CARDS_IDS_MAX` of them a
+    question (DRE-15275). A card missing from the answer is read from Linear
+    as it always was. `sent` is given the number of cards in each question
+    really sent, and none for one the stopped door was spared.
 
-    `{}` in `off` and `shadow`, with no cards to ask about, and when the door
-    cannot answer whole: `/cards` is all-or-nothing, so UNKNOWN (a card it
-    does not hold included) and unavailable both mean "Linear, for these".
+    `{}` in `off` and `shadow` and with no cards to ask about. One question is
+    all-or-nothing, so UNKNOWN (a card the door does not hold included) and
+    unavailable both mean "Linear, for these" — for that question's cards
+    alone. After an answer that stops the door, the client sends no later
+    question and names each one it leaves to Linear.
     `linear-hold` is the exception (Stage 2 item 34): the fallback would
     spend the held bucket, so the phase raises BoardHeld and is skipped.
 
@@ -15663,19 +15678,23 @@ def _unlanded_door_lanes(cards: list[str]) -> dict[str, str]:
         # Linear read: it is named here (DRE-8796).
         bureau_read.note_fallback("cards", bureau_read.disabled_reason() or "unavailable")
         return {}
-    try:
-        read = _door_asked("unlanded-lanes", bureau_read.cards, cards, relations=False)
-    except bureau_read.ReadUnknown as e:
-        if e.skip:
-            _door_hold.append(e.reason)
-            raise BoardHeld(e.reason) from e
-        print(f"read-door: unlanded card lanes unknown ({e}) — the {len(cards)} "
-              "card(s) are read from Linear this pass")
-        return {}
     lanes: dict[str, str] = {}
-    for node in read.nodes:
-        lanes[node["identifier"]] = node["state"]["name"]
-        linear_ops.remember_comments(node.get("identifier"), node.get("comments"))
+    for start in range(0, len(cards), bureau_read.CARDS_IDS_MAX):
+        asked = cards[start:start + bureau_read.CARDS_IDS_MAX]
+        if sent is not None and bureau_read.enabled():
+            sent.append(len(asked))
+        try:
+            read = _door_asked("unlanded-lanes", bureau_read.cards, asked, relations=False)
+        except bureau_read.ReadUnknown as e:
+            if e.skip:
+                _door_hold.append(e.reason)
+                raise BoardHeld(e.reason) from e
+            print(f"read-door: unlanded card lanes unknown ({e}) — the {len(asked)} "
+                  "card(s) are read from Linear this pass")
+            continue
+        for node in read.nodes:
+            lanes[node["identifier"]] = node["state"]["name"]
+            linear_ops.remember_comments(node.get("identifier"), node.get("comments"))
     return lanes
 
 
@@ -15683,7 +15702,9 @@ def _flag_one_unlanded_branch(branch: dict, pr_refs,
                               door_lanes: dict[str, str] | None = None,
                               from_linear: list[str] | None = None, *,
                               now: datetime | None = None,
-                              seen: dict[str, dict] | None = None
+                              seen: dict[str, dict] | None = None,
+                              spared: list[str] | None = None,
+                              asked: list[str] | None = None
                               ) -> hold_deadline.LateHold | str | None:
     """Evaluate ONE card branch and report it if no PR was ever opened.
 
@@ -15692,6 +15713,12 @@ def _flag_one_unlanded_branch(branch: dict, pr_refs,
     re-test read for the branch — `{"pr": <n>}` when `commits/{sha}/pulls`
     names a pull request, `{"ahead": <n>}` off the compare — for
     `_lift_unlanded_notices` (DRE-9273); an unread answer records nothing.
+
+    A card `door_lanes` calls finished answers None before GitHub is asked
+    anything (DRE-15359): its branch is never reported, and its notices are
+    never lifted, so the answers would change nothing. A card the door could
+    not name is asked about as before. `spared` gets the name of each branch
+    left out that way, `asked` of each one GitHub is asked about.
 
     Returns what it found (DRE-7966): a `hold_deadline.LateHold` waiting on
     `a pull request from <branch>` when the branch is late — its clock is the
@@ -15721,6 +15748,12 @@ def _flag_one_unlanded_branch(branch: dict, pr_refs,
         return None  # the proof dispatcher's branch, and the hold says why
     if name in pr_refs or not sha:
         return None  # a PR exists (any state) — every other backstop applies
+    if (door_lanes or {}).get(branch_card(name)) in structural_repair.TERMINAL_STATES:
+        if spared is not None:
+            spared.append(name)
+        return None  # never reported, so no answer of GitHub's matters (DRE-15359)
+    if asked is not None:
+        asked.append(name)
     pulls = _gh_as_reader("api", f"repos/{REPO}/commits/{sha}/pulls",
                           "--jq", "[.[].number]")
     if not pulls:
@@ -17466,7 +17499,9 @@ def merge_slot_holder() -> dict:
     as a dict. `holder` is `none`, `unreadable` or the holder's number; a
     held answer carries `head`, `claimed`, `generation`, and `stale` when
     stale or `staleness` when that could not be read. A run that fails, or
-    answers anything else, is `{"holder": "unreadable"}` — never a free slot.
+    answers anything else, is `unreadable` — never a free slot. `unreadable`
+    carries its `reason` (DRE-15269): the script's own, or how its run ended,
+    and never a word of what a failed run wrote.
 
     It reads under the sweep's read token when the job set one, as every
     other read of the sweep does (`_gh_as_reader`)."""
@@ -17477,29 +17512,35 @@ def merge_slot_holder() -> dict:
             capture_output=True, text=True, check=False, timeout=300,
             env={**os.environ, "GH_TOKEN": read_token} if read_token else None,
         )
-    except (OSError, subprocess.SubprocessError):
-        return {"holder": "unreadable"}
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"holder": "unreadable",
+                "reason": f"the slot script did not finish: {type(e).__name__}"}
     answer: dict = {}
     for line in (done.stdout or "").splitlines():
         key, sep, value = line.partition("=")
         if sep and key.strip() and key.strip() not in answer:
             answer[key.strip()] = value.strip()
     holder = answer.get("holder", "")
-    if done.returncode != 0 or not (holder in ("none", "unreadable")
-                                    or holder.isdigit()):
-        return {"holder": "unreadable"}
+    if done.returncode != 0:
+        return {"holder": "unreadable",
+                "reason": f"the slot script ended with exit {done.returncode}"}
+    if not (holder in ("none", "unreadable") or holder.isdigit()):
+        return {"holder": "unreadable",
+                "reason": "the slot script gave an unknown answer"}
     return answer
 
 
 def _merge_slot_says(answer: dict) -> str:
     """The holder answer as the summary line reads it."""
     holder = answer.get("holder")
+    if holder == "unreadable" and answer.get("reason"):
+        return f"holder=unreadable ({answer['reason']})"
     if holder in ("none", "unreadable"):
         return f"holder={holder}"
     if answer.get("stale"):
         return f"holder=#{holder} stale ({answer['stale']})"
     if answer.get("staleness"):
-        return f"holder=#{holder} staleness unreadable"
+        return f"holder=#{holder} staleness {answer['staleness']}"
     return f"holder=#{holder} fresh"
 
 
