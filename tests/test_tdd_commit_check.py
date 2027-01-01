@@ -1751,7 +1751,7 @@ VALUE = 1
 # GENERATED REGION: do not hand-edit. Edit config/repo-map.json, then run
 # `python3 scripts/sync_fallback_map.py` to regenerate it.
 # --- BEGIN generated repo mirror (from config/repo-map.json) ---
-_FALLBACK = {
+_FALLBACK_REPO_MAP = {
     "bureau-pipeline": "dreadnought-foundry/bureau-pipeline",
 }
 # --- END generated repo mirror ---
@@ -1862,7 +1862,7 @@ class GeneratedRegionChangeTest(unittest.TestCase):
         self.assertFalse(
             check_tdd_commits.is_generated_region_change(
                 MIRROR, _PY_GENERATED,
-                _PY_GENERATED.replace("_FALLBACK = {", "def ("),
+                _PY_GENERATED.replace("_FALLBACK_REPO_MAP = {", "def ("),
             )
         )
 

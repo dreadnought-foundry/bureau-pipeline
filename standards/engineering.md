@@ -39,10 +39,13 @@ is the floor. Every rule here exists because its violation shipped a bug.
   floor it started under — one test commit strictly before the first code
   commit — until it merges the default branch in or rebases. Docs-only and
   ops-only commits are not code commits and need nothing, and neither is a
-  `.py` change that is docstrings alone, nor one confined to a
-  GENERATED region — every differing line strictly between a `BEGIN generated`
-  and an `END generated` marker, markers untouched (DRE-3896). That last one is
-  safe only because the region's content is proved elsewhere: `python3
+  `.py` change that is docstrings alone, nor one confined to the entries of a
+  GENERATED list — a file holds one region, between its one `BEGIN generated`
+  and its one `END generated` marker line, and only the entry lines of the list
+  a generator writes there may differ. The markers, the list's opening line, its
+  closing brace and every comment in the region are compared line for line
+  (DRE-3896, DRE-15530). That last one is safe only because the region's
+  content is proved elsewhere: `python3
   scripts/sync_fallback_map.py --check` goes red in CI when a generated region
   does not match its canonical render, so code cannot hide in one. The proof is
   the condition, not a claim about it — the exemption applies **only to the
@@ -50,8 +53,9 @@ is the floor. Every rule here exists because its violation shipped a bug.
   `check_tdd_commits.py`'s `_GENERATED_REGION_PROOFS`; writing those markers
   into any other file buys nothing, because otherwise one reviewed commit
   adding two comment lines would give any file a permanent untested edit
-  channel. A path with no proving generator, a line outside the region, an
-  edited marker, a region with no END, or source that will not parse stays
+  channel. A path with no proving generator, a line outside the region, a
+  marker edited together with an entry, a region with no END, a region that
+  holds anything but the generated literal, or source that will not parse stays
   code. A static design record — a
   `.html`/`.md`/`.png`/`.jpg`/`.jpeg`/`.svg`/`.pen`/`.json` file under
   `console/design/` or a root `design/` — counts as docs; `.css` and source
