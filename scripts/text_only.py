@@ -31,13 +31,16 @@ can't be read included, is live, and off until `on_while_live` is `true`.
 
 WHAT IS TEXT
   * A document, a drawing or a picture in a named folder, of a named kind. Its links, its settings
-    at the top, what stands in braces, each mark that isn't a writer's, and every tag and attribute
-    that isn't on the lists of plain ones have to stay as they were (`machinery`), with the words
-    inside them. A tag that isn't whole gets the full tests. So does a new page with a link in it,
-    and a page that was taken away. A file that agents obey, such as CLAUDE.md, is no text. An
-    example of code inside a document is words like the rest of it.
-  * A What's new file named for its card: its sentences (`SENTENCES`). All else in a new line, such
-    as the kind of news and who sees it, has to be the same as in one line that main has.
+    at the top, its code and what stands in braces have to stay as they were (`machinery`). So does
+    each line that holds any mark but a writer's, or begins in a way that a site builder may run
+    (`more_than_words`), each tag that isn't on the list of plain ones, with the words inside it,
+    and every attribute. Only a writer's own tags may come and go (`WRITERS_TAGS`), and in a drawing
+    the shapes. A tag that isn't whole gets the full tests. So does a new page with a link, code or
+    a class in it, and a page that was taken away or emptied. A file that agents obey, such as
+    CLAUDE.md, is no text.
+  * A What's new file named for its card: its sentences (`SENTENCES`), none of them empty. All else
+    in a new line, such as its keys, the kind of news and who sees it, has to be the same as in one
+    line that main has.
   * The record of the reads, when entries were only added at its end.
   * A page, when the program around its words is the same before and after (`skeleton`). The words
     in an expression, on a link or a button, and in a part of the project's own are left in the
@@ -45,7 +48,7 @@ WHAT IS TEXT
   * A word list, when its keys and blanks are the same. Any other data file is an ordinary change,
     also one that lies beside the pages.
   * On a page, in a word list and in a What's new line, a text may change only when it holds letters,
-    a writer's marks and blanks, before and after (`ONLY_WORDS`).
+    a writer's marks and blanks, before and after (`ONLY_WORDS`). None may be emptied or filled.
   * A test that comes along and only looks for words in the change's own texts (`only_looks`).
     Nobody reviews it, so any other code in it, and any other line on the list, is an ordinary
     change. So are tests alone.
@@ -63,7 +66,7 @@ changed letter needs a new read. It has to come with the change, not from an ear
      "written_by": "designer", "read_at": "2026-12-31T19:00:00-08:00", "card": "DRE-1"}
 
 An entry that names the same writer and reader doesn't count: the design critic reads the technical
-writer's texts. Whether the names are true is for the project to check. A reader who finds
+writer's texts. Each project decides how it checks the names. A reader who finds
 more than words adds an entry with `"full_tests": true`, and the full tests run.
 
     text_only.py decide --base SHA --head SHA        prints short=true|false and reason=…; exit 0
@@ -204,8 +207,12 @@ UNDERLINED = re.compile(r"^(?=.*\w)(.+)\n(?:=+|-+)[ \t]*$", re.M)
 HEADING_LINE = re.compile(r"^ {0,3}(#{1,6} .*)$", re.M)
 #: A page's settings at its top, and those of them that people read.
 FRONT = re.compile(r"\A---\n(.*?)\n---[ \t]*$", re.S | re.M)
+#: In whole quotes or in none, and no word that such settings take for something else than text.
+_SAID = r"\w[^{}\[\]<>#&*|:\\\n"
 FRONT_WORDS = re.compile(
-    r"^(title|summary|description):([ \t]+[\"']?\w[^{}\[\]<>#&*|:\\]*)$", re.M
+    rf"^(title|summary|description):( +(?:\"{_SAID}\"]*\"|'{_SAID}']*'"
+    rf"|(?!(?i:yes|no|y|n|true|false|on|off|null)[ \t]*$){_SAID}]*))[ \t]*$",
+    re.M,
 )
 ANY_TAG = re.compile(r"</?[A-Za-z!][^<>]*>")
 #: A Markdown link's target, and the marks that can stand in the middle of a word.
@@ -218,13 +225,27 @@ LINKS = re.compile(
     r"|\[[^\[\]]*\]|\S*[/@]\S*|\S*\w[.:]\w\S*",
     re.M,
 )
-#: What else can be more than words in a document: a line that some site builders run, words struck
-#: out, and every mark that isn't a writer's. Each has to stay, in its order.
-ODD = re.compile(
-    r"^[ \t]*(?:import|export)\b.*$|^[ \t]*(?::::|!!!|\?\?\?|%%|\$\$).*$|~+[^~]*~+"
-    r"|&(?!\s)\S*|[~@$%^=+\\\[\]{}]",
-    re.M,
+#: A letter written as `&…;`, words struck out, and code inside a line. Each has to stay, in its
+#: order.
+ODD = re.compile(r"&#?\w+;\S*|~+[^~]*~+|(`+)[^`]*\1")
+#: The line over or under an example of code.
+FENCE = re.compile(r"(`{3,}|~{3,})")
+#: How a line of a document begins when it holds only words: quoted, in a list, a heading, a row.
+LINE_START = re.compile(r"(?:[ \t>|]|[-*+][ \t]|\d{1,3}[.)][ \t]|#{1,6}[ \t])*")
+#: What may come next: a letter, a writer's mark, or any sign that isn't ASCII, such as a picture.
+#: A line that begins in another way may be one that a site builder runs, such as `@include`.
+BEGINS = re.compile(r"$|[\w'\"(*_`&\[]|!\[|[^\x00-\x7f]")
+RUNS = re.compile(r"(?:import|export)\b")
+#: A line across the page, under a heading or in a table's head.
+RULER = re.compile(r"[ \t>|:*_=-]*")
+#: Every ASCII mark that isn't a writer's, wherever it stands, and a writer's mark that isn't where
+#: a writer puts it.
+NOT_A_WRITERS = re.compile(
+    r"[$%+/<=>@#\[\\\]^`{}~]|[.!?;](?=\w)|:(?![\s)*_\"'’”|]|$)|\S&|&\S|\(\(|\)\)|\|\|"
 )
+#: Marks between which a site builder may run, hide or change what stands there. So do two lines of
+#: nothing but other marks (`more_than_words`).
+AROUND = (("<%", "%>"), ("<<", ">>"))
 #: Each `<` that begins more than words has to begin one of these, whole: a tag whose values hold no
 #: other, a comment, the line at the top of a file, or an address. Else nobody can say where it ends.
 _VALUE = r"\"[^\"<>\n]*\"|'[^'<>\n]*'|[^\s\"'<>=`]+"
@@ -234,13 +255,18 @@ WHOLE_TAG = re.compile(
     re.I,
 )
 ADDRESS_TAG = re.compile(r"<(?:[a-z][a-z0-9+.-]*:|[^\s<>@/]+@)[^\s<>]*>", re.I)
-#: Tags that only hold or arrange words and shapes, and attributes that do nothing. What isn't
-#: here counts as a program: a list of the dangerous ones would miss the next one.
+#: Tags that only hold or arrange words and shapes, and attributes that do nothing by themselves.
+#: What isn't here counts as a program: a list of the dangerous ones would miss the next one.
 PLAIN_TAGS = frozenset(
-    """p li ul ol dl dt dd h1 h2 h3 h4 h5 h6 strong em b i u s small sub sup br hr span div section
+    """p li ul ol dl dt dd h1 h2 h3 h4 h5 h6 strong em b i u small sub sup br hr span div section
     article header footer main nav aside figure figcaption table caption colgroup col thead tbody
-    tfoot tr th td blockquote code pre kbd html body mark svg g path rect circle ellipse line
+    tfoot tr th td blockquote html body mark svg g path rect circle ellipse line
     polyline polygon text tspan""".split()
+)
+#: Those that a writer may add to a document or take away. Any other plain tag has to stay, since it
+#: arranges or hides what stands around it. A drawing's shapes may change.
+WRITERS_TAGS = frozenset(
+    "p li ul ol dt dd h1 h2 h3 h4 h5 h6 strong em b i u br tr th td blockquote".split()
 )
 #: Tags that hold nothing, so nothing closes them.
 VOID = frozenset("br hr img input col meta link area base embed source track wbr".split())
@@ -250,14 +276,25 @@ PLAIN_ATTRIBUTES = frozenset(
     stroke-linecap stroke-linejoin stroke-dasharray stroke-opacity font-size font-family font-weight
     text-anchor dominant-baseline opacity transform xmlns""".split()
 )
+#: Those that a script or a style can look for, or that turn the words around. They have to stay in a
+#: drawing too, where the others are its shapes. In any other document every attribute has to stay.
+LOOKED_FOR = frozenset({"class", "lang", "dir", "xmlns"})
+DRAWING = "http://www.w3.org/2000/svg"
 #: Words on a page, in a word list or in a What's new line that may change: letters, a writer's
 #: marks and whole `{blanks}`. Any other mark may mean something to a program, so a text that holds
 #: one has to stay. A dot inside a word may be an address.
 ONLY_WORDS = re.compile(
-    r"(?:[^\W\d_]|\s|[,;!?¿¡'\"’‘“”()–—…-]|\.(?!\w)|:(?=\s|$)|\{[A-Za-z]\w*\}"
-    r"|&(?:apos|quot|[lr][sd]quo|nbsp|[nm]dash|hellip);)*"
+    r"(?:[^\W\d_]|[ \t\n\u00a0\u2009\u202f]|[,;!?¿¡'\"’‘“”()–—…-]|\.(?!\w)|:(?=\s|$)"
+    r"|\{[A-Za-z]\w*\}|&(?:apos|quot|[lr][sd]quo|nbsp|[nm]dash|hellip);)*"
 )
 BLANK = re.compile(r"\{\w+\}")
+#: In some word lists an apostrophe makes a blank after it plain text, so that people see `{name}`.
+QUOTED_BLANK = re.compile(r"(?:'|&apos;)\{")
+BLANKS_AND_QUOTES = re.compile(r"\{\w+\}|'|&apos;")
+#: One word in small letters may be a setting, such as `strict`, and these letters write a date.
+NOT_A_LABEL = re.compile(
+    r"\s*[a-z]+(?:-[a-z]+)*\s*|(?s:.*)(?<!['’\w])(?:d{1,4}|E{1,5}|M{1,5}|y{1,4}|[Hhms]{1,2})\b(?s:.*)"
+)
 #: Where a key's words part, and last words of keys that hold no words for people.
 KEY_WORDS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[_\-.]")
 NO_WORDS = [
@@ -307,9 +344,22 @@ def text_of(blob: str) -> str:
     return text
 
 
+def has_words(text: str) -> bool:
+    """Whether a letter is left to read, outside the blanks."""
+    return any(one.isalpha() for one in BLANK.sub("", html.unescape(text)))
+
+
+def no_key_twice(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Programs don't agree on which of two counts, and only one would be looked at here."""
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise FullError("a key stands twice in a list")
+    return dict(pairs)
+
+
 def at(commit: str, path: str) -> str | None:
-    """A file's text at a commit, or None when it isn't there. A git that fails is an error."""
-    if not git("ls-tree", "-z", commit, "--", path):
+    """A file's text at a commit, or None when it isn't there. A git that fails is an error. The
+    path counts from the top of the project, wherever the command runs."""
+    if not git("ls-tree", "--full-tree", "-z", commit, "--", path):
         return None
     return text_of(f"{commit}:{path}")
 
@@ -317,7 +367,7 @@ def at(commit: str, path: str) -> str | None:
 def changes(base: str, head: str) -> list[Change]:
     """What differs between two commits. A moved file is there under both names. Anything but a
     plain file, such as a link or a program, is no text."""
-    how = ("--raw", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none")
+    how = ("--raw", "-z", "--no-abbrev", "--no-renames", "--no-relative", "--ignore-submodules=none")
     fields = git("diff", *how, base, head).split(b"\0")
     found = []
     for about, name in zip(fields[0::2], fields[1::2], strict=False):
@@ -411,7 +461,7 @@ ROOT = re.compile(
 #: Elements that show their words and do nothing else with them. An `<option>` sends its words to
 #: the program, a part of the project's own can do anything, and the words on a link or a button say
 #: what it does.
-HOLDS_WORDS = (PLAIN_TAGS - {"code", "pre"}) | {""}
+HOLDS_WORDS = PLAIN_TAGS | {""}
 TAG = re.compile(r"</?([A-Za-z][\w.]*)?")
 #: Plain elements that only hold words, which a writer may add or take away.
 BARE = frozenset({"<p>", "<li>", "<strong>", "<em>"})
@@ -466,24 +516,25 @@ def element(text: str, start: int, *, free: bool) -> tuple[str, int]:
     braces stays as it is, words included, and so does a text that is more than words
     (`ONLY_WORDS`). `free` says that every element around this one only shows its words
     (`HOLDS_WORDS`): inside any other, all stays. A plain element that holds only words leaves
-    nothing."""
+    nothing, and any other one says whether it holds words: none may be emptied or filled."""
     name, opening, here = tag_at(text, start)
     shows = free and name in HOLDS_WORDS
     if opening.startswith("</"):
         raise FullError("a page's tags don't match")
     if opening.endswith("/>") or name in EMPTY:
         return opening, here
-    inside = ""
+    inside, holds = "", False
     while here < len(text):
         if text.startswith("</", here):
             closed, closing, here = tag_at(text, here)
             if closed != name:
                 raise FullError("a page's tags don't match")
-            gone = free and opening in BARE and not inside
-            return ("" if gone else opening + inside + closing), here
+            gone = free and opening in BARE and not inside and holds
+            return ("" if gone else opening + "\1" * holds + inside + closing), here
         if text[here] == "<":
             part, here = element(text, here, free=shows)
             inside += part
+            holds = holds or not part
         elif text[here] == "{":
             end = braced(text, here)
             inside += text[here:end]
@@ -493,7 +544,10 @@ def element(text: str, start: int, *, free: bool) -> tuple[str, int]:
         else:
             words = re.compile(r"[^<>{}]+").match(text, here)
             assert words is not None
-            inside += "" if shows and ONLY_WORDS.fullmatch(words[0]) else words[0]
+            if shows and ONLY_WORDS.fullmatch(words[0]):
+                holds = holds or has_words(words[0])
+            else:
+                inside += words[0]
             here = words.end()
     raise FullError("a page's tags don't match")
 
@@ -537,9 +591,24 @@ def is_words(key: str, sentences: frozenset[str] | None) -> bool:
     return KEY_WORDS.sub(" ", key).lower().split()[-1:] not in NO_WORDS
 
 
+def same_but_words(before: str, after: str) -> bool:
+    """Whether a text of a word list only changed its words. It held some before and after, and
+    nothing else than words, blanks and a writer's marks (`ONLY_WORDS`), and neither looks like a
+    setting (`NOT_A_LABEL`). The blanks stay, with each apostrophe around them, and so does the
+    space at its ends, where a program may join it."""
+    both = (before, after)
+    ends = [(one[: len(one) - len(one.lstrip())], one[len(one.rstrip()) :]) for one in both]
+    blanks_in = [BLANKS_AND_QUOTES.findall(one) if BLANK.search(one) else [] for one in both]
+    return (
+        all(ONLY_WORDS.fullmatch(one) and has_words(one) for one in both)
+        and not any(QUOTED_BLANK.search(one) or NOT_A_LABEL.fullmatch(one) for one in both)
+        and ends[0] == ends[1]
+        and blanks_in[0] == blanks_in[1]
+    )
+
+
 def same_words_shape(before: Any, after: Any, sentences: frozenset[str] | None = None) -> bool:
-    """Whether two word lists differ only in words: the same keys and blanks, and no other mark in
-    a text that changed (`ONLY_WORDS`)."""
+    """Whether two word lists differ only in words (`same_but_words`), with the same keys."""
     if json.dumps(before) == json.dumps(after):  # `==` takes `true` for 1
         return True
     if isinstance(before, dict) and isinstance(after, dict):
@@ -553,9 +622,7 @@ def same_words_shape(before: Any, after: Any, sentences: frozenset[str] | None =
             same_words_shape(*both, sentences) for both in zip(before, after, strict=True)
         )
     if isinstance(before, str) and isinstance(after, str):
-        return all(ONLY_WORDS.fullmatch(one) for one in (before, after)) and (
-            BLANK.findall(before) == BLANK.findall(after)
-        )
+        return same_but_words(before, after)
     return False
 
 
@@ -567,7 +634,9 @@ def both_sides(change: Change) -> tuple[str, str]:
 
 def word_list(change: Change) -> None:
     try:
-        before, after = map(json.loads, both_sides(change))
+        before, after = (
+            json.loads(one, object_pairs_hook=no_key_twice) for one in both_sides(change)
+        )
     except ValueError:
         raise FullError(f"not JSON: {change.path}") from None
     if not same_words_shape(before, after):
@@ -732,12 +801,17 @@ def new_reads(base: str, head: str, path: str) -> list[Any]:
 
 class Machinery(HTMLParser):
     """Every part of a text that does more than hold words: see PLAIN_TAGS. All that stands inside
-    such a part belongs to it, words included: the words of a link, a title or a hidden part."""
+    such a part belongs to it, words included: the words of a link, a title or a hidden part.
+    `looks` is what has to stay of the plain tags: their attributes (`LOOKED_FOR`), those that no
+    writer adds (`WRITERS_TAGS`), and each that is empty or has no beginning or end."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, drawing: bool) -> None:
         super().__init__(convert_charrefs=False)  # so a `<` in the words is one in the file
+        self.drawing = drawing
+        self.looks: list[tuple[str, str, str | None]] = []
         self.parts: list[object] = []
         self.open: list[tuple[str, bool]] = []  # the tags around this place, and which aren't plain
+        self.empty: list[bool] = []  # for each of them, whether it has held no words so far
 
     def inside(self) -> bool:
         return any(odd for _, odd in self.open)
@@ -750,21 +824,41 @@ class Machinery(HTMLParser):
             or (name != "xmlns" and re.search(r"[:\\]|url", value or "", re.I))
         ]
         plain = tag in PLAIN_TAGS and not odd
+        self.looks += [
+            (tag, name, value) for name, value in attrs if name in LOOKED_FOR or not self.drawing
+        ]
+        if not self.drawing and tag not in WRITERS_TAGS:
+            self.looks.append((tag, "begins", None))
         if not plain or self.inside():
             self.parts.append((tag, attrs))
         if tag not in VOID:
             self.open.append((tag, not plain))
+            self.empty.append(True)
 
     def handle_endtag(self, tag: str) -> None:
         if tag not in PLAIN_TAGS or self.inside():
             self.parts.append(f"/{tag}")
         names = [name for name, _ in self.open]
-        if tag in names:
-            del self.open[len(names) - 1 - names[::-1].index(tag) :]
+        if tag not in names:
+            self.looks.append((tag, "ends nothing", None))
+            return
+        last = len(names) - 1 - names[::-1].index(tag)
+        self.looks += [(name, "has no end", None) for name in names[last + 1 :]]
+        if self.empty[last] and (not self.drawing or tag in ("text", "tspan")):
+            self.looks.append((tag, "is empty", None))
+        if not self.drawing and tag not in WRITERS_TAGS:
+            self.looks.append((tag, "ends", None))
+        del self.open[last:], self.empty[last:]
+
+    def close(self) -> None:
+        super().close()
+        self.looks += [(name, "has no end", None) for name, _ in self.open]
 
     def handle_data(self, data: str) -> None:
         if self.inside() or "<" in data:
             self.parts.append(data)
+        if has_words(data):
+            self.empty = [False] * len(self.empty)
 
     def handle_decl(self, decl: str) -> None:
         if decl.lower() != "doctype html":
@@ -809,37 +903,125 @@ def nobody_sees(text: str) -> bool:
     )
 
 
-def machinery(text: str) -> list[Any]:
-    """A document's settings and links, and what in it isn't plain words or shapes, in order."""
+def enclosed(text: str) -> list[str]:
+    """What stands between the marks of `AROUND`, from the first to the last, over every line. A
+    beginning without an end takes the rest with it."""
+    found = []
+    for begins, ends in AROUND:
+        first, last = text.find(begins), text.rfind(ends)
+        if first >= 0:
+            found.append(text[first : last if last > first else len(text)])
+    return found
+
+
+def after_start(line: str) -> str:
+    return LINE_START.sub("", line, count=1) if LINE_START.match(line) else line
+
+
+def without_code(text: str) -> tuple[str, list[str]]:
+    """A Markdown document without its examples of code, and each of their lines. Somebody may run
+    an example, and some site builders do. One between two fences that isn't closed goes on to the
+    end. One that is only set in stands after an empty line, and not in a list."""
+    words, code, fence = [], [], ""
+    in_a_list, before, set_in = False, "", False
+    for line in text.split("\n"):
+        found = FENCE.match(after_start(line))
+        if line.strip():
+            deep = re.match(r" {4}| {0,3}\t", line) is not None
+            set_in = deep and not in_a_list and (set_in or not before.strip())
+            in_a_list = re.match(r"\s*(?:[-*+]|\d{1,3}[.)])\s", line) is not None or (
+                in_a_list and line[0] in " \t"
+            )
+        before = line
+        if not fence and not found:
+            words.append("" if set_in else line)
+            code += [line] if set_in and line.strip() else []
+            continue
+        words.append("")
+        code.append(line)
+        if not fence and found:
+            fence = found[1]
+        elif found and found[1].startswith(fence) and not after_start(line)[found.end() :].strip():
+            fence = ""
+    return "\n".join(words), code
+
+
+def more_than_words(text: str) -> list[str]:
+    """The lines of a document that hold anything but words and a writer's marks, each whole. Its
+    links and its letters written as `&…;` are kept by themselves, so they don't count here. Two
+    lines of nothing but other marks keep all that stands between the first and the last of them."""
+
+    def space(found: re.Match[str]) -> str:
+        return re.sub(r"[^\n]", " ", found[0])
+
+    kept, marks = [], []
+    lines = text.split("\n")
+    rest = ODD.sub(space, LINKS.sub(space, text)).split("\n")
+    for here, (line, words) in enumerate(zip(lines, rest, strict=True)):
+        alone = "=" in line and (here == 0 or not lines[here - 1].strip())  # under no heading
+        if RULER.fullmatch(line) and "::" not in line and not alone:
+            continue
+        begins = after_start(line)
+        if (
+            not BEGINS.match(begins)
+            or RUNS.match(begins)
+            or NOT_A_WRITERS.search(after_start(words))
+        ):
+            kept.append(line.strip())
+            if not re.search(r"\w", line):
+                marks.append(here)
+    return kept + (lines[marks[0] : marks[-1]] if marks else [])
+
+
+def machinery(text: str, kind: str = ".md") -> list[Any]:
+    """A document's settings, the attributes that have to stay, its links, and what in it isn't
+    plain words or shapes, in order."""
     without = ADDRESS_TAG.sub(" ", text)
     if re.search(r"<[A-Za-z/!?]", WHOLE_TAG.sub(" ", without)):
         raise FullError("a tag in a text isn't whole")
-    parser = Machinery()
+    parser = Machinery(drawing=kind == ".svg")
     parser.feed(without)
     parser.close()
     front = FRONT.match(text)
     if not front and re.match(r"\s*(---|\+\+\+)", text.lstrip("\ufeff")):
         raise FullError("the settings at the top of a text can't be read")
     at_the_top = FRONT_WORDS.sub(r"\1", front.group(1)).splitlines() if front else []
-    said = WHOLE_TAG.sub(" ", text[front.end() :] if front else text)
-    return [at_the_top, *LINKS.findall(said), *ODD.findall(said), *blanks(text), *parser.parts]
+    said = said_in(text)
+    said, code = without_code(said) if kind == ".md" else (said, [])
+    marks = [*LINKS.findall(said), *(one[0] for one in ODD.finditer(said)), *more_than_words(said)]
+    return [at_the_top, parser.looks, *code, *marks, *blanks(text), *enclosed(text), *parser.parts]
+
+
+def said_in(text: str) -> str:
+    """A document without its tags and the settings at its top."""
+    front = FRONT.match(text)
+    return WHOLE_TAG.sub(" ", text[front.end() :] if front else text)
 
 
 def document(change: Change) -> None:
-    """Only the words and the plain shapes of a document may change. One that was taken away may be
-    missed by a page or a program that opens it by its name."""
+    """Only the words and the plain shapes of a document may change. One that was taken away or
+    emptied may be missed by a page or a program that opens it by its name. Nothing that a script
+    or a style can look for may come with a new one."""
     if change.after is None:
         raise FullError(f"a document was taken away: {change.path}")
-    if PurePosixPath(change.path).suffix in PICTURES:
+    kind = PurePosixPath(change.path).suffix
+    if kind in PICTURES:
         return
     text = text_of(change.after)
     if nobody_sees(text):
         raise FullError(f"a text holds letters that nobody sees: {change.path}")
-    after = machinery(text)
+    if kind != ".svg" and not has_words(said_in(text)):
+        raise FullError(f"a document without words: {change.path}")
+    after = machinery(text, kind)
     if change.before is not None:
-        same = machinery(text_of(change.before)) == after
+        same = machinery(text_of(change.before), kind) == after
     else:
-        same = after[1:] == [] and set(after[0]) <= {"title", "summary", "description"}
+        same = (
+            after[2:] == []
+            and all(name != "class" for _, name, _ in after[1])
+            and all(value == DRAWING for _, name, value in after[1] if name == "xmlns")
+            and set(after[0]) <= {"title", "summary", "description"}
+        )
     if not same:
         raise FullError(f"a setting, a link or a program changed in a text: {change.path}")
 
@@ -847,7 +1029,7 @@ def document(change: Change) -> None:
 def news_lines(blob: str, path: str) -> list[dict[str, Any]]:
     """A What's new file's lines, each a flat map."""
     try:
-        data = json.loads(text_of(blob))
+        data = json.loads(text_of(blob), object_pairs_hook=no_key_twice)
     except ValueError:
         raise FullError(f"not JSON: {path}") from None
     if not isinstance(data, list) or not all(
@@ -858,14 +1040,15 @@ def news_lines(blob: str, path: str) -> list[dict[str, Any]]:
     return data
 
 
-def rest_of(line: dict[str, str]) -> dict[str, str]:
-    return {key: value for key, value in line.items() if key not in SENTENCES}
+def rest_of(line: dict[str, str]) -> dict[str, str | None]:
+    """A line without the words of its sentences. That it has each of them stays."""
+    return {key: None if key in SENTENCES else value for key, value in line.items()}
 
 
 def news(change: Change, base: str, folder: str) -> None:
     """Only the sentences of a What's new file are words (`SENTENCES`). The rest, such as the kind
-    of news and who sees it, has to stay. In a new file, each line has to have exactly the rest of a
-    line that main already has."""
+    of news and who sees it, has to stay. In a new file, each line has to have exactly the keys and
+    the rest of one line that main already has, and no sentence may be empty."""
     if change.after is None:
         raise FullError(f"a What's new file was taken away: {change.path}")
     after = news_lines(change.after, change.path)
@@ -873,14 +1056,17 @@ def news(change: Change, base: str, folder: str) -> None:
         if not same_words_shape(news_lines(change.before, change.path), after, SENTENCES):
             raise FullError(f"more than a sentence changed: {change.path}")
         return
-    known: list[dict[str, str]] = []
-    for path in git("ls-tree", "-r", "-z", "--name-only", base, "--", folder).decode().split("\0"):
+    known: list[dict[str, str | None]] = []
+    how = ("--full-tree", "-r", "-z", "--name-only")
+    for path in git("ls-tree", *how, base, "--", folder).decode().split("\0"):
         if WHATS_NEW_NAME.fullmatch(path.removeprefix(folder)):
             known += map(rest_of, news_lines(f"{base}:{path}", path))
     said = [value for line in after for key, value in line.items() if key in SENTENCES]
     if (
         not said
-        or not all(ONLY_WORDS.fullmatch(one) and not BLANK.search(one) for one in said)
+        or not all(
+            ONLY_WORDS.fullmatch(one) and has_words(one) and not BLANK.search(one) for one in said
+        )
         or not all(rest_of(line) in known for line in after)
     ):
         raise FullError(f"more than sentences in a new What's new file: {change.path}")
