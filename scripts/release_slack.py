@@ -74,6 +74,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import sys
 import urllib.error
 import urllib.request
@@ -109,6 +110,10 @@ SUMMARY_NAME = "summary.md"
 #: Where any surface's script may leave its version and build, beside them
 #: (DRE-15392): `<dir>/<surface>/numbers.json`.
 NUMBERS_NAME = "numbers.json"
+#: The most characters read of each: two numbers need a few dozen, and GitHub
+#: takes no release page longer than 125,000.
+MOST_NUMBERS = 4_000
+MOST_SUMMARY_FILE = 125_000
 #: A version people see: two or three numbers with dots between them.
 _VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){1,2}")
 #: No build is this high; a longer number is no build.
@@ -160,15 +165,32 @@ def summary_path(runner_temp, surface: str) -> Path:
     return Path(runner_temp) / REPORT_DIR / surface / SUMMARY_NAME
 
 
-def read_summary(path: Path) -> tuple:
-    """`(text, why)`: the script's summary, trimmed; `(None, "")` when it left
-    none, and `None` with the reason when the file has nothing to show."""
+def _left(path: Path, most: int) -> tuple:
+    """`(text, why)` of a file a surface's script left: `(None, "")` when there
+    is none. Only an ordinary file, and never more than `most` characters of
+    it: a pipe would hold the read until the job's own time limit, and the
+    release is already out when this runs."""
     try:
-        text = path.read_text(encoding="utf-8").strip()
+        if not stat.S_ISREG(path.stat().st_mode):
+            return None, "not an ordinary file"
+        with path.open(encoding="utf-8") as left:
+            text = left.read(most + 1)
     except FileNotFoundError:
         return None, ""
     except (OSError, ValueError) as err:
         return None, f"unreadable ({type(err).__name__})"
+    if len(text) > most:
+        return None, f"longer than {most:,} characters"
+    return text, ""
+
+
+def read_summary(path: Path) -> tuple:
+    """`(text, why)`: the script's summary, trimmed; `(None, "")` when it left
+    none, and `None` with the reason when the file has nothing to show."""
+    text, why = _left(path, MOST_SUMMARY_FILE)
+    if text is None:
+        return None, why
+    text = text.strip()
     return (text, "") if text else (None, "empty")
 
 
@@ -181,11 +203,12 @@ def read_numbers(path: Path) -> tuple:
     """`(numbers, why)` (DRE-15392): the `version` and the `build` the script
     left, each only when it can be read, and what was wrong with the rest.
     `({}, "")` when it left no file. Nothing here changes or guesses either."""
+    text, why = _left(path, MOST_NUMBERS)
+    if text is None:
+        return {}, why
     try:
-        left = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}, ""
-    except (OSError, ValueError, RecursionError) as err:
+        left = json.loads(text)
+    except (ValueError, RecursionError) as err:
         return {}, f"unreadable ({type(err).__name__})"
     if not isinstance(left, dict):
         return {}, "not an object with a version and a build"
