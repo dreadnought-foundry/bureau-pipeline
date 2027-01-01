@@ -1093,6 +1093,270 @@ def test_a_reader_can_ask_for_the_full_tests(project: Project) -> None:
     assert project.decide() == "short=true"
 
 
+# --- plain words that still do something ----------------------------------------------------------
+#
+# None of these texts holds a number or a word from the rule's lists. So only the part of the rule
+# that each one is about can stop it.
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        [{"kind": "new", "for": "admins", "body": "It pours."}],  # no title
+        [{"kind": "new", "for": "admins", "title": "A cup."}],  # no body, as no line on main
+        [{**NEWS, "title": "A cup."}, {"kind": "new", "for": "admins"}],  # a line without words
+        [{**NEWS, "title": ""}],
+        [{**NEWS, "body": " "}],
+        [{**NEWS, "body": "&nbsp;"}],
+        [{**NEWS, "body": "."}],
+        [{**NEWS, "text": "More."}],  # a sentence that no line on main has
+    ],
+)
+def test_a_new_whats_new_line_has_the_same_keys_as_one_on_main(
+    project: Project, lines: list[dict[str, str]]
+) -> None:
+    project.rebase_on(WHATS_NEW, json.dumps([NEWS]))
+    path = WHATS_NEW.replace("DRE-1.", "DRE-22.")
+    project.write(path, json.dumps([{**NEWS, "title": "A cup.", "body": "It pours."}]))
+    assert project.decide() == "short=true"
+    project.write(path, json.dumps(lines))
+    assert project.decide() == "short=false"
+
+
+@pytest.mark.parametrize("words", ["", " ", "\n", "&nbsp;", "…", "-"])
+@pytest.mark.parametrize("path", [MESSAGES, WHATS_NEW])
+def test_a_text_that_was_emptied_or_filled_gets_the_full_tests(
+    project: Project, path: str, words: str
+) -> None:
+    """A program may look whether there is a text."""
+    full, empty = ({"title": one} for one in ("A cup", words))
+    shape = (lambda one: [one]) if path == WHATS_NEW else (lambda one: one)
+    project.rebase_on(path, json.dumps(shape(full)))
+    project.write(path, json.dumps(shape(empty)))
+    assert project.decide() == "short=false"
+    project.rebase_on(path, json.dumps(shape(empty)))
+    project.write(path, json.dumps(shape(full)))
+    assert project.decide() == "short=false"
+
+
+def test_a_label_left_with_its_blank_alone_gets_the_full_tests(project: Project) -> None:
+    project.write(MESSAGES, json.dumps({"hello": "{name}", "more": {"a": "One"}}))
+    assert project.decide() == "short=false"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("Hello {name}", "Hello '{name}'"),
+        ("Hello {name}", "Hello '{name}"),
+        ("Hello {name}", "Hello &apos;{name}"),
+        ("Hello '{name}'", "Good day '{name}'"),  # as it was on main
+        ("Hello {name}", "It's {name}"),  # some lists take all after one `'` for plain text
+        ("Hello {name} and {who}", "Hello {name}' and {who}"),
+        ("Hello {name}", "Hello {name} "),  # blanks at its ends, where a program may join it
+        ("Hello", " Hello"),
+        ("Hello", "Hel\u2028lo"),
+        ("Hello", "Hel\u001flo"),
+        ("strict", "lax"),  # a setting under a key that doesn't say so
+        ("true", "false"),
+        ("brew-fast", "brew-slow"),
+        ("MMMM d", "d MMMM"),  # how a date is written
+        ("EEEE", "EEE"),
+    ],
+)
+def test_a_mark_that_changes_a_blank_in_a_word_list_gets_the_full_tests(
+    project: Project, before: str, after: str
+) -> None:
+    project.rebase_on(MESSAGES, json.dumps({"a": before}))
+    project.write(MESSAGES, json.dumps({"a": after}))
+    assert project.decide() == "short=false"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("{name}'s cup", "{name}'s pot"), ("A cup", "It's a cup"), ("A cup", "A 'cup'")],
+)
+def test_a_writers_apostrophe_in_a_word_list_is_text(
+    project: Project, before: str, after: str
+) -> None:
+    project.rebase_on(MESSAGES, json.dumps({"a": before}))
+    project.write(MESSAGES, json.dumps({"a": after}))
+    assert project.decide() == "short=true"
+
+
+@pytest.mark.parametrize("path", [MESSAGES, WHATS_NEW])
+def test_a_key_that_stands_twice_gets_the_full_tests(project: Project, path: str) -> None:
+    """Programs don't agree on which of the two counts."""
+    text = '[{"title": "Cup"}]' if path == WHATS_NEW else '{"title": "Cup"}'
+    project.rebase_on(path, text)
+    project.write(path, text.replace('"Cup"', '"Pot", "title": "Cup"'))
+    assert project.decide() == "short=false"
+
+
+@pytest.mark.parametrize(
+    ("path", "before", "after"),
+    [
+        # An attribute that a script or a style looks for.
+        ("docs/a.html", '<p class="a">Pour it.</p>\n', '<p class="b">Pour it.</p>\n'),
+        ("docs/a.html", "<p>Pour it.</p>\n", '<p class="b">Pour it.</p>\n'),
+        ("docs/a.html", '<p class="a">Pour it.</p>\n', "<p>Pour it.</p>\n"),
+        ("docs/a.html", "<p>Pour it.</p>\n", '<p>Pour it.</p>\n<p class="b">Stir it.</p>\n'),
+        ("docs/guide.md", '<p class="a">Pour it.</p>\n', '<p class="b">Pour it.</p>\n'),
+        ("design/a.svg", '<svg><g class="a"></g></svg>\n', '<svg><g class="b"></g></svg>\n'),
+        ("docs/a.html", '<p class="a">Pour.</p><p class="b">Stir.</p>\n',
+         '<p class="b">Pour.</p><p class="a">Stir.</p>\n'),
+        ("docs/a.html", '<p lang="en">Pour it.</p>\n', '<p lang="es">Pour it.</p>\n'),
+        ("docs/a.html", "<p>Pour it.</p>\n", '<p dir="rtl">Pour it.</p>\n'),
+        ("docs/a.html", "<table><tr><td>Tea</td></tr></table>\n",
+         '<table width="0"><tr><td>Tea</td></tr></table>\n'),
+        ("docs/a.html", "<p>Pour it.</p>\n", '<p opacity="0">Pour it.</p>\n'),
+        ("design/a.svg", '<svg xmlns="http://www.w3.org/2000/svg"></svg>\n',
+         '<svg xmlns="http://www.w3.org/1999/xhtml"></svg>\n'),
+        # Struck out.
+        ("docs/a.html", "<p>Pour it.</p>\n", "<p><s>Pour it.</s></p>\n"),
+        # What some site builders run.
+        ("docs/guide.md", "<% include header %>\n", "<% include footer %>\n"),
+        # An empty line keeps the `%` out of the paragraph, where the check of numbers would see it.
+        ("docs/guide.md", "<%\n\ninclude header\n\n%>\n", "<%\n\ninclude footer\n\n%>\n"),
+        ("docs/guide.md", "<%\n\ninclude header\n", "<%\n\ninclude footer\n"),
+        ("docs/guide.md", "@include a\n", "@include b\n"),
+        ("docs/guide.md", "Tea.\n", "Tea.\n\n!include x\n"),
+        ("docs/guide.md", "Tea.\n", "Tea.\n\n> - !include x\n"),
+        ("docs/guide.md", "#include header\n", "#include footer\n"),
+        ("docs/guide.md", ".. include header\n", ".. include footer\n"),
+        ("docs/guide.md", ":include header\n", ":include footer\n"),
+        ("docs/guide.md", "tea:: header\n", "tea:: footer\n"),
+        ("docs/guide.md", '--tea<-- "header"\n', '--tea<-- "footer"\n'),
+        ("docs/guide.md", "\\input header\n", "\\input footer\n"),
+        ("docs/guide.md", "<<header>>\n", "<<footer>>\n"),
+        ("docs/guide.md", "<<\nheader\n>>\n", "<<\nfooter\n>>\n"),
+        ("docs/guide.md", "$$\n\nheader\n\n$$\n", "$$\n\nfooter\n\n$$\n"),
+        ("docs/guide.md", "%%\n\nheader\n\n%%\n", "%%\n\nfooter\n\n%%\n"),
+        ("docs/guide.md", "++\n\nheader\n\n++\n", "++\n\nfooter\n\n++\n"),
+        ("docs/guide.md", "tea = header\n", "tea = footer\n"),
+        ("docs/guide.md", "Drink :tea: now.\n", "Drink :cup: now.\n"),
+        ("docs/guide.md", "```tea\nPour.\n```\n", "```cup\nPour.\n```\n"),
+        ("docs/guide.md", "Tea !include header\n", "Tea !include footer\n"),
+        ("docs/guide.md", "Tea ;include header\n", "Tea ;include footer\n"),
+        ("docs/guide.md", "&include header\n", "&include footer\n"),
+        ("docs/guide.md", "((header))\n", "((footer))\n"),
+        ("docs/guide.md", "||header||\n", "||footer||\n"),
+        ("docs/guide.md", "((\n\nheader\n\n))\n", "((\n\nfooter\n\n))\n"),
+        ("docs/guide.md", "^^^\n\nheader\n\n^^^\n", "^^^\n\nfooter\n\n^^^\n"),
+        ("docs/guide.md", "@@\n\nheader\n\n@@\n", "@@\n\nfooter\n\n@@\n"),
+        # Code: somebody may run it, and some site builders do.
+        ("docs/guide.md", "Type `make tea` now.\n", "Type `make milk` now.\n"),
+        ("docs/guide.md", "```\n@startuml\ntea\n```\n", "```\n@startuml\ncup\n```\n"),
+        ("docs/guide.md", "- ```\n  pour tea\n  ```\n", "- ```\n  pour milk\n  ```\n"),
+        ("docs/guide.md", "~~~\npour tea\n\nstir\n~~~\n", "~~~\npour milk\n\nstir\n~~~\n"),
+        ("docs/guide.md", "````\n```\npour tea\n````\n", "````\n```\npour milk\n````\n"),
+        ("docs/guide.md", "```\npour tea\n", "```\npour milk\n"),  # never closed
+        ("docs/guide.md", "Pour it.\n", "```\nPour it.\n```\n"),
+        ("docs/guide.md", "Tea.\n\n    pour tea\n", "Tea.\n\n    pour milk\n"),  # set in, so it's code
+        ("docs/guide.md", "Tea.\n\n\tpour tea\n\tstir\n", "Tea.\n\n\tpour tea\n\tdrink\n"),
+        ("docs/guide.md", "Pour it.\n", "    Pour it.\n"),
+        ("docs/guide.md", "==\n\nheader\n\n==\n", "==\n\nfooter\n\n==\n"),
+        ("docs/a.html", "<pre>pour tea</pre>\n", "<pre>pour milk</pre>\n"),
+        ("docs/a.html", "<p><code>pour tea</code></p>\n", "<p><code>pour milk</code></p>\n"),
+        # A tag that hides words or moves what stands around them.
+        ("docs/a.html", "<p>Pour it.</p>\n", "<svg>Pour it.</svg>\n"),
+        ("docs/a.html", "<p>Pour it.</p>\n", "<div>Pour it.</div>\n"),
+        ("docs/a.html", "<body><p>Pour it.</p></body>\n", "<p>Pour it.</p>\n"),
+        ("docs/a.html", "<p>Pour it.</p>\n", "<p>Pour it.</p></div>\n"),
+        ("docs/a.html", "<p>Pour it.</p>\n", "<p>Pour it.\n"),
+        ("docs/a.html", "<h2>Tea</h2><p>Pour.</p>\n", "<h2></h2><p>Pour.</p>\n"),
+        ("docs/a.html", "<p>Pour it.</p>\n", "<p>Pour it.</p>\n<p>&nbsp;</p>\n"),
+        ("design/a.svg", "<svg><text>Tea</text></svg>\n", "<svg><text></text></svg>\n"),
+        # A setting at the top that no longer says what it seems to.
+        ("docs/guide.md", "---\ntitle: Tea\n---\n\nPour.\n", '---\ntitle: "Tea\n---\n\nPour.\n'),
+        ("docs/guide.md", "---\ntitle: Tea\n---\n\nPour.\n", "---\ntitle: 'It's'\n---\n\nPour.\n"),
+        ("docs/guide.md", "---\ntitle: Tea\n---\n\nPour.\n", "---\ntitle: No\n---\n\nPour.\n"),
+        ("docs/guide.md", "---\ntitle: Tea\n---\n\nPour.\n", "---\ntitle: null\n---\n\nPour.\n"),
+        ("docs/guide.md", "---\ntitle: Tea\n---\n\nPour.\n", "---\ntitle:\tTea\n---\n\nPour.\n"),
+        ("docs/guide.md", "---\ntitle: Tea\n- cup\n---\n\nPour.\n", "---\ntitle: Tea\n- pot\n---\n\nPour.\n"),
+        # Nothing left to read.
+        ("docs/guide.md", "Pour it.\n", "\n"),
+        ("docs/guide.md", "Pour it.\n", "---\n"),
+        ("docs/a.html", "<p>Pour it.</p>\n", "<p></p>\n"),
+    ],
+)
+def test_plain_words_that_still_do_something_get_the_full_tests(
+    project: Project, path: str, before: str, after: str
+) -> None:
+    project.rebase_on(path, before)
+    project.write(path, after)
+    assert project.decide() == "short=false"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("# Tea\n\nPour it.\n", "# Cups\n\n- Pour it.\n- Stir it.\n"),
+        ("Tea\n===\n\nPour it.\n", "Our tea\n=======\n\nPour it.\n"),
+        ("> Pour it.\n", '> "Pour it," they say (slowly); don\'t stir!\n'),
+        ("| Tea | Cup |\n| --- | --- |\n| Hot | Big |\n", "| Tea | Cup |\n| --- | --- |\n| Hot | Small |\n"),
+        ("**Pour** the *tea*.\n", "**Stir** the _tea_.\n"),
+        ("Type `make tea` now.\n", "Then type `make tea`, slowly.\n"),
+        ("<p>Pour it.</p>\n", "<p><em>Stir</em> it.</p>\n<ul><li>Drink it.</li></ul>\n"),
+        ("Pour it.\n\n---\n\nStir it.\n", "Pour it.\n\n***\n\nStir it: gently.\n"),
+        ("See [the page](a.md) for tea.\n", "Look at [the page](a.md) for cups.\n"),
+        ("Milk &amp; tea.\n", "Milk &amp; a cup.\n"),
+        ("Milk & tea.\n", "Milk & a cup.\n"),
+        ('---\ntitle: Tea\nsummary: "A cup"\n---\n\nPour.\n',
+         "---\ntitle: It's tea\nsummary: \"A pot\"\n---\n\nPour.\n"),
+        ("Pour.\n\n```\npour tea\n```\n\nStir.\n", "Fill.\n\n```\npour tea\n```\n\nDrink.\n"),
+        ('<p class="a">Pour it.</p>\n', '<p class="a">Stir it.</p>\n'),
+        ("1. Fill it.\n\n    Pour it.\n\n    - Stir it.\n", "1. Fill it.\n\n    Warm it.\n\n    - Drink it.\n"),
+        ("Pour it,\n    then stir.\n", "Pour it,\n    then drink.\n"),
+    ],
+)
+def test_a_writers_own_marks_in_a_document_are_text(
+    project: Project, before: str, after: str
+) -> None:
+    project.rebase_on("docs/guide.md", before)
+    project.write("docs/guide.md", after)
+    assert project.decide() == "short=true"
+
+
+def test_a_new_document_with_a_class_gets_the_full_tests(project: Project) -> None:
+    project.write("docs/a.html", "<p>Pour it.</p>\n")
+    assert project.decide() == "short=true"
+    project.write("docs/a.html", '<p class="b">Pour it.</p>\n')
+    assert project.decide() == "short=false"
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("A kettle for tea.", ""),  # a heading that holds nothing
+        ("A kettle for tea.", "&nbsp;"),
+        ("<h1 ", "<p></p><h1 "),
+        ('<h1 className="title">A kettle', '<h1 className="title"><s>Old</s> A kettle'),
+    ],
+)
+def test_an_emptied_part_of_a_page_gets_the_full_tests(
+    project: Project, old: str, new: str
+) -> None:
+    project.swap(PAGE, old, new)
+    assert project.decide() == "short=false"
+
+
+def test_the_rule_answers_the_same_from_a_folder_inside_the_project(project: Project) -> None:
+    project.write("docs/guide.md", "changed\n")
+    project.write(WHATS_NEW.replace("DRE-1.", "DRE-22."), json.dumps([{"kind": "new", "title": "Cups."}]))
+    project.commit("change")
+    for command, code in (("decide", 0), ("read", 1)):
+        words = [command, "--base", project.base, "--head", "HEAD"]
+        done = subprocess.run(
+            [sys.executable, str(RULE), *words], cwd=project.folder / "docs",
+            env={"PATH": os.environ["PATH"], "HOME": str(project.folder)},
+            capture_output=True, text=True, check=False,
+        )
+        assert done.returncode == code, done.stdout
+        assert done.stdout == project.ask(*words).stdout
+    assert "nobody has read this text" in done.stdout
+
+
 # --- a test that comes along --------------------------------------------------------------------
 
 NEW_TEST = "tests/test_new.py"
