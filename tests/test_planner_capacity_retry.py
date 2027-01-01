@@ -669,11 +669,24 @@ def test_the_open_sweeps_model_on_the_walk_falls_to_todays_planner(sweep_tree, t
     assert got == ("true", TOP, "")
 
 
-@pytest.mark.parametrize("window", [(-9, -1), (1, 9)], ids=["closed", "not-open-yet"])
-def test_outside_the_window_the_walk_decides_as_today(sweep_tree, tmp_path, window):
+def test_a_window_that_closed_after_the_choice_changes_no_retry(sweep_tree, tmp_path):
+    """Chosen on the last day, refused after midnight: the file still says
+    what the run was given, whatever today's date is."""
     got = _decide_in_sweep(sweep_tree, tmp_path, LAST, fallback=f"{TOP}\n",
-                           declares=LAST, window=window)
-    assert got == ("false", "", "")
+                           declares=LAST, window=(-9, -1))
+    assert got == ("true", TOP, "")
+
+
+@pytest.mark.parametrize("window", [(-9, -1), (1, 9)], ids=["closed", "not-open-yet"])
+@pytest.mark.parametrize("model, below", [(SECOND, LAST), (LAST, "")],
+                         ids=["a-middle-rung", "the-last-rung"])
+def test_outside_the_window_the_retry_is_todays(sweep_tree, tmp_path, window, model, below):
+    """`Select model` then writes the rung below, or nothing under the last."""
+    today = _today(tmp_path, _refusal(model), model)
+    got = _decide_in_sweep(sweep_tree, tmp_path, model, fallback=f"{below}\n",
+                           declares=model, window=window)
+    assert got == (today["retry"], today["model"], today["effort_arg"])
+    assert got[1] == below
 
 
 def test_any_other_model_falls_to_its_own_next_rung_in_the_window(sweep_tree, tmp_path):

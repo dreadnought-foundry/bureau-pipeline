@@ -91,15 +91,15 @@ def _calls(run: str, pattern) -> list[str]:
 def file_errors(path: Path) -> list[str]:
     """Every way the file at `path` breaks the card's rules. No file breaks
     none: that is the sweep before somebody starts it."""
-    doc = planner_sweep.load(path)
+    try:
+        doc = planner_sweep.load(path)
+    except planner_sweep.DeclarationError as exc:  # a window over MAX_DAYS too
+        return [str(exc)]
     if doc is None:
         return []
     errors = []
     if list(doc) != KEYS or doc["model"] != MODEL or doc["arms"] != ARMS:
         errors.append(f"is not {KEYS} with {MODEL} and {ARMS}")
-    days = (date.fromisoformat(doc["until"]) - date.fromisoformat(doc["from"])).days + 1
-    if days > MAX_DAYS:
-        errors.append(f"spans {days} days, more than {MAX_DAYS}")
     if len(path.read_text(encoding="utf-8").splitlines()) != 1:
         errors.append("is not one line")
     return errors
@@ -394,7 +394,14 @@ class DocTest(unittest.TestCase):
         self.assertEqual([], re.findall(r"\b20\d\d-\d\d-\d\d\b", self.flat))
 
     def test_a_second_try_goes_to_todays_planner_wherever_fable_stands(self):
-        self.has("is today's planner, also when Fable 5.2 is itself a rung")
+        self.has("is today's planner, also when Fable 5.2 is itself a rung",
+                 "never names the model the run is already on")
+
+    def test_the_exceptions_are_said(self):
+        self.has("With no file, one rare case differs from before",
+                 "A card sent back and read again as an epic gets an arm",
+                 "refuses a window longer than 28 days",
+                 "Only the tests hold it to Claude Fable 5.2 and the four arms")
 
     def test_what_does_not_change_and_what_is_logged(self):
         self.has("ladder and the model home are not changed", "`planner-sweep:`",
