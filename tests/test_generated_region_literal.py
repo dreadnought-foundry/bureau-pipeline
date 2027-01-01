@@ -71,6 +71,8 @@ OTHER = "_OTHER_MAP = {\n"
     {"end": f"{OPENS}\n{ONE}}}\n{END}"},
     {"above": f"{BEGIN}\n{OPENS}\n{ONE}}}\n{END}\n"},
     {"below": f"{BEGIN}\n{OPENS}\n{ONE}}}\n{END}\n"},
+    {"begin": f"{BEGIN}\n{BEGIN}"},
+    {"end": f"{END}\n{END}"},
 ])
 def test_more_than_the_literal_is_code_also_when_only_an_entry_changes(more):
     """What stands beside the literal is the same on both sides."""
@@ -92,6 +94,8 @@ def test_an_entry_beside_the_literal_is_code():
     source('    "shop": set(),\n'),
     source('    "shop": 5,\n'),
     source('    5: "example/shop",\n'),
+    source(f'{ONE}    "trial": "example/trial", **OTHERS,\n'),
+    source(f'{ONE}    "trial": "example/trial",  # why\n'),
 ])
 def test_the_literal_keeps_its_name_and_plain_values(after):
     assert judged(source(), after) == "code"

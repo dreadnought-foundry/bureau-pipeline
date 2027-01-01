@@ -168,6 +168,11 @@ class RoutingSetTest(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertIn(path, tdd._GENERATED_LITERALS)
 
+    def test_a_file_without_a_list_in_the_table_is_not_a_mirror(self):
+        text = mirror("config/repo-map.json", AFTER)
+        self.assertFalse(tdd.is_routing_mirror_change(
+            "config/repo-map.json", text, text))
+
 
 class IsOnboardRoutingPrTest(unittest.TestCase):
 
@@ -295,6 +300,16 @@ class RoutingClassificationTest(unittest.TestCase):
                 self.assert_code(path, text, text.replace(
                     entry, "    [route()]: 'x/y',\n" if path.endswith(".ts")
                     else entry.replace(",", " + str(),")))
+
+    def test_an_entry_with_more_on_its_line_is_code(self):
+        for path in CODE_ROUTING:
+            entry = LITERALS[path][1].format(slug="foundry")
+            more = " ...others,\n" if path.endswith(".ts") else " **OTHERS,\n"
+            if path == "demo/demo_library.py":
+                more = " *OTHERS,\n"
+            with self.subTest(path=path):
+                self.assert_code(path, mirror(path, BEFORE), mirror(
+                    path, AFTER).replace(entry, entry.rstrip("\n") + more))
 
     def test_a_line_ends_only_at_a_line_feed(self):
         for path in CODE_ROUTING:
