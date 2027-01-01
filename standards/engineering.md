@@ -71,7 +71,13 @@ is the floor. Every rule here exists because its violation shipped a bug.
   anywhere else in the tree is somebody's source file and stays code, and the
   exemption says which FILES need a test committed first, never whether the
   rule applies: a `.py` change riding on the same pull request still owes its
-  RED test first, and no check is skipped. **Reviewers: hold a branch to the
+  RED test first, and no check is skipped. The pull request the bot opens on
+  exactly `bot/keel-updates` to bring in new versions of Keel needs no test
+  first, as long as every commit on it is the bot's and nothing on the branch
+  changes but Keel's version numbers and the lists that go with them, inside a
+  merge included. Anything else on it, and the rule holds for the whole branch.
+  So a repair goes onto a card's own branch, with its test first (DRE-14357,
+  the CEO's decision of 2026-12-31). **Reviewers: hold a branch to the
   check's result.** Until DRE-3009 the check enforced one RED commit per
   branch while this standard's "the test existed before the fix" read per
   fix: two floors, one enforced. A critic blocking on the stricter, unenforced
