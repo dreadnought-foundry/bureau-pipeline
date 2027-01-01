@@ -2367,7 +2367,6 @@ jobs:
       #
       # Never in a shadow (DRE-7286): it opens no pull request.
       - name: Refresh the record pull request's body
-        id: record_body
         if: always() && !inputs.shadow
         env:
           # The rescue's fresh mint when there is one: the worker token is an
@@ -2443,7 +2442,6 @@ jobs:
       #
       # Never in a shadow (DRE-7286): the card is the real run's to report.
       - name: Report proof result to Linear
-        id: report
         if: always() && !inputs.shadow
         env:
           LINEAR_API_KEY: ${{ vars.LINEAR_AGENT_BUCKET == 'planner' && secrets.LINEAR_PLANNER_KEY || secrets.LINEAR_API_KEY }}
@@ -2488,12 +2486,12 @@ jobs:
         if: always()
         run: python3 .bureau-pipeline/scripts/proof_browser.py stop
 
-      # A GREEN PROOF MEANS THE WORK WAS DONE (DRE-13670). Two runs did none of
-      # it and ended green: one whose card has a `Local screen:` criterion and
-      # whose app was never started, and one whose reading was canceled or
-      # skipped. `proof_run_ending.py` ends both red and says why. Both steps
-      # come after the record is pushed and the card is told, so a red run
-      # loses nothing, and both run in a shadow: they write nothing.
+      # A GREEN PROOF MEANS THE WORK WAS DONE (DRE-13670). `proof_run_ending.py`
+      # fails the job when the card has a `Local screen:` criterion and the app
+      # was never started, and when the reading was canceled or skipped, and
+      # says why. Both steps come after the record is pushed and the card is
+      # told, so a red run loses nothing, and both run in a shadow: they write
+      # nothing.
       #
       # Two steps, because the medic classifies the failed step's log and that
       # log opens with the step's env: the card's text stays in the first.
@@ -2504,26 +2502,21 @@ jobs:
           CARD_DESCRIPTION: ${{ steps.card.outputs.description }}
         run: python3 .bureau-pipeline/scripts/proof_run_ending.py screens --github-output "$GITHUB_OUTPUT"
 
-      # A canceled or skipped reading starts no repair, but only when nothing
-      # else failed: the check then prints the line `medic_retry.py` answers
-      # with `refused-by-design`. A reading skipped because a token or the
-      # Claude install failed keeps its one re-run. `job.status` is `failure`
-      # after a failed step that is not `continue-on-error`, but a cancel
-      # overwrites it, so the steps' own conclusions are read too. Those cover
-      # only steps with an id, so every step from the reading on that can fail
-      # the job has one.
+      # A canceled reading starts no repair, with nothing said to the medic: the
+      # job was canceled, by a person, a newer run or its own time limit, and
+      # GitHub keeps a canceled job and its run `cancelled` even when this step
+      # fails (agent-bureau run 53065129004 did that). The medic acts only on
+      # `failure` and `timed_out`. A reading skipped because a token or the
+      # Claude install failed ends the run `failure` and keeps its one re-run.
       - name: Fail if the proof saw no screen or never finished its reading
         id: run_ending
         if: always()
         env:
           READING_OUTCOME: ${{ steps.claude_result.outputs.outcome }}
-          JOB_STATUS: ${{ job.status }}
-          STEP_FAILED: ${{ contains(steps.*.conclusion, 'failure') }}
           SCREEN_ASKED: ${{ steps.screens.outputs.asked }}
           LOCAL_DECLARED: ${{ steps.local_decl.outputs.declared }}
           LOCAL_STATUS: ${{ steps.local.outputs.status }}
           LOCAL_NOTE: ${{ steps.local.outputs.note }}
-          RUN_ID: ${{ github.run_id }}
         run: python3 .bureau-pipeline/scripts/proof_run_ending.py check
 
       # THE JOB'S RED LIGHT (DRE-4108). It used to be the agent step itself:
@@ -2539,8 +2532,7 @@ jobs:
       #
       # Only `failure` fails HERE. `cancelled` is the 120-minute cap killing a
       # healthy long build (DRE-2074) and `skipped` is an agent step that never
-      # ran — neither is an agent failure. Both end red at the step above,
-      # which keeps the medic from re-running work that was never wrong.
+      # ran — neither is an agent failure. The step above names both.
       - name: Fail if the agent step failed
         id: agent_step_failed
         if: always() && steps.claude_result.outputs.outcome == 'failure'

@@ -49,17 +49,15 @@
 #
 # The reading that never finished (DRE-13670). READING_OUTCOME is the agent
 # step's resolved outcome. On `cancelled` or `skipped` every comment this
-# script posts says which of the two it was, before its run link, and a record
-# left unchanged does not fail this step: `Fail if the proof saw no screen or
-# never finished its reading` turns the run red, and a failure here would read
-# as another failed step and start the repair that check rules out.
+# script posts says which of the two it was, before its run link. It says the
+# run did not do its work, never "red": GitHub shows a canceled run as canceled.
 set -e
 RUN_URL="$BUREAU_SERVER_URL/$BUREAU_REPOSITORY/actions/runs/$BUREAU_RUN_ID"
 RECORD_HELD_RECEIPT="🤖 proof run left its record on its branch — no pull request; the record cannot merge yet, and the card's 🔬 proof-waiting hold says what it waits on."
 READING=""
 case "${READING_OUTCOME:-}" in
-  cancelled) READING=" The proof's reading was canceled before it finished, so this run is red." ;;
-  skipped) READING=" The proof's reading was skipped, so it never started and this run is red." ;;
+  cancelled) READING=" The proof's reading was canceled before it finished, so this run did not do its work." ;;
+  skipped) READING=" The proof's reading was skipped, so this run did not do its work." ;;
 esac
 RECORD_HELD_RECEIPT="$RECORD_HELD_RECEIPT$READING"
 # Exits 1 and 2: the one PR-existence predicate (DRE-2316). Exit 3
@@ -286,7 +284,7 @@ if [ -z "$TOOK" ]; then
     "🤖 proof run ended with no record — the dispatcher reads this run off the card and decides whether to dispatch again.$UNREAD$READING Run: $RUN_URL"
 fi
 echo "proof result: $TOOK" | tee -a "$GITHUB_STEP_SUMMARY"
-if [ -n "$UNCHANGED" ] && [ -z "$READING" ]; then
+if [ -n "$UNCHANGED" ]; then
   echo "::error::the proof run left $RECORD_BASELINE_PATH as it found it — no reading was taken, so the run is red"
   exit 1
 fi

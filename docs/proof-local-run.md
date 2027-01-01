@@ -310,9 +310,11 @@ reads the card's acceptance criteria. When one opens `Local screen:` and
 re-runs it once and then diagnoses it, as it does any red run. A card with no
 such criterion ends as it would without this check.
 
-The same check ends a run red when the proof's reading was canceled or
-skipped, and the card says which. That run is neither re-run nor diagnosed,
-unless another step of it failed or it is also missing its screen.
+The same check fails when the proof's reading was canceled or skipped, and the
+card says which. A reading is canceled only with its job, and GitHub reports
+that run as `cancelled`, so the medic neither re-runs nor diagnoses it. A
+reading skipped because an earlier step failed ends the run red, and that run
+keeps its one re-run.
 
 ## The declared Python
 
