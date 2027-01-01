@@ -205,6 +205,9 @@ PRE_CHANGE_STEPS = [
     ("Refresh the record pull request's body", 'always()'),
     ('Report proof result to Linear', 'always()'),
     ('Stop the local run', 'always()'),
+    # DRE-13670: a missing screen, or a canceled or skipped reading, ends red.
+    ('Read whether the card asks for a screen', 'always()'),
+    ('Fail if the proof saw no screen or never finished its reading', 'always()'),
     ('Fail if the agent step failed', "always() && steps.claude_result.outputs.outcome == 'failure'"),
 ]
 
