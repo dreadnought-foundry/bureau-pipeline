@@ -52,6 +52,7 @@ os.environ.setdefault("GH_TOKEN", "ghs_app")
 
 import merge_slot  # noqa: E402
 import reconcile  # noqa: E402
+import test_merge_slot as slot_tests  # noqa: E402
 import test_reconcile_stale_merge_ref as stale  # noqa: E402
 
 REPO = "dreadnought-foundry/agent-bureau"
@@ -400,6 +401,28 @@ def test_a_stale_holder_hands_the_slot_on_as_a_free_one_does(switch_on, capsys):
     assert "stale" in body and "holder-merged" in body, body
     line = _summary(capsys.readouterr().out)
     assert "#301" in line and "stale" in line, line
+
+
+@pytest.mark.parametrize("draft, sent, says", [
+    (True, [245], "stale (holder-draft)"), (False, [301], "fresh")])
+def test_a_holder_that_is_a_draft_hands_the_slot_on(switch_on, capsys, monkeypatch,
+                                                    draft, sent, says):
+    """DRE-14186: the holder's line is the one `merge_slot.py` itself prints for it.
+    The same holder, not a draft, keeps the slot and is sent back as before."""
+    github = slot_tests.FakeGitHub()
+    github.put(7, slot_tests.held(301, head=OLD_HEAD))
+    github.pull(301, head=OLD_HEAD, draft=draft)
+    monkeypatch.setattr(slot_tests, "REPO", REPO)
+    monkeypatch.setattr(merge_slot, "_run_gh", github)
+    monkeypatch.setattr(merge_slot, "_now", lambda: slot_tests.NOW)
+    assert merge_slot.main(["holder", "--repo", REPO]) == 0
+    printed = capsys.readouterr().out
+
+    fake = _hand(Fake(holder=printed, prs=_three_waiting(),
+                      holder_pr=_pr(301, OLD_HEAD, draft=draft)))
+    assert fake.dispatched == sent
+    line = _summary(capsys.readouterr().out)
+    assert "#301" in line and says in line, line
 
 
 def test_a_failed_dispatch_posts_nothing_and_is_recorded(switch_on):

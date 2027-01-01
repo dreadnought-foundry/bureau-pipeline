@@ -80,9 +80,10 @@ class FakeGitHub:
         self.refs[f"{PREFIX}{generation}"] = tag_sha
         return tag_sha
 
-    def pull(self, number, head=H, state="open", merged=False):
+    def pull(self, number, head=H, state="open", merged=False, draft=False):
         self.pulls[number] = {"number": number, "state": state,
-                              "merged": merged, "head": {"sha": head}}
+                              "merged": merged, "draft": draft,
+                              "head": {"sha": head}}
 
     def commit(self, sha, *parents):
         self.commits[sha] = {"sha": sha,
@@ -489,6 +490,7 @@ class TestStaleness:
     @pytest.mark.parametrize("setup, because", [
         (lambda gh: gh.pull(300, state="closed"), "holder-closed"),
         (lambda gh: gh.pull(300, state="closed", merged=True), "holder-merged"),
+        (lambda gh: gh.pull(300, draft=True), "holder-draft"),
         (lambda gh: gh.pull(300), "claim-expired"),
         (lambda gh: (gh.pull(300, head=H2), gh.commit(H2, OTHER, MAIN)),
          "holder-head-moved"),
@@ -506,6 +508,41 @@ class TestStaleness:
         assert answer["because"] == because
         assert gh.writes("DELETE") == []
         assert merge_slot.parse_record(gh.record_at(8))["pr"] == 245
+
+    @pytest.mark.parametrize("pull, because", [
+        ({"state": "open", "draft": True}, "holder-draft"),
+        ({"state": "open", "draft": False}, None),
+        ({"state": "open"}, None),
+        ({"state": "closed", "draft": True}, "holder-closed"),
+        ({"state": "closed", "draft": True, "merged": True}, "holder-merged"),
+    ])
+    def test_only_an_open_draft_is_a_draft(self, pull, because):
+        """DRE-14186. A closed or merged one keeps the reason it had, and one that
+        isn't a draft keeps the slot."""
+        record = merge_slot.parse_record(held(300))
+        assert merge_slot.stale_reason(
+            record, {**pull, "head": {"sha": H}}, NOW, None) == because
+
+    def test_a_draft_that_is_ready_again_claims_like_any_other(self, gh):
+        """DRE-14186: it waits while the next one holds the slot, and gets it after."""
+        gh.put(7, held(300))
+        gh.pull(300, draft=True)
+        gh.pull(245, head=NEW)
+        assert claim(245, head=NEW)["because"] == "holder-draft"
+
+        gh.pull(300)
+        assert claim(300) == {"slot": "held", "holder": "245"}
+        release(245)
+        answer = claim(300)
+        assert answer["slot"] == "claimed"
+        assert "broke" not in answer
+
+    def test_a_draft_that_is_ready_again_before_anyone_asked_still_holds(self, gh):
+        gh.put(7, held(300))
+        gh.pull(300, draft=True)
+        gh.pull(300)
+        assert claim(245, head=NEW) == {"slot": "held", "holder": "300"}
+        assert gh.writes() == []
 
     def test_exactly_the_ttl_is_not_stale(self, gh):
         gh.put(7, held(300, claimed="2026-12-14T10:00:00Z"))
