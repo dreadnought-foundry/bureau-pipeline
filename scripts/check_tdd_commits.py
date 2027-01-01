@@ -426,6 +426,10 @@ _PYTHON_SLUG_ENTRY = re.compile(r'    "[a-z0-9][a-z0-9-]*",')
 _TYPESCRIPT_REPO_ENTRY = re.compile(
     r"  (?:[a-z][a-z0-9]*|'[a-z0-9][a-z0-9-]*'): "
     r"'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',")
+# The sentence is None, or one string as `json.dumps` writes it.
+_PROJECT_LISTING_ENTRY = re.compile(
+    r'    "[a-z0-9][a-z0-9-]*": \{"state": "[a-z]+", "throwaway": '
+    r'(?:None|"(?:[^"\\\x00-\x1f]|\\["\\bfnrt]|\\u[0-9a-f]{4})*")\},')
 _GENERATED_LITERALS = {
     "scripts/validate_card.py": (
         "_FALLBACK_REPO_MAP = {", _PYTHON_REPO_ENTRY),
@@ -456,6 +460,9 @@ _GENERATED_LITERALS = {
     "console/web/src/components/flyout/cardMeta.ts": (
         "const REPO_OWNERS: Record<string, string> = {",
         _TYPESCRIPT_REPO_ENTRY),
+    "console/backend/project_listing.py": (
+        "LISTING_MARKS: dict[str, dict[str, str | None]] = {",
+        _PROJECT_LISTING_ENTRY),
 }
 
 # The same bargain for a file of agent-bureau's (DRE-12539), in a list of its
