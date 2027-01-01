@@ -1162,6 +1162,19 @@ def test_a_label_left_with_its_blank_alone_gets_the_full_tests(project: Project)
         ("brew-fast", "brew-slow"),
         ("MMMM d", "d MMMM"),  # how a date is written
         ("EEEE", "EEE"),
+        ("y", "yy"),
+        ("LL y", "LL yy"),
+        ("Tea y", "Cup y"),
+        ("YYYY", "YY"),
+        ("DD.YYYY", "YYYY.DD"),
+        ("LL", "LLL"),
+        ("USD", "EUR"),
+        ("ASC", "DESC"),
+        ("L", "XL"),
+        ("newestFirst", "oldestFirst"),
+        ("Tea", "TEA"),
+        ("en-US", "en-GB"),
+        ("{name}ASC", "{name}DESC"),
     ],
 )
 def test_a_mark_that_changes_a_blank_in_a_word_list_gets_the_full_tests(
@@ -1174,7 +1187,16 @@ def test_a_mark_that_changes_a_blank_in_a_word_list_gets_the_full_tests(
 
 @pytest.mark.parametrize(
     ("before", "after"),
-    [("{name}'s cup", "{name}'s pot"), ("A cup", "It's a cup"), ("A cup", "A 'cup'")],
+    [
+        ("{name}'s cup", "{name}'s pot"),
+        ("A cup", "It's a cup"),
+        ("A cup", "A 'cup'"),
+        ("Cup", "Pot"),
+        ("Taza y plato", "Vaso y plato"),  # `y` is a word in Spanish
+        ("{name} y {who}", "{name}, y {who}"),
+        ("{count} cups", "{count} pots"),
+        ("Check-in", "¡Listo!"),
+    ],
 )
 def test_a_writers_apostrophe_in_a_word_list_is_text(
     project: Project, before: str, after: str
@@ -1256,6 +1278,46 @@ def test_a_key_that_stands_twice_gets_the_full_tests(project: Project, path: str
         ("docs/guide.md", "Tea.\n\n\tpour tea\n\tstir\n", "Tea.\n\n\tpour tea\n\tdrink\n"),
         ("docs/guide.md", "Pour it.\n", "    Pour it.\n"),
         ("docs/guide.md", "==\n\nheader\n\n==\n", "==\n\nfooter\n\n==\n"),
+        # A word that begins with a mark, in the middle of a line.
+        ("docs/guide.md", "Tea @include header\n", "Tea @include footer\n"),
+        ("docs/guide.md", "Tea\u00a0@include header\n", "Tea\u00a0@include footer\n"),
+        ("docs/guide.md", "Tea\u2028include header\n", "Tea\u2028include footer\n"),
+        ("docs/guide.md", "Tea (@include header)\n", "Tea (@include footer)\n"),
+        ("docs/guide.md", "Tea *@include* header\n", "Tea *@include* footer\n"),
+        ("docs/guide.md", "See [it](a.md) @ref header\n", "See [it](a.md) @ref footer\n"),
+        ("docs/guide.md", "Tea #include/a header\n", "Tea #include/a footer\n"),
+        ("docs/guide.md", "Tea $a.b header\n", "Tea $a.b footer\n"),
+        ("docs/a.html", "<p>Tea @include header</p>\n", "<p>Tea @include footer</p>\n"),
+        # Code that is set in: under a list's item, under a heading, in a quote.
+        ("docs/guide.md", "1. Run this:\n\n        pour tea\n", "1. Run this:\n\n        pour milk\n"),
+        ("docs/guide.md", "- Run this:\n\n      pour tea\n", "- Run this:\n\n      pour milk\n"),
+        ("docs/guide.md", "- Tea\n    - Run this:\n\n            pour tea\n",
+         "- Tea\n    - Run this:\n\n            pour milk\n"),
+        ("docs/guide.md", "- Tea\n\n  Run this:\n\n\t\tpour tea\n", "- Tea\n\n  Run this:\n\n\t\tpour milk\n"),
+        ("docs/guide.md", "-     pour tea\n", "-     pour milk\n"),
+        ("docs/guide.md", "- Tea\n\nRun this:\n\n    pour tea\n", "- Tea\n\nRun this:\n\n    pour milk\n"),
+        ("docs/guide.md", "# Tea\n    pour tea\n", "# Tea\n    pour milk\n"),
+        ("docs/guide.md", "Tea\n---\n    pour tea\n", "Tea\n---\n    pour milk\n"),
+        ("docs/guide.md", "> Run this:\n>\n>     pour tea\n", "> Run this:\n>\n>     pour milk\n"),
+        ("docs/guide.md", "- > Run this:\n  >\n  >     pour tea\n", "- > Run this:\n  >\n  >     pour milk\n"),
+        ("docs/guide.md", "* * *\n\n    pour tea\n", "* * *\n\n    pour milk\n"),  # no list begins here
+        ("docs/guide.md", "Tea\n-\n    pour tea\n", "Tea\n-\n    pour milk\n"),
+        ("docs/guide.md", "-\n\n    pour tea\n", "-\n\n    pour milk\n"),  # an empty item ends here
+        ("docs/guide.md", "| a | b |\n-\n    pour tea\n", "| a | b |\n-\n    pour milk\n"),
+        # A line that only looks like the one over an example, or the one under it.
+        ("docs/guide.md", "```tea```\n\n```\npour tea\n```\n", "```tea```\n\n```\npour milk\n```\n"),
+        ("docs/guide.md", "```\n- ```\npour tea\n```\n", "```\n- ```\npour milk\n```\n"),
+        ("docs/guide.md", "Tea.\n\n    ```\n\n```\npour tea\n```\n", "Tea.\n\n    ```\n\n```\npour milk\n```\n"),
+        ("docs/guide.md", "Tea\n     ```\n- ```\n\n```\n\npour tea\n", "Tea\n     ```\n- ```\n\n```\n\npour milk\n"),
+        ("docs/guide.md", "> ```\n> tea\n\n```\npour tea\n```\n", "> ```\n> tea\n\n```\npour milk\n```\n"),
+        ("docs/guide.md", "- ```\n  tea\n\n```\npour tea\n```\n", "- ```\n  tea\n\n```\npour milk\n```\n"),
+        ("docs/guide.md", "- ```\npour tea\n```\n", "- ```\npour milk\n```\n"),
+        ("docs/guide.md", "- > Tea\n>     pour tea\n", "- > Tea\n>     pour milk\n"),
+        # Words that aren't set in still go on with the item above them.
+        ("docs/guide.md", "- Tea\nor cup\n  ```\n\nStir.\n\n```\npour tea\n```\n",
+         "- Tea\nor cup\n  ```\n\nStir.\n\n```\npour milk\n```\n"),
+        ("docs/guide.md", "- > Tea\nor cup\n  ```\n\nStir.\n\n```\npour tea\n```\n",
+         "- > Tea\nor cup\n  ```\n\nStir.\n\n```\npour milk\n```\n"),
         ("docs/a.html", "<pre>pour tea</pre>\n", "<pre>pour milk</pre>\n"),
         ("docs/a.html", "<p><code>pour tea</code></p>\n", "<p><code>pour milk</code></p>\n"),
         # A tag that hides words or moves what stands around them.
@@ -1308,6 +1370,13 @@ def test_plain_words_that_still_do_something_get_the_full_tests(
         ('<p class="a">Pour it.</p>\n', '<p class="a">Stir it.</p>\n'),
         ("1. Fill it.\n\n    Pour it.\n\n    - Stir it.\n", "1. Fill it.\n\n    Warm it.\n\n    - Drink it.\n"),
         ("Pour it,\n    then stir.\n", "Pour it,\n    then drink.\n"),
+        ("Write to tea@example.com about tea.\n", "Write to tea@example.com about cups.\n"),
+        ("- Tea\n    - Cup\n        - Pour it.\n", "- Tea\n    - Cup\n        - Stir it.\n"),
+        ("1. Tea\n\n   Pour it.\n\n2. Cup\n", "1. Tea\n\n   Stir it.\n\n2. Cup\n"),
+        ("- Tea,\n      then milk.\n", "- Tea,\n      then sugar.\n"),
+        ("1. Run this:\n\n        pour tea\n\n   Then stir.\n", "1. Do this:\n\n        pour tea\n\n   Then drink.\n"),
+        ("> Tea.\n>\n> Pour it.\n", "> Tea.\n>\n> Stir it.\n"),
+        ("```tea```\n\nPour it.\n", "```tea```\n\nStir it.\n"),
     ],
 )
 def test_a_writers_own_marks_in_a_document_are_text(
