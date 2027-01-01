@@ -47,6 +47,17 @@ changed": the hand-off is the same for a product's first release, for changes
 skipped over their What's new line, and for work behind the scenes. The run
 log says which.
 
+THE VERSION AND THE BUILD (DRE-15392)
+-------------------------------------
+A surface's script may leave `<runner temp>/release-artifacts/<surface>/
+numbers.json`, `{"version": "1.5", "build": 12}`. The after-release hook reads
+it once (`read_numbers`), adds the first eight characters of the released
+commit (`full_line`), and shows the line in two places: on top of the tag's
+GitHub release page and in the first line of the post. The script's file is
+only read. Nothing here raises or picks a version, and the tag's own number
+never stands in for a part the file does not give. With no file, or one that
+gives neither, the page and the post are what they were before.
+
 WHAT IT NEVER DOES
 ------------------
 It never fails or holds a release. No hand-off, no secret, an address that is
@@ -95,6 +106,15 @@ REPORT_NAME = "published.json"
 #: Where any surface's script may leave its own summary, beside that report
 #: (DRE-12618): `<dir>/<surface>/summary.md`.
 SUMMARY_NAME = "summary.md"
+#: Where any surface's script may leave its version and build, beside them
+#: (DRE-15392): `<dir>/<surface>/numbers.json`.
+NUMBERS_NAME = "numbers.json"
+#: A version people see: two or three numbers with dots between them.
+_VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){1,2}")
+#: No build is this high; a longer number is no build.
+MOST_BUILD = 10 ** 9
+#: A whole commit, the only thing a hex is cut from.
+_COMMIT = re.compile(r"[0-9a-f]{40}")
 
 #: The only addresses a post is sent to.
 SLACK_HOOKS = "https://hooks.slack.com/"
@@ -150,6 +170,51 @@ def read_summary(path: Path) -> tuple:
     except (OSError, ValueError) as err:
         return None, f"unreadable ({type(err).__name__})"
     return (text, "") if text else (None, "empty")
+
+
+def numbers_path(runner_temp, surface: str) -> Path:
+    """The optional version and build a surface's script leaves."""
+    return Path(runner_temp) / REPORT_DIR / surface / NUMBERS_NAME
+
+
+def read_numbers(path: Path) -> tuple:
+    """`(numbers, why)` (DRE-15392): the `version` and the `build` the script
+    left, each only when it can be read, and what was wrong with the rest.
+    `({}, "")` when it left no file. Nothing here changes or guesses either."""
+    try:
+        left = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, ""
+    except (OSError, ValueError, RecursionError) as err:
+        return {}, f"unreadable ({type(err).__name__})"
+    if not isinstance(left, dict):
+        return {}, "not an object with a version and a build"
+    numbers, wrong = {}, []
+    version, build = left.get("version"), left.get("build")
+    if isinstance(version, str) and _VERSION.fullmatch(version):
+        numbers["version"] = version
+    else:
+        wrong.append("no readable version")
+    # `True` is a whole number to Python, and never a build.
+    if type(build) is int and 0 <= build < MOST_BUILD:
+        numbers["build"] = build
+    else:
+        wrong.append("no readable build")
+    return numbers, " and ".join(wrong)
+
+
+def full_line(numbers: dict, sha) -> str:
+    """`1.4 (build 12 · 0a1b2c3d)`, in the forms of `standards/
+    release-stage.md`, "Version and build numbers": a part that is not known is
+    left out and the others stay. The hex is the released commit's."""
+    version = numbers.get("version")
+    known = [f"build {numbers['build']}"] if "build" in numbers else []
+    if _COMMIT.fullmatch(str(sha or "")):
+        known.append(str(sha)[:8])
+    rest = " · ".join(known)
+    if not version:
+        return rest
+    return f"{version} ({rest})" if rest else version
 
 
 def read_report(path: Path) -> tuple:
@@ -255,8 +320,10 @@ def message(handoff: dict, report) -> str:
     collected = handoff.get("collected") is True
     written = handoff.get("summary")
     written = written if isinstance(written, str) and written.strip() else None
+    line = handoff.get("line")
+    line = f" {_fact(line.strip())}" if isinstance(line, str) and line.strip() else ""
     lines = [f"{_fact(handoff.get('product'))} {_fact(handoff.get('surface'))}"
-             f" — {name}"]
+             f"{line} — {name}"]
     lines += (written_summary(written, handoff.get("page")) if written else
               [summary(titles, collected, handoff.get("kind"))])
     if name == PHONE_BUILD:
