@@ -42,6 +42,10 @@ FIELD_ROLES = ("engineer", "frontend", "devops", "critic")
 # The roles that build or check the block on screen.
 BLOCK_ROLES = ("frontend", "verifier")
 
+# The roles that plan, build or judge a change to a version or a build number.
+VERSION_HEADING = "## Version and build numbers"
+VERSION_ROLES = ("planner", "engineer", "frontend", "devops", "critic", "fix")
+
 HEADING = "## The account block"
 BEFORE = "## The quality bar (every brand inherits these)"
 
@@ -143,18 +147,16 @@ def test_version_line_and_release_time_strings():
     # Version, build and hex, in that order and with no `v` in front (DRE-15387).
     assert "`{version} (build {build} · {hex})`" in section
     assert "`1.4 (build 12 · 0a1b2c3d)`" in section
-    # Each part may be unknown, and then it is left out rather than guessed.
-    assert _loose(
-        "with no hex known it reads `{version} (build {build})`, and with no "
-        "build known `{version}` alone"
-    ).search(section)
-    # What the parts mean stands once, in a standard every builder is given.
+    # A part nobody knows is left out, and the known ones stay: most apps know
+    # their hex before they know a build.
+    assert _loose("a part that is not known is left out and the known ones stay"
+                  ).search(section)
+    assert _loose("with no build known it reads `{version} ({hex})`").search(section)
+    assert _loose("with no hex known `{version} (build {build})`").search(section)
+    assert _loose("with no version known `build {build} · {hex}`").search(section)
+    # What the parts mean stands once, in the release-stage standard.
     assert _loose('the release-stage standard\'s ("Version and build numbers")'
                   ).search(section)
-    meaning = _section(RELEASE_STAGE, "## Version and build numbers")
-    assert "`1.4 (build 12 · 0a1b2c3d)`" in meaning
-    assert _loose("It never goes down and never starts over").search(meaning)
-    assert _loose("Only the owner changes it").search(meaning)
     # The hex is sourced, so every app gives one answer.
     assert _loose(
         "`{hex}` is the first eight characters of the commit the app already "
@@ -164,6 +166,21 @@ def test_version_line_and_release_time_strings():
     assert "`Released Dec 16, 2026, 11:35 AM PT`" in section
     assert _loose("in the viewer's own time zone").search(section)
     assert "`timeZoneName: 'shortGeneric'`" in section
+
+
+def test_what_a_version_and_a_build_mean_stands_in_the_release_stage_standard():
+    """DRE-15387: one meaning for every app, in the file its builders are given."""
+    meaning = _section(RELEASE_STAGE, VERSION_HEADING)
+    assert "`1.4 (build 12 · 0a1b2c3d)`" in meaning
+    # The same short forms as the account block's line.
+    for short in ("`1.4 (0a1b2c3d)`", "`1.4 (build 12)`", "`build 12 · 0a1b2c3d`"):
+        assert short in meaning
+    assert _loose("Only the owner changes it, through the plan").search(meaning)
+    assert _loose("`0.x` comes before the MVP, and the MVP is `1.0`").search(meaning)
+    assert _loose("a higher build than any release before it").search(meaning)
+    assert _loose("a number is never used twice").search(meaning)
+    for role in VERSION_ROLES:
+        assert "release-stage.md" in assemble_context.standards_for(role), role
 
 
 def test_release_time_shows_on_hover_or_focus_and_as_a_row_on_touch():
