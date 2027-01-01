@@ -128,21 +128,24 @@ is applied (DRE-15387). In this section "build" is that number, never a green
 build in CI.
 
 Lines marked "Proposal" have not been put to the CEO yet. **Nobody follows one
-until the CEO has answered.** Until then an app keeps what it does today, and a
-card that can't be built without the answer asks for it.
+until the CEO has answered.** Until then a phone app, a website and a library
+keep what they do today, also where a line below says otherwise. A card that
+can't be built without the answer asks for it.
 
 Every app shows one line: `1.4 (build 12 · 0a1b2c3d)`.
 
 - **Version, `1.4`.** The last goal in the plan that was finished and released.
   Only the CEO changes it, through the plan. No agent and no release program
-  raises, lowers or picks a version. A pull request that changes one names the
-  card the CEO's decision is recorded on.
+  raises, lowers or picks a version. It is written in the project's own files,
+  and the app shows it from there. A pull request that changes it names the card
+  the CEO's decision is recorded on.
 - **Build, `12`.** The release script gives each new release that people get a
   higher build than any release before it, also at a new version. A failed
   release may leave a gap, and a number is never used twice. The count goes on
   from a start that DRE-15386's record writes down for each product, never below
-  what people have already seen. An app reads it from `build` on `GET /health`
-  (`standards/architecture.md`, "The release time on `/health`"). A
+  what people have already seen. An app that a server delivers reads it from
+  `build` on `GET /health` (`standards/architecture.md`, "The release time on
+  `/health`"). A phone app shows the build written into the release it runs. A
   repair or a small feature is a build, never a new version.
 - **Hex, `0a1b2c3d`.** The first eight characters of the commit that is running.
 - **Where.** The line stands in the app's corner, as the first line of the notes
@@ -153,8 +156,8 @@ Every app shows one line: `1.4 (build 12 · 0a1b2c3d)`.
   the version. A copy on a developer's own machine says `local copy`, and the
   hex if it's known.
 - **After going back to an older release,** people see that release's own
-  version, build and hex. The next new release takes the highest build ever
-  given, plus one.
+  version, build and hex, each where it's known. The next new release takes the
+  highest build ever given, plus one.
 - **Only the next goal and the MVP have a number in a plan.** The MVP is always
   `1.0`, also when it isn't next, and the goals before it count `0.x`. Every
   other later goal has a name and a place in the order. It gets its number from
