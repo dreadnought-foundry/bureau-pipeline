@@ -28,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STANDARD = ROOT / "standards" / "design.md"
 ARCHITECTURE = ROOT / "standards" / "architecture.md"
+RELEASE_STAGE = ROOT / "standards" / "release-stage.md"
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import assemble_context  # noqa: E402
@@ -139,13 +140,25 @@ def test_block_is_one_shared_part_taken_from_deltasolv():
 
 def test_version_line_and_release_time_strings():
     section = _section()
-    assert "`v{version} (build {build})`" in section
-    assert "`v83 (build 6ba22d6b)`" in section
-    assert _loose("reads `v{version}` alone").search(section)
-    # Both halves of the version line are sourced, so six apps give one answer.
+    # Version, build and hex, in that order and with no `v` in front (DRE-15387).
+    assert "`{version} (build {build} · {hex})`" in section
+    assert "`1.4 (build 12 · 0a1b2c3d)`" in section
+    # Each part may be unknown, and then it is left out rather than guessed.
     assert _loose(
-        "`{version}` is the release and `{build}` the short commit the app "
-        "already serves on `GET /health`"
+        "with no hex known it reads `{version} (build {build})`, and with no "
+        "build known `{version}` alone"
+    ).search(section)
+    # What the parts mean stands once, in a standard every builder is given.
+    assert _loose('the release-stage standard\'s ("Version and build numbers")'
+                  ).search(section)
+    meaning = _section(RELEASE_STAGE, "## Version and build numbers")
+    assert "`1.4 (build 12 · 0a1b2c3d)`" in meaning
+    assert _loose("It never goes down and never starts over").search(meaning)
+    assert _loose("Only the owner changes it").search(meaning)
+    # The hex is sourced, so every app gives one answer.
+    assert _loose(
+        "`{hex}` is the first eight characters of the commit the app already "
+        "serves on `GET /health`"
     ).search(section)
     assert "`Released {Mon} {D}, {YYYY}, {h}:{mm} {AM|PM} {zone}`" in section
     assert "`Released Dec 16, 2026, 11:35 AM PT`" in section
