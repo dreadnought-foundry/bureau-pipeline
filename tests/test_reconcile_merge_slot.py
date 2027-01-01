@@ -528,7 +528,43 @@ def test_an_unreadable_holder_dispatches_nothing_and_says_so(switch_on, capsys):
 def test_a_holder_read_that_crashes_reads_as_unreadable(switch_on, capsys):
     fake = _hand(Fake(holder=None, prs=_three_waiting()))
     assert fake.dispatched == []
-    assert "holder=unreadable" in _summary(capsys.readouterr().out)
+    line = _summary(capsys.readouterr().out)
+    assert "holder=unreadable (the slot script ended with exit 1)" in line
+    assert "boom" not in line, "what the script wrote is never repeated"
+
+
+def test_a_holder_read_that_takes_too_long_is_named(switch_on, capsys):
+    class Slow(Fake):
+        def __call__(self, argv, **kwargs):
+            if any(str(a).endswith("merge_slot.py") for a in argv):
+                raise reconcile.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return super().__call__(argv, **kwargs)
+    fake = _hand(Slow(prs=_three_waiting()))
+    assert fake.dispatched == []
+    assert ("holder=unreadable (the slot script did not finish: TimeoutExpired)"
+            in _summary(capsys.readouterr().out))
+
+
+@pytest.mark.parametrize("message, times, sent, says", [
+    (slot_tests.free(301), 1, [245], "holder=none"),
+    (slot_tests.free(301), 99, [], "failed (HTTP 502)"),
+    ("merge-slot something else", 0, [], "the record at generation 7 is unreadable"),
+], ids=["fails once", "keeps failing", "a record nobody can parse"])
+def test_a_failed_slot_read_is_tried_again_in_the_same_pass(
+        switch_on, capsys, monkeypatch, message, times, sent, says):
+    """The holder's line is the one `merge_slot.py` itself prints for it."""
+    github = slot_tests.FailsFirst("matching-refs", times)
+    github.put(7, message)
+    monkeypatch.setattr(slot_tests, "REPO", REPO)
+    monkeypatch.setattr(merge_slot, "_run_gh", github)
+    monkeypatch.setattr(merge_slot, "_sleep", lambda _s: None, raising=False)
+    assert merge_slot.main(["holder", "--repo", REPO]) == 0
+    printed = capsys.readouterr().out
+
+    fake = _hand(Fake(holder=printed, prs=_three_waiting()))
+    assert fake.dispatched == sent
+    line = _summary(capsys.readouterr().out)
+    assert says in line, line
 
 
 @pytest.mark.parametrize("doc", [None, {"recheck_new_tests": True},

@@ -42,7 +42,9 @@ CLI — each command prints `key=value` lines and exits 0 on every answer
     holder --repo R
         holder=<N> head= claimed= generation= [stale=<why>]
         holder=<N> head= claimed= generation= staleness=unreadable: <why>
-        holder=none | holder=unreadable
+        holder=none | holder=unreadable reason=<why>
+        A read that fails is tried `HOLDER_TRIES` times before either answer
+        says so (DRE-15269); this command writes nothing.
     waiting-note --head SHA --holder <M|none|review>
     merged-prs --compare-file FILE          prs=<N>,<M>
     clash --repo R --pr N --head SHA --check-runs-file F
@@ -60,16 +62,23 @@ import json
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import gh_read_retry  # noqa: E402 — the one classifier of a rate-limit refusal
 import set_landing  # noqa: E402 — a set's own merge, read as its members
 
 SLOT_REF_PREFIX = "refs/bureau/merge-slot/"
 SLOT_TTL_MINUTES = 120
+#: `holder` is read by the sweep that hands a free slot on, and a pass that
+#: can't read it hands it to nobody. So its reads are tried this often, this
+#: many seconds apart (DRE-15269). `claim` and `release` read once.
+HOLDER_TRIES = 3
+HOLDER_PAUSE_SECONDS = 2
 
 #: A `claim` that answered `slot=claimed` at generation g deletes up to
 #: `PRUNE_MAX` refs numbered g - `PRUNE_DISTANCE` or below. A pruned number is
@@ -309,6 +318,12 @@ class Unreadable(Exception):
     """A read (or a write's own answer) that could not be had."""
 
 
+class AllowanceUsedUp(Unreadable):
+    """GitHub declined a read because its request allowance is used up. It
+    reads as the `Unreadable` it is everywhere but in `holder`, which names it
+    and doesn't ask again (DRE-15269)."""
+
+
 class _Lost(Exception):
     """A ref create answered 422: another writer moved the slot first."""
 
@@ -321,7 +336,9 @@ def _status(stderr: str) -> Optional[int]:
 def _get(path: str):
     rc, out, err = _run_gh(["api", path])
     if rc != 0:
-        raise Unreadable(f"GET {path} failed (HTTP {_status(err) or '?'})")
+        kind = (AllowanceUsedUp if gh_read_retry.is_rate_limit_refusal(err)
+                else Unreadable)
+        raise kind(f"GET {path} failed (HTTP {_status(err) or '?'})")
     try:
         return json.loads(out)
     except json.JSONDecodeError as e:
@@ -505,22 +522,45 @@ def cmd_release(repo: str, pr: int) -> int:
     return _emit(("slot", "released"), ("generation", after.generation))
 
 
+def _sleep(seconds: float) -> None:
+    """The pause between two tries. The tests replace this."""
+    time.sleep(seconds)
+
+
+def _tried_again(read):
+    """`read()`, tried `HOLDER_TRIES` times; the last `Unreadable` is raised.
+    A used-up allowance is raised at once: a short wait doesn't fill it."""
+    for _ in range(HOLDER_TRIES - 1):
+        try:
+            return read()
+        except AllowanceUsedUp:
+            raise
+        except Unreadable:
+            _sleep(HOLDER_PAUSE_SECONDS)
+    return read()
+
+
+def _why_unreadable(e: Unreadable) -> str:
+    used_up = ": GitHub's request allowance is used up"
+    return _one_line(e) + (used_up if isinstance(e, AllowanceUsedUp) else "")
+
+
 def cmd_holder(repo: str) -> int:
     try:
-        slot = read_slot(repo)
-    except Unreadable:
-        return _emit(("holder", "unreadable"))
+        slot = _tried_again(lambda: read_slot(repo))
+    except Unreadable as e:
+        return _emit(("holder", "unreadable"), ("reason", _why_unreadable(e)))
     record = slot.record
     if not record or not record.get("held"):
         return _emit(("holder", "none"))
     pairs = [("holder", record["pr"]), ("head", record["head"]),
              ("claimed", record["claimed"]), ("generation", slot.generation)]
     try:
-        why = staleness(repo, record)
+        why = _tried_again(lambda: staleness(repo, record))
     except Unreadable as e:
         # Unknown renders as unknown: never the lines of a holder read and
         # found fresh (standards/console-honesty.md).
-        pairs.append(("staleness", f"unreadable: {_one_line(e)}"))
+        pairs.append(("staleness", f"unreadable: {_why_unreadable(e)}"))
         return _emit(*pairs)
     if why:
         pairs.append(("stale", why))
