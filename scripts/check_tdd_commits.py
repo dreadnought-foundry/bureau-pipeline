@@ -149,12 +149,11 @@ The rule (engineering standard: "commit the failing test FIRST"):
     once, or the ordinary rule judges the whole branch: the GitHub-attested
     opener is `agent-bureau-bot`; the head branch is exactly
     `bot/keel-updates`; every commit carries that bot's author line; and every
-    commit changes nothing but the files in `KEEL_UPDATE_FILES` and the
-    version numbers in `KEEL_PIN_FILES`.
+    commit, and the branch as a whole, changes nothing but Keel's version
+    numbers in `KEEL_VERSION_FILES` and the checksums in `KEEL_CHECKSUM_FILE`.
     The last one does the work the author line can't: other work is committed
     under the bot's name too, so only what changed tells an update from a
-    repair. An app's package list also holds its other packages and settings,
-    so there only a pinned Keel version may differ.
+    repair.
   • The onboarding routing PR's mirror regions are not code (DRE-7209). The
     onboarding process opens one routing PR here and one in agent-bureau,
     both on the literal branch `bot/onboard`, adding a repo to the map and to
@@ -428,14 +427,20 @@ STANDARDS_SYNC_BOT = "agent-bureau-bot"
 # The web and phone packages join when the job writes them.
 KEEL_UPDATES_BRANCH = "bot/keel-updates"
 KEEL_UPDATES_BOT = "agent-bureau-bot"
-# These two hold Keel's versions and checksums and nothing else.
-KEEL_UPDATE_FILES = frozenset({"keel.json", "backend/keel-wheels.txt"})
-# These three hold an app's other packages and settings too, so only the
-# version number on a line that pins a Keel package may differ.
-KEEL_PIN_FILES = frozenset({
+# In these four only the version number on a line that names a Keel package may
+# differ: `"keel-events==1.4.0",` in a package list, which holds an app's other
+# packages and settings too, and `"keel-events": "1.4.0",` in `keel.json`.
+KEEL_VERSION_FILES = frozenset({
+    "keel.json",
     "backend/pyproject.toml", "cli/pyproject.toml", "pyproject.toml"})
-_KEEL_PIN = re.compile(
-    r'(\s*"keel-[a-z0-9-]+==)[0-9]+\.[0-9]+\.[0-9]+(",?)')
+_KEEL_VERSION = re.compile(
+    r'(\s*"(?:keel-[a-z0-9-]+==|(?:@keel/|keel-)[a-z0-9-]+": "))'
+    r'[0-9]+\.[0-9]+\.[0-9]+(",?)')
+# In this one the lines that name a Keel package's file may come, go and move.
+KEEL_CHECKSUM_FILE = "backend/keel-wheels.txt"
+_KEEL_CHECKSUM = re.compile(
+    r'[0-9a-f]{64}  keel_[a-z0-9_]+-[0-9]+\.[0-9]+\.[0-9]+-py3-none-any\.whl')
+KEEL_UPDATE_FILES = KEEL_VERSION_FILES | {KEEL_CHECKSUM_FILE}
 
 # The onboarding routing PR (DRE-7209) — the literal branch the onboarding
 # process opens its routing pull requests on, here and in agent-bureau, and the
@@ -613,27 +618,61 @@ def is_keel_updates_pr(head_ref: str | None, pr_author: str | None) -> bool:
 
 
 def only_keel_versions_differ(before: str | None, after: str | None) -> bool:
-    """True iff one of `KEEL_PIN_FILES` reads the same before and after once
-    the version number of every pinned Keel package is left out. So a package
+    """True iff one of `KEEL_VERSION_FILES` reads the same before and after
+    once the version number of every Keel package is left out. So a package
     added, removed, renamed or moved is a difference, and so is any other
-    line. A file that is new or gone has nothing to compare: False."""
+    line. None, a file with nothing to compare, is never the same."""
     if before is None or after is None:
         return False
 
     def without_versions(text: str) -> list[str]:
         lines = []
         for text_line in text.split("\n"):
-            m = _KEEL_PIN.fullmatch(text_line)
+            m = _KEEL_VERSION.fullmatch(text_line)
             lines.append(f"{m.group(1)}*{m.group(2)}" if m else text_line)
         return lines
 
     return without_versions(before) == without_versions(after)
 
 
-def beyond_keel_update(commits) -> str | None:
-    """What takes these commits beyond a library update, in words, or None
-    when nothing does (DRE-14357). Every commit is read, not their sum, so a
-    change put in and taken out again still counts. No commits at all is never
+def only_keel_checksums_differ(before: str | None, after: str | None) -> bool:
+    """True iff `KEEL_CHECKSUM_FILE` reads the same before and after once
+    every line that names a Keel package's file is left out. So its comments
+    stay as they were, and no line of another kind joins them."""
+    if before is None or after is None:
+        return False
+
+    def other_lines(text: str) -> list[str]:
+        return [text_line for text_line in text.split("\n")
+                if not _KEEL_CHECKSUM.fullmatch(text_line)]
+
+    return other_lines(before) == other_lines(after)
+
+
+def _beyond_keel_files(change) -> str | None:
+    """What one change does beyond the files and lines of a library update,
+    in words, or None. `change` has the changed `paths` and, in `keel_files`,
+    both versions of each that an update may touch."""
+    for path in change["paths"]:
+        if path not in KEEL_UPDATE_FILES:
+            return f"changes {path}, which isn't part of an update"
+        before, after = change["keel_files"][path]
+        if path == KEEL_CHECKSUM_FILE:
+            if not only_keel_checksums_differ(before, after):
+                return (f"changes more in {path} than the checksums of "
+                        f"Keel's packages")
+        elif not only_keel_versions_differ(before, after):
+            return (f"changes more in {path} than the version numbers of "
+                    f"Keel's packages")
+    return None
+
+
+def beyond_keel_update(commits, whole) -> str | None:
+    """What takes this branch beyond a library update, in words, or None when
+    nothing does (DRE-14357). Two readings, and both have to be an update.
+    Every commit is read, so a change put in and taken out again still counts.
+    The branch's `whole` difference to its base (`whole_difference`) is read
+    too, because a merge isn't among the commits. No commits at all is never
     an update: `None` is only for commits that were read."""
     if not commits:
         return "no commits to read"
@@ -641,16 +680,11 @@ def beyond_keel_update(commits) -> str | None:
         sha = c["sha"][:7]
         if _normalized_bot_login(c.get("author") or "") != KEEL_UPDATES_BOT:
             return f"{sha} isn't by {KEEL_UPDATES_BOT}[bot]"
-        for path in c["paths"]:
-            if path in KEEL_UPDATE_FILES:
-                continue
-            if path not in KEEL_PIN_FILES:
-                return f"{sha} changes {path}, which isn't part of an update"
-            before, after = c.get("pins", {}).get(path, (None, None))
-            if not only_keel_versions_differ(before, after):
-                return (f"{sha} changes more in {path} than the version "
-                        f"numbers of Keel's packages")
-    return None
+        beyond = _beyond_keel_files(c)
+        if beyond:
+            return f"{sha} {beyond}"
+    beyond = _beyond_keel_files(whole)
+    return f"the branch as a whole {beyond}" if beyond else None
 
 
 def is_onboard_routing_pr(head_ref: str | None,
@@ -1597,6 +1631,27 @@ def _blob(rev: str, path: str) -> str | None:
         return None
 
 
+def _keel_files(before: str, after: str, paths) -> dict:
+    """Both versions of each of `paths` that a library update may touch
+    (DRE-14357). A file that is missing, a link or a program reads None."""
+    def text(rev: str, path: str) -> str | None:
+        listed = _git("ls-tree", "--full-tree", rev, "--", path)
+        return _blob(rev, path) if listed.startswith("100644 blob ") else None
+
+    return {p: (text(before, p), text(after, p))
+            for p in paths if p in KEEL_UPDATE_FILES}
+
+
+def whole_difference(base: str, head: str) -> dict:
+    """What the branch changes against the point where it left `base`, as one
+    change: what `base` itself brought in through a merge isn't in it, and
+    what was written inside that merge is."""
+    merge_base = _git("merge-base", base, head).strip()
+    paths = [p for p in _git(
+        "diff-tree", "--name-only", "-r", merge_base, head).split("\n") if p]
+    return {"paths": paths, "keel_files": _keel_files(merge_base, head, paths)}
+
+
 def pr_commits(base: str, head: str):
     """The PR's own commits, oldest first, each with its changed paths, its
     AUTHOR (the git author name, which is what the standards-sync exemption
@@ -1626,13 +1681,6 @@ def pr_commits(base: str, head: str):
             if (p.endswith(".py") or p in ONBOARD_ROUTING_PATHS)
             and classify_path(p) == "code"
         }
-        # Both versions of an app's package lists, for the library update's
-        # exemption alone (DRE-14357): `sources` decides what is code, and
-        # these never do.
-        pins = {
-            p: (_blob(f"{sha}^", p), _blob(sha, p))
-            for p in paths if p in KEEL_PIN_FILES
-        }
         claims = _git(
             "log", "-1",
             f"--format=%(trailers:key={TRAILER_KEY},valueonly)", sha,
@@ -1650,7 +1698,9 @@ def pr_commits(base: str, head: str):
             "author": author,
             "paths": paths,
             "sources": sources,
-            "pins": pins,
+            # For the library update's exemption alone (DRE-14357): `sources`
+            # decides what is code, and these never do.
+            "keel_files": _keel_files(f"{sha}^", sha, paths),
             "claims": [v.strip() for v in claims if v.strip()],
             "added": added,
         })
@@ -1761,7 +1811,7 @@ def main(argv: list[str]) -> int:
               f"RED-test")
         return 0
     if is_keel_updates_pr(head_ref, opener):
-        beyond = beyond_keel_update(commits)
+        beyond = beyond_keel_update(commits, whole_difference(base, head))
         if beyond is None:
             for c in commits:
                 print(line(c))
