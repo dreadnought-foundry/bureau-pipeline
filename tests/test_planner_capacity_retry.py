@@ -46,7 +46,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 import yaml
@@ -628,6 +630,68 @@ def test_a_genuine_failure_gets_no_retry_with_a_fallback_file(tmp_path, payload,
     got = _decide(tmp_path, payload, model, fallback=f"{SECOND}\n")
     assert got["retry"] == "false"
     assert got["model"] == ""
+
+
+# A sweep's model may also be a rung of the walk. The file then holds today's
+# planner, and today's planner is where the retry goes (DRE-9859).
+
+@pytest.fixture(scope="module")
+def sweep_tree(tmp_path_factory):
+    return _pipeline_tree(tmp_path_factory.mktemp("sweep") / "tree")
+
+
+def _decide_in_sweep(tree, tmp_path, model, *, fallback, declares, window=(-5, 5)):
+    """`decide` on a refusal of `model`, in a tree that declares a sweep of
+    `declares` — or carries `declares` as the file's text when it isn't an id."""
+    day = datetime.now(ZoneInfo("America/Los_Angeles")).date()
+    start, end = (str(day + timedelta(days=n)) for n in window)
+    (tree / "config" / "planner-sweep.json").write_text(
+        declares if declares.startswith("{") else json.dumps(
+            {"model": declares, "arms": ["held", "medium"], "from": start, "until": end}))
+    out = tmp_path / "sweep-out"
+    out.unlink(missing_ok=True)
+    (tmp_path / "fallback.txt").write_text(fallback)
+    proc = subprocess.run(
+        [sys.executable, str(tree / "scripts" / "planner_capacity.py"), "decide",
+         _write(tmp_path, "x.json", _refusal(model)), "--model", model,
+         "--fallback-file", str(tmp_path / "fallback.txt"), "--github-output", str(out)],
+        capture_output=True, text=True, env=model_fixture.home_env(tree, HOME))
+    assert proc.returncode == 0, proc.stderr
+    got = _outputs(out)
+    return got["retry"], got["model"], got["effort_arg"]
+
+
+@pytest.mark.parametrize("model", [SECOND, LAST], ids=["a-middle-rung", "the-last-rung"])
+def test_the_open_sweeps_model_on_the_walk_falls_to_todays_planner(sweep_tree, tmp_path, model):
+    got = _decide_in_sweep(sweep_tree, tmp_path, model, fallback=f"{TOP}\n", declares=model)
+    # TOP declares no level in the frozen document, so none is asked for: never
+    # the arm's.
+    assert got == ("true", TOP, "")
+
+
+@pytest.mark.parametrize("window", [(-9, -1), (1, 9)], ids=["closed", "not-open-yet"])
+def test_outside_the_window_the_walk_decides_as_today(sweep_tree, tmp_path, window):
+    got = _decide_in_sweep(sweep_tree, tmp_path, LAST, fallback=f"{TOP}\n",
+                           declares=LAST, window=window)
+    assert got == ("false", "", "")
+
+
+def test_any_other_model_falls_to_its_own_next_rung_in_the_window(sweep_tree, tmp_path):
+    got = _decide_in_sweep(sweep_tree, tmp_path, TOP, fallback=f"{LAST}\n", declares=LAST)
+    assert got == ("true", SECOND, "--effort high")
+
+
+@pytest.mark.parametrize("fallback", ["", "\n", f"{TOP}\n"], ids=["empty", "blank-line", "itself"])
+def test_the_open_sweeps_model_with_no_planner_in_the_file_falls_as_today(
+        sweep_tree, tmp_path, fallback):
+    got = _decide_in_sweep(sweep_tree, tmp_path, TOP, fallback=fallback, declares=TOP)
+    assert got == ("true", SECOND, "--effort high")
+
+
+def test_a_declaration_the_checks_refuse_sweeps_nothing(sweep_tree, tmp_path):
+    got = _decide_in_sweep(sweep_tree, tmp_path, LAST, fallback=f"{TOP}\n",
+                           declares=json.dumps({"model": LAST}))
+    assert got == ("false", "", "")
 
 
 def _default_walk():

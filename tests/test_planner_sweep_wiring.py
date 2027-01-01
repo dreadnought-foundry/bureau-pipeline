@@ -1,14 +1,14 @@
-"""The planner sweep starts: its 28-day window is declared, and plan.yml's
-`Select model` step passes each epic to the selector (DRE-9859, epic DRE-9622).
+"""The planner sweep is ready to start: plan.yml's `Select model` step passes
+each epic to the selector, and one file starts it (DRE-9859, epic DRE-9622).
 
 DRE-9856 built the mechanism: `model_fallback.py select planner --epic <DRE-N>`
 reads `config/planner-sweep.json` (`scripts/planner_sweep.py`) and, inside the
 declared window, plans the epic on its arm. What this file pins:
 
-* `config/planner-sweep.json` loads with no refusal, names the contract's model
-  and arms, spans at most 28 days and opens no earlier than three days after
-  the day it was written. "At most", because the documented early stop is one
-  line in that file, and every stop it allows passes (`EarlyStopTest`);
+* `config/planner-sweep.json`, from the day somebody adds it, loads with no
+  refusal, names the contract's model and arms and spans at most 28 days. Until
+  then nothing is swept. "At most", because the documented early stop is one
+  line in that file, and every stop it allows passes;
 * both `select planner` calls in `Select model` pass `--epic "$EPIC"` on the
   epic route and on no other, no `select` call in plan.yml passes `--card`, and
   no other one passes `--epic`;
@@ -51,12 +51,10 @@ MODEL = "claude-fable-5-2"
 ARMS = ["held", "medium", "high", "xhigh"]
 KEYS = ["model", "arms", "from", "until"]
 
-# The day the declaration was committed, Pacific, and the window as declared.
-# The live file may end earlier: an early stop shortens it there alone.
-WRITTEN = date(2026, 12, 29)
-EARLIEST_FROM = WRITTEN + timedelta(days=3)
-DECLARED_FROM = date(2027, 1, 1)
-DECLARED_UNTIL = date(2027, 1, 28)
+# The test's own window. The real one is written when the sweep is started, so
+# no date of it stands here or in the note.
+EXAMPLE_FROM = date(2031, 3, 3)
+EXAMPLE_UNTIL = date(2031, 3, 30)
 MAX_DAYS = 28  # both ends included
 
 FALLBACK_NAME = "model-fallback.txt"
@@ -90,23 +88,27 @@ def _calls(run: str, pattern) -> list[str]:
 # 1. The declaration                                                           #
 # --------------------------------------------------------------------------- #
 
-def window_errors(doc) -> list[str]:
-    """Every way the window breaks the card's rules. One that closed before
-    EARLIEST_FROM swept nothing, so it may open earlier: that is the early
-    stop's "and `from` too"."""
-    start, end = date.fromisoformat(doc["from"]), date.fromisoformat(doc["until"])
+def file_errors(path: Path) -> list[str]:
+    """Every way the file at `path` breaks the card's rules. No file breaks
+    none: that is the sweep before somebody starts it."""
+    doc = planner_sweep.load(path)
+    if doc is None:
+        return []
     errors = []
-    if (end - start).days + 1 > MAX_DAYS:
-        errors.append(f"spans {(end - start).days + 1} days, more than {MAX_DAYS}")
-    if end >= EARLIEST_FROM > start:
-        errors.append(f"opens {start}, before {EARLIEST_FROM}, while open until {end}")
+    if list(doc) != KEYS or doc["model"] != MODEL or doc["arms"] != ARMS:
+        errors.append(f"is not {KEYS} with {MODEL} and {ARMS}")
+    days = (date.fromisoformat(doc["until"]) - date.fromisoformat(doc["from"])).days + 1
+    if days > MAX_DAYS:
+        errors.append(f"spans {days} days, more than {MAX_DAYS}")
+    if len(path.read_text(encoding="utf-8").splitlines()) != 1:
+        errors.append("is not one line")
     return errors
 
 
 def declared() -> dict:
-    """The declaration as first written, whatever a later stop did to it."""
-    return {"model": MODEL, "arms": list(ARMS), "from": DECLARED_FROM.isoformat(),
-            "until": DECLARED_UNTIL.isoformat()}
+    """A declaration as the note says to write it, opening on EXAMPLE_FROM."""
+    return {"model": MODEL, "arms": list(ARMS), "from": EXAMPLE_FROM.isoformat(),
+            "until": EXAMPLE_UNTIL.isoformat()}
 
 
 def early_stop(doc, yesterday: date) -> dict:
@@ -117,53 +119,46 @@ def early_stop(doc, yesterday: date) -> dict:
 
 
 class DeclarationTest(unittest.TestCase):
+    """The file starts the sweep, and adding it is a change of its own: these
+    checks hold it from the day it arrives, and pass while there is none."""
+
     def setUp(self):
-        self.doc = planner_sweep.load()
-        self.assertIsNotNone(self.doc, "config/planner-sweep.json is missing")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "planner-sweep.json"
 
-    def test_it_is_the_file_at_the_sweep_path(self):
+    def errors(self, doc, **dumps) -> list[str]:
+        self.path.write_text(json.dumps(doc, **dumps) + "\n", encoding="utf-8")
+        return file_errors(self.path)
+
+    def test_this_repositorys_file_keeps_the_rules_or_is_not_there(self):
         self.assertEqual(SWEEP_JSON.resolve(), planner_sweep.SWEEP_PATH)
+        self.assertEqual([], file_errors(SWEEP_JSON))
 
-    def test_its_shape_is_the_contracts(self):
-        self.assertEqual(KEYS, list(self.doc))
-        self.assertEqual(MODEL, self.doc["model"])
-        self.assertEqual(ARMS, self.doc["arms"])
+    def test_no_file_is_no_sweep(self):
+        self.assertIsNone(planner_sweep.load(self.path))
+        self.assertEqual([], file_errors(self.path))
 
-    def test_its_window_keeps_the_rules(self):
-        self.assertEqual([], window_errors(self.doc))
+    def test_the_declaration_the_note_shows_keeps_the_rules(self):
+        self.assertEqual([], self.errors(declared()))
+        self.assertEqual(MAX_DAYS, (EXAMPLE_UNTIL - EXAMPLE_FROM).days + 1)
 
-    def test_it_is_the_declared_window_or_an_early_stop_of_it(self):
-        until = date.fromisoformat(self.doc["until"])
-        self.assertLessEqual(until, DECLARED_UNTIL)
-        want = declared() if until == DECLARED_UNTIL else early_stop(declared(), until)
-        self.assertEqual(want, self.doc)
+    def test_the_checks_bite(self):
+        for name, doc, dumps in (
+                ("29 days", dict(declared(), until=str(EXAMPLE_UNTIL + timedelta(days=1))), {}),
+                ("another model", dict(declared(), model="claude-opus-5-5"), {}),
+                ("fewer arms", dict(declared(), arms=ARMS[:3]), {}),
+                ("several lines", declared(), {"indent": 2})):
+            with self.subTest(name):
+                self.assertEqual(1, len(self.errors(doc, **dumps)))
 
-    def test_the_declared_window_is_28_days_opening_three_days_after_it_was_written(self):
-        self.assertEqual(MAX_DAYS, (DECLARED_UNTIL - DECLARED_FROM).days + 1)
-        self.assertGreaterEqual(DECLARED_FROM, EARLIEST_FROM)
-        self.assertEqual([], window_errors(declared()))
-
-    def test_window_errors_bites(self):
-        too_long = dict(declared(), until="2027-01-29")
-        too_early = dict(declared(), **{"from": "2026-12-31", "until": "2027-01-27"})
-        self.assertEqual(1, len(window_errors(too_long)), window_errors(too_long))
-        self.assertEqual(1, len(window_errors(too_early)), window_errors(too_early))
-
-
-class EarlyStopTest(unittest.TestCase):
-    """Every stop docs/planner-sweep.md allows — before the window opens, on
-    its first day, part way, on its last day — passes the checks above."""
-
-    def test_the_declaration_is_one_line(self):
-        self.assertEqual(1, len(SWEEP_JSON.read_text(encoding="utf-8").splitlines()))
-
-    def test_every_documented_stop_passes(self):
-        for yesterday in (date(2026, 12, 29), date(2026, 12, 31), date(2027, 1, 1),
-                          date(2027, 1, 14), date(2027, 1, 27)):
+    def test_every_stop_the_note_allows_passes(self):
+        """Before the window opens, on its first day, part way, on its last."""
+        for days in (-3, -1, 0, 13, MAX_DAYS - 2):
+            yesterday = EXAMPLE_FROM + timedelta(days=days)
             stopped = early_stop(declared(), yesterday)
             with self.subTest(yesterday=yesterday.isoformat()):
-                self.assertEqual([], planner_sweep.declaration_errors(stopped))
-                self.assertEqual([], window_errors(stopped))
+                self.assertEqual([], self.errors(stopped))
                 self.assertFalse(
                     planner_sweep.in_window(stopped, yesterday + timedelta(days=1)))
 
@@ -255,7 +250,7 @@ class RunTest(unittest.TestCase):
     product root, with the real selector, the declared window in place and
     today's date set inside it."""
 
-    TODAY = DECLARED_FROM + timedelta(days=10)
+    TODAY = EXAMPLE_FROM + timedelta(days=10)
 
     @classmethod
     def setUpClass(cls):
@@ -388,8 +383,18 @@ class DocTest(unittest.TestCase):
         self.has("DRE-9622", "Claude Fable 5.2", "swept fresh", "carried over from Opus 5.5")
 
     def test_the_window_and_the_arms(self):
-        self.has(DECLARED_FROM.isoformat(), DECLARED_UNTIL.isoformat(), "28 days",
-                 "`held`", "`medium`", "`high`", "`xhigh`")
+        self.has("28 days", "`held`", "`medium`", "`high`", "`xhigh`")
+
+    def test_how_it_starts(self):
+        """A named event starts it, never a date written here beforehand."""
+        self.has("starts when somebody adds `config/planner-sweep.json`",
+                 "Until then nothing is swept",
+                 "the day the planner is running on real cards again",
+                 "`from` plus 27 days")
+        self.assertEqual([], re.findall(r"\b20\d\d-\d\d-\d\d\b", self.flat))
+
+    def test_a_second_try_goes_to_todays_planner_wherever_fable_stands(self):
+        self.has("is today's planner, also when Fable 5.2 is itself a rung")
 
     def test_what_does_not_change_and_what_is_logged(self):
         self.has("ladder and the model home are not changed", "`planner-sweep:`",
