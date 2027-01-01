@@ -755,7 +755,8 @@ jobs:
           # Empty on a schedule's thin payload, where the script falls back to
           # GITHUB_REF_NAME — which on a schedule IS the default branch. The
           # stub itself is named by GITHUB_WORKFLOW_REF, the caller's. Here it
-          # serves a deferral that names its own minute (DRE-6005).
+          # serves a deferral that names its own minute (DRE-6005) and a
+          # release the spacing stopped (DRE-15183).
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           args=()

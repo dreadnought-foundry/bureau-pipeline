@@ -17,6 +17,9 @@ posts it, and the word stays only when all of these are proven:
     on an approve;
   * its changed files were listed and `.github/bureau/release.json` is not
     among them: a change to the mark is always gated as `live`;
+  * the project doesn't have it wait for an approving review before the merge
+    (`order_sensitive_refresh.review_first`): there the merge waits for an
+    APPROVE, and the fix run this word would stop is the way to one;
   * the gate has nothing against its `What's new:` line. It holds on that line
     in either stage, and the fix run this word would stop is what mends it.
 
@@ -33,12 +36,14 @@ rewrites F in place when the word goes, and prints `serious=yes|no`, or
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import re
 import subprocess  # nosec B404 — fixed-arg calls to the gh CLI only
 import sys
 
 import merge_gate
+import order_sensitive_refresh as settings
 import proof_record
 import release_stage
 from verdict_cause import SERIOUS_PREFIX, verdict_serious
@@ -61,8 +66,36 @@ def read_pull(repo: str, pr: str) -> dict:
     pages = _gh(f"repos/{repo}/pulls/{pr}/files?per_page=100", "--paginate", "--slurp")
     files = [f[key] for page in pages for f in page
              for key in ("filename", "previous_filename") if f.get(key)]
-    return {"ref": pull["head"]["ref"], "files": files,
+    return {"ref": pull["head"]["ref"], "head": pull["head"].get("sha") or "", "files": files,
             "body": pull.get("body") or "", "created_at": pull.get("created_at") or ""}
+
+
+def read_settings(repo: str, ref: str = ""):
+    """The project's merge settings at `ref`, or on its default branch. A file that
+    isn't there is no setting. Raises when the read fails."""
+    path = f"repos/{repo}/contents/{settings.DECLARATION_PATH}" + (f"?ref={ref}" if ref else "")
+    try:
+        doc = _gh(path)
+    except subprocess.CalledProcessError as e:
+        if "HTTP 404" in (e.stderr or ""):
+            return settings.NO_DECLARATION
+        raise
+    try:
+        return json.loads(base64.b64decode(doc["content"]))
+    except ValueError:
+        return settings.UNREADABLE
+
+
+def review_first(repo: str, at: dict) -> str:
+    """What makes this change wait for an approving review, as the gate reads it."""
+    declaration = read_settings(repo)
+    changed = {"files": [{"filename": name} for name in at["files"]]}
+    said = settings.review_first(declaration, changed)
+    if said == settings.REVIEW_ASK:
+        if not at["head"]:
+            return settings.REVIEW_UNREADABLE  # `main` would be read in its place
+        said = settings.review_first(declaration, changed, read_settings(repo, at["head"]))
+    return said
 
 
 def refused(repo: str, pr: str) -> str:
@@ -81,6 +114,9 @@ def refused(repo: str, pr: str) -> str:
             return f"it changes {RELEASE_PATH}"
         if merge_gate.evaluate_whats_new(ref, at["body"], at["created_at"]):
             return "the gate holds on its What's new line"
+        first = review_first(repo, at)
+        if first and first != settings.REVIEW_NO_FAULT:
+            return f"its merge waits for an approving review ({first})"
     except Exception as e:  # noqa: BLE001 — every doubt takes the word off
         return f"a read failed ({type(e).__name__})"
     return ""
