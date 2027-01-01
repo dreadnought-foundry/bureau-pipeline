@@ -11,6 +11,9 @@ of this change, and a rule nothing reads back is a rule that gets edited away.
 The strings checked are the ones the sibling cards share, so a section that
 drifts from them is caught here rather than in six apps at once.
 
+What the version line's three parts mean is not display. It stands in
+`standards/release-stage.md` (DRE-15387), with a test file of its own.
+
 The server half — the `built_at` field on `GET /health`, who stamps it, and
 what a rollback does to it — lives in `standards/architecture.md`, not in the
 design standard: `design.md` reaches only the frontend and verifier agents,
@@ -139,13 +142,24 @@ def test_block_is_one_shared_part_taken_from_deltasolv():
 
 def test_version_line_and_release_time_strings():
     section = _section()
-    assert "`v{version} (build {build})`" in section
-    assert "`v83 (build 6ba22d6b)`" in section
-    assert _loose("reads `v{version}` alone").search(section)
-    # Both halves of the version line are sourced, so six apps give one answer.
+    # Version, build and hex, in that order and with no `v` in front (DRE-15387).
+    assert "`{version} (build {build} · {hex})`" in section
+    assert "`1.4 (build 12 · 0a1b2c3d)`" in section
+    # A part nobody knows is left out, and the known ones stay: most apps know
+    # their hex before they know a build.
+    assert _loose("a part that is not known is left out and the known ones stay"
+                  ).search(section)
+    assert _loose("with no build known it reads `{version} ({hex})`").search(section)
+    assert _loose("with no hex known `{version} (build {build})`").search(section)
+    assert _loose("with no version known `build {build} · {hex}`").search(section)
+    # What the parts mean stands once (tests/test_version_and_build_standard.py).
+    assert _loose('what the three parts mean is in `standards/release-stage.md`, '
+                  '"Version and build numbers"').search(section)
+    # The hex and the build are sourced, so every app gives one answer.
+    assert _loose("`{build}` is the `build` it serves there").search(section)
     assert _loose(
-        "`{version}` is the release and `{build}` the short commit the app "
-        "already serves on `GET /health`"
+        "`{hex}` is the first eight characters of the commit the app already "
+        "serves on `GET /health`"
     ).search(section)
     assert "`Released {Mon} {D}, {YYYY}, {h}:{mm} {AM|PM} {zone}`" in section
     assert "`Released Dec 16, 2026, 11:35 AM PT`" in section
