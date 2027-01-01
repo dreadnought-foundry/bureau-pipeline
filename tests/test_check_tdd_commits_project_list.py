@@ -10,6 +10,7 @@ only in agent-bureau: nothing proves it anywhere else.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -171,6 +172,100 @@ def test_every_line_the_generator_writes_is_an_entry(line):
 ])
 def test_a_line_the_generator_does_not_write_is_code(line):
     assert judged(AGENT_BUREAU, after=listing(line)) == {"code"}
+
+
+def entry_written(slug, state="archived", sentence=None):
+    """One entry line as agent-bureau's generator writes it."""
+    said = "None" if sentence is None else json.dumps(sentence)
+    return f'    "{slug}": {{"state": "{state}", "throwaway": {said}}},\n'
+
+
+@pytest.mark.parametrize("slug", [
+    "shop", "a-made-up-shop-2", "3d-parts", "4", "x", "shop2", "trial--two"])
+@pytest.mark.parametrize("state", ["archived", "deleted", "retired", "active", "x"])
+def test_every_kind_of_project_is_an_entry(slug, state):
+    assert judged(AGENT_BUREAU, after=listing(entry_written(slug, state))) == {"docs"}
+
+
+@pytest.mark.parametrize("sentence", [
+    "", "A", "A trial, for one day", "It's {here} #1: 'so' / \\ and \"so\"",
+    "Tab\t, line\n, return\r, form\f, back\b", "\x00\x1f\x7f", "Café \u2028 \U0001f6a2",
+])
+def test_every_sentence_is_an_entry_as_json_writes_it(sentence):
+    """With the signs beyond ASCII written out, and as they are."""
+    escaped = entry_written("shop", sentence=sentence)
+    plain = escaped.replace(json.dumps(sentence),
+                            json.dumps(sentence, ensure_ascii=False))
+    assert judged(AGENT_BUREAU, after=listing(escaped)) == {"docs"}
+    assert judged(AGENT_BUREAU, after=listing(plain)) == {"docs"}
+
+
+GOOD = entry_written("shop")
+
+
+@pytest.mark.parametrize("line", [
+    # Names and states the generator is never given.
+    *(entry_written(slug) for slug in (
+        "Shop", "sHop", "_shop", "my_shop", "my.shop", "-shop", ".shop",
+        "my shop", "my/shop", "shöp", "")),
+    *(entry_written("shop", state) for state in (
+        "", "Archived", "arCHived", "on-hold", "on hold", "on_hold", "state2",
+        "a.b", "gelöscht")),
+    # Other ways to write the sentence.
+    *(GOOD.replace("None", said) for said in (
+        "", "none", "null", "False", "5", "()", "NoneNone", "'a'", 'r"a"',
+        'f"a"', 'b"a"', '"a", "b"', '"a" if LIMIT else "b"', '"a",',
+        r'"\x41"', r'"\a"', r'"\v"', r'"\0"', "\"\\'\"", r'"\N{DASH}"',
+        r'"\U00000041"', r'"\u00C9"', r'"\u00e"', '"a\tb"', '"a\x0cb"',
+        '"a\x1fb"')),
+    # Another frame.
+    f" {GOOD}", GOOD[1:], GOOD.lstrip(" "), f"\t{GOOD.lstrip(' ')}",
+    GOOD.replace(",\n", "\n"), GOOD.replace(",\n", ", \n"),
+    GOOD.replace(",\n", ",,\n"), GOOD.replace(",\n", ",\r\n"),
+    GOOD.replace(",\n", f",{GOOD}"), GOOD.replace('"', "'"),
+    GOOD.replace('": {', '":{'), GOOD.replace('": {', '":  {'),
+    GOOD.replace('{"state', '{ "state'), GOOD.replace('e": "', 'e":"'),
+    GOOD.replace('e": "', 'e":  "'), GOOD.replace(', "throw', ',"throw'),
+    GOOD.replace(', "throw', ',  "throw'), GOOD.replace('y": ', 'y":'),
+    GOOD.replace('y": ', 'y":  '), GOOD.replace("None}", "None }"),
+    GOOD.replace("None}", "None,}"), GOOD.replace("state", "stage"),
+    GOOD.replace("throwaway", "why"),
+    '    "shop": {"throwaway": None, "state": "archived"},\n',
+])
+def test_a_line_close_to_an_entry_is_code(line):
+    added = listing(SHOP + line)
+    assert added != BEFORE
+    assert tdd._around_generated_literal(
+        LISTING, added, tdd._BEGIN_PROJECT_LISTING, tdd._END_PROJECT_LISTING) is None
+    assert judged(AGENT_BUREAU, after=added) == {"code"}
+    # The line stands on both sides, and only an entry is new.
+    assert judged(AGENT_BUREAU, before=added, after=listing(GONE + line)) == {"code"}
+
+
+@pytest.mark.parametrize("opens", [
+    f" {OPENS}", f"{OPENS} ", OPENS.replace(" = {", " =  {"), f"{OPENS}}}",
+    OPENS.replace("LISTING_MARKS", "REPOS"), "",
+])
+def test_an_opening_line_of_another_form_is_code(opens):
+    assert judged(AGENT_BUREAU, before=listing(opens=opens),
+                  after=listing(GONE, opens=opens)) == {"code"}
+
+
+def test_the_list_as_agent_bureau_writes_it_is_recognized():
+    """The lines around the entries are copied from agent-bureau's commit
+    0bd73039f7b328462b8757ca53325e23b7449b30; the projects are made up."""
+    text = '''\
+# BEGIN generated project-listing mirror — DO NOT EDIT BY HAND.
+# Generated from config/onboarding/*.json (`state`, `throwaway`) — run `make sync-mirrors` to update.
+LISTING_MARKS: dict[str, dict[str, str | None]] = {
+    "shop-trial": {"state": "archived", "throwaway": None},
+    "trial": {"state": "deleted", "throwaway": None},
+}
+# END generated project-listing mirror
+'''
+    for entry in text.splitlines(keepends=True)[3:5]:
+        assert judged(AGENT_BUREAU, before=text.replace(entry, ""), after=text) == {"docs"}
+        assert judged(AGENT_BUREAU, before=text, after=text.replace(entry, "")) == {"docs"}
 
 
 @pytest.mark.parametrize("mark", ["\x0c", "\u2028"])
