@@ -169,6 +169,8 @@ class GitHub:
         self.refuse: set[str] = set()
         self.refuse_notes = False
         self.calls: list[list] = []
+        self.log: str | None = "a real crash"
+        self.now: dict[int, str] = {}  # the head a pull request has moved to
 
     def run(self, argv, **_kw):
         assert argv[0] == "gh", argv
@@ -196,6 +198,14 @@ class GitHub:
             job = int(args[1].split("/check-runs/")[1].split("/")[0])
             found = self.annotations.get(job)
             return refused() if found is None else answer(found)
+        if args[:2] == ["run", "view"]:
+            assert "--log-failed" in args, args
+            return refused() if self.log is None else SimpleNamespace(
+                returncode=0, stdout=self.log, stderr="")
+        if args[0] == "api" and "/pulls/" in args[1]:
+            number = int(args[1].rsplit("/", 1)[1])
+            [head] = [p["headRefOid"] for p in self.prs if p["number"] == number]
+            return SimpleNamespace(returncode=0, stdout=self.now.get(number, head), stderr="")
         if args[:2] == ["run", "rerun"]:
             if args[2] in self.refuse:
                 return refused("HTTP 403: Resource not accessible by integration")
@@ -707,3 +717,43 @@ def test_the_note_is_declared_unconverted():
 def test_the_step_runs_in_the_sweep():
     import inspect  # noqa: PLC0415
     assert "rerun_no_verdict_verify," in inspect.getsource(reconcile.main)
+
+
+# --------------------------------------------------------------------------- #
+# a run that lost its sign-in (DRE-13625)                                      #
+# --------------------------------------------------------------------------- #
+
+
+class TestALostSignIn:
+    def _github(self, attempt, log="lost"):
+        import credential_rotation
+
+        github = GitHub(PR_4789, listings={PR_4789.head: _listing(PR_4789, attempt=attempt)},
+                        annotations={PR_4789.job: []})
+        github.log = f"call / verify\tstep\t2026-12-01T19:49:00Z {credential_rotation.log_line()}\n" \
+            if log == "lost" else log
+        return github
+
+    def test_the_sweep_starts_it(self):
+        github = self._github(1)
+        _pass(github, _pt(12, 50))
+        assert github.reruns == [_rerun(PR_4789)] and "sign-in" in github.notes[0][1]
+
+    @pytest.mark.parametrize("now", ["f" * 40, ""])
+    def test_the_sweeps_start(self, now):
+        github = self._github(1)
+        github.now[PR_4789.number] = now
+        _pass(github, _pt(12, 50))
+        assert github.reruns == [] and github.notes == []
+
+    @pytest.mark.parametrize("attempt", [2, 3])
+    @pytest.mark.parametrize("log", ["lost", None])
+    def test_it_is_left_alone(self, attempt, log):
+        github = self._github(attempt, log)
+        _pass(github, _pt(12, 50))
+        assert github.reruns == [] and github.notes == []
+
+    def test_a_crash_of_another_kind_is_re_run_as_before(self):
+        github = self._github(3, "a real crash")
+        _pass(github, _pt(12, 50))
+        assert github.reruns == [_rerun(PR_4789)]

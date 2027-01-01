@@ -512,6 +512,8 @@ def _payload(**overrides) -> dict:
         "github.event.workflow_run.head_branch": "agent/DRE-3416-native-binary",
         "github.event.workflow_run.head_sha": SHA,
         "github.event.workflow_run.html_url": RUN_URL,
+        "github.event.workflow_run.run_attempt": "1",
+        "needs.classify.outputs.rule": "none",
         "github.event.workflow_run.name": "Agent Task (reusable)",
         "github.event.workflow_run.id": RUN_ID,
         "github.event.workflow_run.head_repository.full_name": "o/r",

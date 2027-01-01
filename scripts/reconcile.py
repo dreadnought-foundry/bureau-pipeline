@@ -168,6 +168,7 @@ import check_before_merge  # noqa: E402 — DRE-11687: the label that keeps a dr
 import card_pr  # noqa: E402 — ONE source for "does this card have a PR?" (DRE-2316)
 import comment_access  # noqa: E402 — whether a decision's writer is a member of the project
 import console_receipt  # noqa: E402 — an unchecked receipt is not a refused one (DRE-4153)
+import credential_rotation  # noqa: E402 — a review that lost its sign-in (DRE-13625)
 # DRE-2687: ONE source for the critic's own alert tag — the aged-Intake
 # escalation carries the reason the critic already stated, and must read the
 # marker from the module that writes it.
@@ -8294,6 +8295,13 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
                 # it is still without a verdict — not re-run again. The CI
                 # runs beside it still are, and then the question goes.
                 verify_spent, verify_id = verify_id, None
+            else:  # DRE-13625: a run that lost its sign-in is started once
+                lost = _lost_sign_in(found)
+                if found.get("attempt") != 1 and lost is not False:
+                    verify_spent, verify_id = verify_id, None
+                elif lost and _head_now(pr) != head:
+                    waits.append("the pull request does not stand at this commit any "
+                                 "more, or it could not be read")
     for check in not_green:
         owner = canceled_check.run_of(check)
         if owner in rerun or (owner is not None and owner in (verify_id, verify_spent)):
@@ -8324,8 +8332,8 @@ def review_cap_rerun(card: dict, pr: dict, tag: str) -> CapRerun:
         # re-ran beside the Verify run, and the Verify run itself.
         beside = (f" — re-ran {', '.join(f'run {i}' for i in went_ci)} beside it"
                   if went_ci else "")
-        ask(f"the Verify run {verify_spent} was re-run once at this head "
-            f"({VERIFY_NO_VERDICT_RERUN_KEY}) and still has no verdict{beside}")
+        ask(f"the Verify run {verify_spent} was re-run already at this head "
+            f"and still has no verdict{beside}")
         named = [job for jobs in went_ci.values() for job in jobs]
         named.append(f"the Verify run {verify_spent}")
         return CapRerun(False, tuple(dict.fromkeys(named)))
@@ -19561,7 +19569,12 @@ def _authoritative_review_checks(
 
 
 def _crashed_review_run_at_head(sha: str) -> str:
-    """The run id of the NEWEST crashed review run at this head, or "".
+    """The run id of `_crashed_review_at_head`, or ""."""
+    return str(_crashed_review_at_head(sha).get("databaseId") or "")
+
+
+def _crashed_review_at_head(sha: str) -> dict:
+    """The listing's row for the NEWEST crashed review run at this head, or {}.
 
     DRE-5802. A crashed `pull_request` review leaves its red `call / review`
     on the head, and only a new attempt of THAT run replaces it: a
@@ -19573,26 +19586,114 @@ def _crashed_review_run_at_head(sha: str) -> str:
     Read off the run listing at the head commit, never a check run's
     `details_url` (DRE-5292 — it can be the App's homepage). The newest
     crashed run is the one whose check GitHub reads for the name. An
-    unreadable listing answers "" and the caller falls back to the dispatch.
+    unreadable listing answers {} and the caller falls back to the dispatch.
     """
     out = gh_actions_read(
         "run", "list", "--repo", REPO, "--workflow", review_workflow(),
         "--commit", sha, "--limit", "20",
-        "--json", "databaseId,status,conclusion,createdAt",
+        "--json", "databaseId,status,conclusion,createdAt,attempt,event,updatedAt",
     )
     try:
         runs = json.loads(out or "[]")
     except ValueError:
-        return ""
+        return {}
     crashed = [
         r for r in runs if isinstance(r, dict)
         and r.get("status") == "completed"
         and r.get("conclusion") in _REVIEW_CRASH_CONCLUSIONS
         and str(r.get("databaseId") or "").isdigit()
     ]
-    if not crashed:
-        return ""
-    return str(max(crashed, key=lambda r: r.get("createdAt") or "")["databaseId"])
+    return max(crashed, key=lambda r: r.get("createdAt") or "", default={})
+
+
+#: How long the medic has to start a review again after a lost sign-in before
+#: the sweep does it (DRE-13625): VERIFY_MEDIC_MINUTES's reading.
+REVIEW_MEDIC_MINUTES = VERIFY_MEDIC_MINUTES
+
+
+class _LostSignIn(NamedTuple):
+    """A run that lost its sign-in, and whose turn it is now."""
+
+    run_id: str
+    then: str
+
+
+#: The first attempt lost it: the medic starts the run again, and after
+#: REVIEW_MEDIC_MINUTES the sweep does.
+MEDICS_TURN, SWEEPS_TURN = "medic", "sweep"
+#: A later attempt lost it, so nothing starts the run any more.
+LOST_AGAIN = "lost-again"
+#: A later attempt whose log could not be read: nothing starts it this pass.
+LOG_UNREAD = "log-unread"
+
+
+def _failed_log(run_id: str) -> str | None:
+    """The log of the failed steps of the run's newest attempt, or None when it
+    could not be read.
+
+    What it costs, weighed: one download of the failed jobs' logs for each run
+    asked about, in each pass that still finds it. Only a review or a Verify run
+    that failed at an open pull request's newest commit is asked about, after
+    every cheaper guard, so an ordinary pass downloads none. The line that
+    names a lost sign-in is printed to the log and nowhere else, so the run's
+    record and its checks can't answer instead."""
+    out, detail = _actions_read(("run", "view", run_id, "--repo", REPO, "--log-failed"))
+    if detail is not None:
+        print(f"lost-sign-in: the log of run {run_id} could not be read ({detail})")
+        return None
+    return out
+
+
+def _lost_sign_in(run: dict) -> bool | None:
+    """Does the run's own log say that its newest attempt lost its sign-in
+    (`credential_rotation.in_log`, the test the medic reads)? None: unread."""
+    log = _failed_log(str(run.get("databaseId") or ""))
+    return None if log is None else credential_rotation.in_log(log)
+
+
+def _lost_sign_in_at_head(sha: str, now: datetime | None = None) -> _LostSignIn | None:
+    """The crashed review at this head when it lost its sign-in (DRE-13625), else
+    None, an ordinary crash. Such a run is started again once, whoever starts it."""
+    run = _crashed_review_at_head(sha)
+    run_id, attempt = str(run.get("databaseId") or ""), run.get("attempt")
+    if not run_id or not isinstance(attempt, int):
+        return None
+    if attempt > 1:
+        lost = _lost_sign_in(run)
+        return (_LostSignIn(run_id, LOG_UNREAD) if lost is None
+                else _LostSignIn(run_id, LOST_AGAIN) if lost else None)
+    try:
+        ended = datetime.fromisoformat(str(run.get("updatedAt") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if run.get("event") != "pull_request" or ended.tzinfo is None or not _lost_sign_in(run):
+        return None
+    overdue = (now or datetime.now(UTC)) - ended > timedelta(minutes=REVIEW_MEDIC_MINUTES)
+    return _LostSignIn(run_id, SWEEPS_TURN if overdue else MEDICS_TURN)
+
+
+def _head_now(pr: dict) -> str:
+    """The commit the pull request stands at now, or "" when it can't be read."""
+    return _gh_as_reader("api", f"repos/{REPO}/pulls/{pr['number']}", "--jq", ".head.sha")
+
+
+def _start_again_after_a_lost_sign_in(pr: dict, run_id: str) -> bool:
+    """Start the run's second attempt, when the pull request still stands at its
+    commit. False when GitHub refuses it: the caller then takes the ordinary
+    retry, whose receipt bounds it."""
+    if _head_now(pr) != pr["headRefOid"]:
+        print(f"crashed-review: PR #{pr['number']} does not stand at "
+              f"{pr['headRefOid'][:8]} any more, or it could not be read — nothing started")
+        return True
+    try:
+        gh_dispatch("run", "rerun", run_id, "--failed", "--repo", REPO)
+    except ReconcileWriteError as e:
+        print(f"WARNING: crashed-review: PR #{pr['number']} — starting run "
+              f"{run_id} again was refused ({e}); taking the ordinary retry")
+        return False
+    print(f"crashed-review: PR #{pr['number']} — started run {run_id} again; "
+          "the head's one retry is unspent")
+    return True
 
 
 def _retry_crashed_review(pr: dict, noun: str = "crashed review") -> str:
@@ -20479,6 +20580,7 @@ def recover_crashed_reviews() -> None:
     unread = set()  # PRs this pass holds only part of — their alert stays open
     refused = set()  # PRs whose head the critic refused for size (DRE-9328)
     resends = {}  # PR number -> the re-send decision it answers (DRE-10708)
+    lost_sign_ins = {}  # PR number -> the run to start again (DRE-13625)
     # DRE-9273: the lift re-checks only what an earlier phase already read.
     swept = {c["identifier"]: c for c in board_read_cards() or ()
              if card_repo(c) == REPO_SLUG}
@@ -20602,13 +20704,42 @@ def recover_crashed_reviews() -> None:
                         # DRE-10708: only a head that reached the report —
                         # never one held or owned by limit recovery.
                         resend = _review_resend_decision(pr, verdict)
-                        if resend.action == review_resend.RESEND:
+                        lost = (_lost_sign_in_at_head(sha)
+                                if resend.action == review_resend.RESEND else None)
+                        if lost is not None and lost.then in (LOST_AGAIN, LOG_UNREAD):
+                            print(f"crashed-review: PR #{pr['number']} — run {lost.run_id} was "
+                                  f"started again already ({lost.then}); not sent again")
+                        elif resend.action == review_resend.RESEND:
                             resends[pr["number"]] = resend
                             eligible.append(pr)
                         elif resend.action != review_resend.NO_CAUSE:
                             print(review_resend.log_line(
                                 pr["number"], sha, resend, _worker_receipt_count(
                                     pr, review_resend.TAG, by=is_worker_pool_comment)))
+                    continue
+                # DRE-13625: a lost sign-in is the medic's to answer first, and
+                # it spends no retry, whoever answers it.
+                lost = _lost_sign_in_at_head(sha)
+                if lost is not None and lost.then == LOST_AGAIN:
+                    # Started again once already, so this one goes to the report.
+                    stuck = _report_crashed_review_cap(pr, max(receipts, 1))
+                    if stuck is not None:
+                        capped.append(stuck)
+                    continue
+                if lost is not None and lost.then == LOG_UNREAD:
+                    print(f"crashed-review: PR #{pr['number']} — run {lost.run_id} was started "
+                          "again already, and its log could not be read; nothing re-run this pass")
+                    continue
+                if lost is not None and lost.then == MEDICS_TURN:
+                    print(
+                        f"crashed-review: PR #{pr['number']} head {sha[:8]} — "
+                        f"run {lost.run_id} lost its sign-in, and the medic "
+                        "starts it again; nothing re-run here"
+                    )
+                    continue
+                if lost is not None:
+                    lost_sign_ins[pr["number"]] = lost.run_id
+                    eligible.append(pr)
                     continue
                 if standing and _hold_without_spending_the_retry(pr):
                     continue  # the crash next door already spent this retry
@@ -20679,6 +20810,9 @@ def recover_crashed_reviews() -> None:
                 _post_pr_note(pr["number"], pipeline_act.receipt(
                     review_resend.ACT, review_resend.note(pr["headRefOid"], resend, k)))
             continue
+        lost_run = lost_sign_ins.get(pr["number"])
+        if lost_run and _start_again_after_a_lost_sign_in(pr, lost_run):
+            continue
         # A released head is NOT on its first re-dispatch, and a line saying
         # so would be the kind of reassuring log DRE-1254 was made of.
         budget = (
@@ -20715,6 +20849,7 @@ _VERIFY_CAUSE_WORDS = {
     "unread": "its failed job's annotations could not be read, so the sweep "
               "waited the hour a rate limit takes to reset",
     "other": "its failed job names no GitHub rate limit",
+    "sign-in": "it lost its sign-in while it ran, and a new attempt gets a working one",
 }
 
 
@@ -20852,7 +20987,11 @@ def _verify_no_verdict_candidate(pr: dict, now: datetime):
             return skip(f"waiting for the allowance to reset until "
                         f"{dead_run.pacific(until)} (the Verify run {run_id}'s "
                         f"attempt {attempt} ended at {at}, and {why})")
-    return pr, run_id, ended, cause
+    lost = _lost_sign_in(found)  # DRE-13625: started again once, whoever starts it
+    if attempt > 1 and lost is not False:
+        return skip(f"the Verify run {run_id} was started again already, and "
+                    + ("it lost its sign-in again" if lost else "its log could not be read"))
+    return pr, run_id, ended, "sign-in" if lost else cause
 
 
 def rerun_no_verdict_verify(now: datetime | None = None) -> None:
@@ -20914,6 +21053,10 @@ def rerun_no_verdict_verify(now: datetime | None = None) -> None:
     reran = 0
     for pr, run_id, ended, cause in eligible[:VERIFY_NO_VERDICT_SWEEP_CAP]:
         number, head = pr["number"], pr["headRefOid"]
+        if cause == "sign-in" and _head_now(pr) != head:
+            print(f"{step}: PR #{number} does not stand at {head[:7]} any more, or it "
+                  "could not be read — nothing re-run")
+            continue
         try:
             gh_dispatch("run", "rerun", str(run_id), "--failed", "--repo", REPO)
         except ReconcileWriteError as e:

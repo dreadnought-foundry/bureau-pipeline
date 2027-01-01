@@ -686,11 +686,19 @@ jobs:
   # `current=false latest=unread` and FAILS OPEN — the rerun runs, with a
   # warning: nothing else is known to restart a plan run nobody restarted,
   # and a duplicate attempt costs less than a dead epic nobody was told
-  # about. Every other workflow skips the read and reruns exactly as before.
+  # about. Every other workflow, but for the last case below, skips the read and
+  # reruns exactly as before.
   # After a rerun that succeeded under the rotation rule, the shared
   # `plan_restart` receipt goes on the epic once (`restart-receipt`), the
   # receipt a sweep would read before restarting that run; a post that
   # fails is a warning, never a failed job.
+  #
+  # …AND A REVIEW OR A TESTER'S RUN THAT LOST ITS SIGN-IN (DRE-13625, `rule ==
+  # review-sign-in-rerun`). Nothing is wrong with the pull request, and a new
+  # attempt gets a working sign-in, so it is started again once, on attempt 1
+  # only, past the reviewer-down back-off. Before it, `attempt-current` must
+  # say that this attempt is still the newest: unlike a plan run, the sweep
+  # restarts a review nobody restarted, so an unread answer starts nothing.
   #
   # `stall_record` carries a copy of this `if:` as its RETRYING value
   # (DRE-6995), and a test holds the two equal: change one, change both.
@@ -702,7 +710,8 @@ jobs:
       (github.event.workflow_run.run_attempt == 1 ||
        needs.classify.outputs.rule == 'out-of-memory-first-kill' ||
        needs.classify.outputs.rule == 'credential-rotation-rerun') &&
-      needs.classify.outputs.infra_crash != 'true' &&
+      (needs.classify.outputs.infra_crash != 'true' ||
+       needs.classify.outputs.rule == 'review-sign-in-rerun') &&
       needs.classify.outputs.class != 'upstream_5xx' &&
       needs.classify.outputs.class != 'linear_ratelimited' &&
       needs.classify.outputs.class != 'standing_defect' &&
@@ -724,14 +733,14 @@ jobs:
       BUREAU_READ_CARD_SEEN_AFTER: ${{ github.event.workflow_run.updated_at }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event.workflow_run.name == 'Agent Plan'
+        if: github.event.workflow_run.name == 'Agent Plan' || needs.classify.outputs.rule == 'review-sign-in-rerun'
         with:
           repository: dreadnought-foundry/bureau-pipeline
           ref: ${{ inputs.pipeline_ref || 'main' }}
           path: .bureau-pipeline
       - name: Is the failed attempt still the newest?
         id: current
-        if: github.event.workflow_run.name == 'Agent Plan'
+        if: github.event.workflow_run.name == 'Agent Plan' || needs.classify.outputs.rule == 'review-sign-in-rerun'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
@@ -745,19 +754,33 @@ jobs:
             *) OUT="current=false latest=unread" ;;
           esac
           if [ "$OUT" = "current=false latest=unread" ]; then
-            echo "::warning title=Attempt not read::The newest attempt of run ${RUN_ID} could not be read, so the medic cannot tell whether anyone re-ran it, and it is re-run anyway."
+            echo "::warning title=Attempt not read::The newest attempt of run ${RUN_ID} could not be read, so the medic cannot tell whether anyone re-ran it. A plan run is re-run anyway; a review is left to the sweep."
           fi
           echo "$OUT"
           for PAIR in $OUT; do echo "$PAIR" >> "$GITHUB_OUTPUT"; done
       - name: Rerun failed jobs once
         id: rerun
         if: >
-          github.event.workflow_run.name != 'Agent Plan' ||
+          (github.event.workflow_run.name != 'Agent Plan' &&
+           needs.classify.outputs.rule != 'review-sign-in-rerun') ||
           steps.current.outputs.current == 'true' ||
-          steps.current.outputs.latest == 'unread'
+          (steps.current.outputs.latest == 'unread' &&
+           needs.classify.outputs.rule != 'review-sign-in-rerun')
         env:
           GH_TOKEN: ${{ github.token }}
+          RULE: ${{ needs.classify.outputs.rule }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          # env, not inline (DRE-1996): the branch name is agent-influenced text.
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
+          # DRE-13625: the commit is read again right before the start.
+          if [ "$RULE" = "review-sign-in-rerun" ]; then
+            TIP=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$HEAD_BRANCH" --jq .object.sha 2>/dev/null) || TIP=""
+            if [ -z "$TIP" ] || [ "$TIP" != "$HEAD_SHA" ]; then
+              echo "::notice::The branch does not stand at this run's commit any more, or it could not be read, so the medic starts nothing."
+              exit 0
+            fi
+          fi
           echo "retrying ${{ github.event.workflow_run.name }} run ${{ github.event.workflow_run.id }} (attempt ${{ github.event.workflow_run.run_attempt }} failed)"
           gh run rerun ${{ github.event.workflow_run.id }} --failed --repo ${{ github.repository }}
       - name: Say on the epic that its plan run was re-run
@@ -824,6 +847,7 @@ jobs:
        needs.classify.outputs.rule == 'out-of-memory' ||
        needs.classify.outputs.rule == 'failed-service-still-named') &&
       needs.classify.outputs.retry == 'false' &&
+      needs.classify.outputs.rule != 'review-sign-in-lost' &&
       needs.classify.outputs.rule != 'refused-by-design' &&
       needs.classify.outputs.rule != 'superseded-on-default' &&
       needs.classify.outputs.card != '' &&
@@ -932,7 +956,8 @@ jobs:
             (github.event.workflow_run.run_attempt == 1 ||
              needs.classify.outputs.rule == 'out-of-memory-first-kill' ||
              needs.classify.outputs.rule == 'credential-rotation-rerun') &&
-            needs.classify.outputs.infra_crash != 'true' &&
+            (needs.classify.outputs.infra_crash != 'true' ||
+             needs.classify.outputs.rule == 'review-sign-in-rerun') &&
             needs.classify.outputs.class != 'upstream_5xx' &&
             needs.classify.outputs.class != 'linear_ratelimited' &&
             needs.classify.outputs.class != 'standing_defect' &&
@@ -968,7 +993,8 @@ jobs:
   # just one plain-English note so the stall is visible without burning quota.
   # The reviewer was DOWN (infra), this is NOT a code rejection; a later natural
   # trigger (a new push, or the rate-limit window resetting) re-reviews. Runs on
-  # attempt 1 only so it posts the note ONCE per failed run, not on every rerun.
+  # attempt 1 only, but for the last case below, so it posts the note ONCE per
+  # failed run, not on every rerun.
   #
   # …and the note NAMES THE CAUSE when the class says which it was (DRE-3430).
   # The literal below blames "an infrastructure rate-limit", and on 2026-09-08
@@ -997,12 +1023,16 @@ jobs:
   # is `reviewer_environment.renewed_mid_review_note`, ahead of both branches:
   # the same opening phrase, so still one note per failed run, plus the line
   # the alarm's witness skips. Composed in Python, never here.
+  #
+  # …and once more for a review or a tester's run that was started again and lost
+  # its sign-in (DRE-13625, `rule == review-sign-in-lost`).
   backoff:
     needs: classify
     if: >
       (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out') &&
-      github.event.workflow_run.run_attempt == 1 &&
-      needs.classify.outputs.infra_crash == 'true' &&
+      (github.event.workflow_run.run_attempt == 1 || needs.classify.outputs.rule == 'review-sign-in-lost') &&
+      (github.event.workflow_run.run_attempt >= 2 || needs.classify.outputs.infra_crash == 'true') &&
+      needs.classify.outputs.rule != 'review-sign-in-rerun' &&
       needs.classify.outputs.limit != 'true'
     # LIGHT, same as `classify` above (DRE-10979).
     runs-on: ${{ fromJSON((github.event.repository.visibility == 'public' || github.repository == 'dreadnought-foundry/bureau-pipeline' || github.repository == 'dreadnought-foundry/bureau-harness') && '["ubuntu-latest"]' || vars.BUREAU_RUNNER_SWITCH == 'runs-on' && '["runs-on/runner=2cpu-linux-arm64"]' || vars.BUREAU_RUNNER_SWITCH == 'blacksmith' && '["blacksmith-2vcpu-ubuntu-2404-arm"]' || '["self-hosted","bureau-light"]') }}
@@ -1043,6 +1073,8 @@ jobs:
           CHECK: ${{ needs.classify.outputs.check }}
           MEANING: ${{ needs.classify.outputs.meaning }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RULE: ${{ needs.classify.outputs.rule }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
           # The card the retry gate already resolved (DRE-2954) — the head
@@ -1060,7 +1092,12 @@ jobs:
           if [ -z "$CARD" ]; then
             exit 0
           fi
-          if [ "${RENEWED_MID_REVIEW:-}" = "true" ]; then
+          if [ "${RULE:-}" = "review-sign-in-lost" ] && [ "${RUN_ATTEMPT:-1}" != "1" ]; then
+            echo "lost its sign-in after it was started again once — the lost-again note"
+            python3 .bureau-pipeline/scripts/reviewer_environment.py lost-again-note \
+              --card "$CARD" --run-url "$RUN_URL" \
+              || echo "::warning title=Lost-again note not written::$CARD's run lost its sign-in after it was started again, and the note could not be posted."
+          elif [ "${RENEWED_MID_REVIEW:-}" = "true" ]; then
             # OUR OWN TOKEN RENEWAL CUT THIS REVIEW OFF (DRE-10862). Not a
             # broken runner and not a rate limit, so neither note below: the
             # same phrase leads this one, and the line it carries tells the
@@ -1362,6 +1399,7 @@ jobs:
       needs.classify.outputs.rule != 'refused-by-design' &&
       needs.classify.outputs.rule != 'superseded-on-default' &&
       needs.classify.outputs.rule != 'credential-rotation-rerun' &&
+      needs.classify.outputs.rule != 'review-sign-in-lost' &&
       needs.classify.outputs.limit != 'true'
     # LIGHT (DRE-10979): the one job in the file that spends a Claude run — the
     # diagnosis agent below, up to twenty minutes and sixty turns of it — reads

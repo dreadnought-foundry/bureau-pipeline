@@ -91,7 +91,7 @@ CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 IN_SCOPE = "steps.scope.outputs.in_scope == 'true'"
 LIVE = "always() && !cancelled() && " + IN_SCOPE
 RETRY = ("always() && !cancelled() && steps.install_claude.outcome == 'success' && "
-         + IN_SCOPE + " && steps.gate1.outputs.real != 'true'")
+         + IN_SCOPE + " && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'")
 TRIED = "always() && steps.verifier.outcome != '' && steps.verifier.outcome != 'skipped'"
 MAIN_STEPS = [
     ("Mint bot token", None),
@@ -125,14 +125,14 @@ MAIN_STEPS = [
      "steps.install_claude.outcome == 'success' && !inputs.shadow"),
     ("Verifier run", IN_SCOPE),
     ("Gate verifier result (attempt 1)", LIVE),
-    ("Clear stale verdict before retry", LIVE + " && steps.gate1.outputs.real != 'true'"),
+    ("Clear stale verdict before retry", LIVE + " && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'"),
     ("Back off before the verifier retry", RETRY),
     # DRE-13828: the retry's own login, the first one being an hour old by then.
     ("Mint worker token for the retry", RETRY),
     ("Verifier run (retry)", RETRY),
     # DRE-9253: the sessions' read lines printed, and the broker stopped.
     ("Read token broker — print the sessions' read lines, and stop", "always()"),
-    ("Gate verifier result (attempt 2)", LIVE + " && steps.gate1.outputs.real != 'true'"),
+    ("Gate verifier result (attempt 2)", LIVE + " && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'"),
     # DRE-13828: how far each try came, on every run whose verifier ran.
     ("Say how far each try came", TRIED),
     ("Keep the tries' records", TRIED),

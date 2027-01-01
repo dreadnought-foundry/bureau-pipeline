@@ -1192,11 +1192,21 @@ jobs:
             echo "real=true" >> "$GITHUB_OUTPUT"
           else
             echo "real=false" >> "$GITHUB_OUTPUT"
+            # DRE-13625: `rotation=true` when the run's own record says that it
+            # lost its sign-in, and nothing else does.
+            if python3 .bureau-pipeline/scripts/credential_rotation.py check "$EXEC_FILE"; then
+              echo "rotation=true" >> "$GITHUB_OUTPUT"
+            fi
             echo "verifier attempt 1 did not produce a real verdict — will retry"
           fi
 
+      # A LOST SIGN-IN SKIPS ALL OF THIS (DRE-13625): the wait, the second try
+      # and its gate. This job was handed its sign-in when it started, so a
+      # second try has the same one. The job ends, and the medic starts the
+      # run again once (`medic_retry.RULE_REVIEW`).
+      #
       - name: Clear stale verdict before retry
-        if: always() && !cancelled() && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true'
+        if: always() && !cancelled() && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'
         run: rm -f /tmp/verify-verdict.md
 
       # Back off before the retry (DRE-2429). This step used to not exist:
@@ -1221,7 +1231,7 @@ jobs:
         # install conjunct — tests/test_gate_pool_and_backoff.py fails if the
         # two ever drift, because a backoff that outlives its retry sleeps
         # 120s on runs that will never retry.
-        if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true'
+        if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'
         run: |
           echo "verifier attempt 1 produced no verdict — waiting 120s before the retry"
           sleep 120
@@ -1234,7 +1244,7 @@ jobs:
       # the first login, as before.
       - name: Mint worker token for the retry
         id: worker_retry
-        if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true'
+        if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'
         continue-on-error: true
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -1269,7 +1279,7 @@ jobs:
         # always(), which is this one. Without the install conjunct the retry
         # would start against an executable the install step never produced,
         # and buy a second identical death for the price of a first.
-        if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true'
+        if: always() && !cancelled() && steps.install_claude.outcome == 'success' && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'
         # Behind the try's own time limit (BUREAU_CLAUDE_TIME_LIMIT_SECONDS below),
         # for a try that does not answer even that. It fails this step, not the job.
         timeout-minutes: 52
@@ -1363,7 +1373,7 @@ jobs:
 
       - name: Gate verifier result (attempt 2)
         id: gate2
-        if: always() && !cancelled() && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true'
+        if: always() && !cancelled() && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true' && steps.gate1.outputs.rotation != 'true'
         continue-on-error: true
         env:
           # Keeps the review's own words out of this log on a private fix (DRE-13620).
@@ -1380,6 +1390,11 @@ jobs:
             echo "real=true" >> "$GITHUB_OUTPUT"
           else
             echo "real=false" >> "$GITHUB_OUTPUT"
+            # DRE-13625: `rotation=true` when the run's own record says that it
+            # lost its sign-in, and nothing else does.
+            if python3 .bureau-pipeline/scripts/credential_rotation.py check "$EXEC_FILE"; then
+              echo "rotation=true" >> "$GITHUB_OUTPUT"
+            fi
             echo "verifier retry also did not produce a real verdict — neutral + fail"
           fi
 
@@ -1524,7 +1539,19 @@ jobs:
       # here: its outcome is the file below, which says `"verdict": null`.
       - name: Fail if verifier never really ran
         if: always() && !cancelled() && steps.scope.outputs.in_scope == 'true' && steps.gate1.outputs.real != 'true' && steps.gate2.outputs.real != 'true' && !inputs.shadow
+        env:
+          A1_ROTATION: ${{ steps.gate1.outputs.rotation }}
+          A2_ROTATION: ${{ steps.gate2.outputs.rotation }}
         run: |
+          # DRE-13625: a lost sign-in, said in the failed step's own log,
+          # where the medic reads it.
+          if [ "${A1_ROTATION:-}" = "true" ] || [ "${A2_ROTATION:-}" = "true" ]; then
+            python3 .bureau-pipeline/scripts/credential_rotation.py line 2>/dev/null || true
+          fi
+          if [ "${A1_ROTATION:-}" = "true" ]; then
+            echo "::error::QA verifier lost its sign-in while it ran — no real verdict. A new run gets a working one, so there was no second try here. Posted neutral status; failing job for medic visibility."
+            exit 1
+          fi
           echo "::error::QA verifier crashed on both attempts — no real verdict. Posted neutral status; failing job for medic visibility."
           exit 1
 
