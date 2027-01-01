@@ -790,7 +790,7 @@ gh api --paginate --slurp "repos/$REPO_FULL/commits/$SHA/check-runs?per_page=100
 # The workflow's own token; a blip is the unreadable marker (DRE-1994, DRE-5045).
 GH_TOKEN="$WORKFLOW_TOKEN" gh api "repos/$REPO_FULL/actions/runs?head_sha=$SHA&per_page=100" > /tmp/workflow-runs.json 2>/dev/null \
   || echo '{"readable":false}' > /tmp/workflow-runs.json
-REVIEW_WORKFLOWS=".github/workflows/qa-review.yml,.github/workflows/pr-review.yml"
+REVIEW_WORKFLOWS=".github/workflows/qa-review.yml,.github/workflows/pr-review.yml,.github/workflows/scenario-run.yml"
 
 # The current-main switch (DRE-10712): `"require_current_main": true` in the
 # repo's declaration, read from the checkout with the rule's own reader. It

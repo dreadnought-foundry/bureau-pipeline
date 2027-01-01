@@ -1861,9 +1861,11 @@ def record_red_checks(pr: dict, runs, failed_inside: dict | None = None) -> list
     proof run's to observe again (DRE-5927), and the gate's `proof record
     not proven` decline at the head says the rows are what holds it
     (DRE-6488). A failed check is a different defect, and the proof run
-    never changes code: a non-review check run at the head whose conclusion
-    is in `unfixable_checks.FAILED_CONCLUSIONS` — so `cancelled` is not
-    red — is the fix agent's, for that check only. `runs` are REST check
+    never changes code: a check run at the head whose conclusion is in
+    `unfixable_checks.FAILED_CONCLUSIONS` — so `cancelled` is not red — is
+    the fix agent's, for that check only. One `canceled_check.is_review`
+    names, a review's or the scenario run's (DRE-15422), never is: the sweep
+    sends no fix agent at it. `runs` are REST check
     runs or `statusCheckRollup` nodes; the conclusion is read in either case.
 
     A workflow run red only because a part of it was canceled is not red
@@ -1882,7 +1884,7 @@ def record_red_checks(pr: dict, runs, failed_inside: dict | None = None) -> list
     red = []
     for run in runs or ():
         name = str(run.get("name") or "")
-        if (name and not name.endswith("review") and name not in red
+        if (name and not canceled_check.is_review(run) and name not in red
                 and _conclusion(run, failed_inside) in unfixable_checks.FAILED_CONCLUSIONS
                 and _run_id(run) not in echo):
             red.append(name)

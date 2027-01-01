@@ -190,7 +190,7 @@ class LastTestRunTest(unittest.TestCase):
             return subprocess.run(  # nosec B603 B607 — fixed argv
                 [sys.executable, str(ROOT / "scripts" / "merge_gate.py"),
                  "last-test-run", "--workflow-runs-file", str(path),
-                 "--review-workflows", f"{QA_REVIEW},{PR_REVIEW}"],
+                 "--review-workflows", ",".join(merge_gate.DEFAULT_REVIEW_WORKFLOWS)],
                 capture_output=True, text=True)
 
     def test_the_subcommand_prints_the_anchors_created_at(self):
@@ -750,7 +750,7 @@ class TheAnchorIsTheLastTestRunTest(unittest.TestCase):
         self.assertEqual(
             result.last_test_run_calls[0],
             ["last-test-run", "--workflow-runs-file", "/tmp/workflow-runs.json",
-             "--review-workflows", f"{QA_REVIEW},{PR_REVIEW}"])
+             "--review-workflows", ",".join(merge_gate.DEFAULT_REVIEW_WORKFLOWS)])
 
     def test_the_newest_of_three_test_runs(self):
         result = run_shipped_step(declared=declaration(), workflow_runs=[

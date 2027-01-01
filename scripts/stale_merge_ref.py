@@ -48,7 +48,9 @@ Deliberately narrow, and deliberately never a pass:
     not a green light;
   * review-named checks (`name.endswith("review")`) never enter the failing
     set, exactly as `reconcile.fix_approved_but_red` excludes them: a critic
-    verdict check is a review outcome, not a CI result;
+    verdict check is a review outcome, not a CI result. Neither does the
+    scenario run's check, which is a record (`canceled_check.is_record_only`,
+    DRE-15422);
   * at most one refresh per `main` commit (the marker below), and a per-PR
     lifetime cap whose zero is the operator's off switch.
 
@@ -76,6 +78,8 @@ import sys
 from dataclasses import dataclass, field
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import canceled_check  # noqa: E402 — the name of a check that is only a record
 
 # "Fails on both sides" already exists, already proven against every payload
 # shape `gh api` emits, and already carries the conclusion vocabulary. One
@@ -177,7 +181,9 @@ def _normalize(name: str) -> str:
 
 
 def _is_review_check(name: str) -> bool:
-    return _normalize(name).endswith(_REVIEW_SUFFIX)
+    """A review's check, or the scenario run's, which is only a record: the
+    name of that one is `canceled_check.RECORD_ONLY_JOB` (DRE-15422)."""
+    return _normalize(name).endswith(_REVIEW_SUFFIX) or canceled_check.is_record_only(name)
 
 
 def failing_set(head_checks) -> list:

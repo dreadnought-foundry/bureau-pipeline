@@ -24,7 +24,8 @@ that check's job log names. It adds no rule of its own:
   * a check `inherited-checks.md` lists (inherited_failures.py's note, written
     by the same step just before) is left out: it is not this pull request's;
   * a review-owned check is left out, as `canceled_check.is_review` leaves it
-    out of the sweep — it is the critic's verdict, not a test.
+    out of the sweep — it is the critic's verdict, not a test. So is the
+    scenario run's, which is a record (DRE-15422).
 
 A canceled check is listed by name with `NO_TEST` and nothing more — its log is
 not read. A failed check whose log names no failing test is listed the same
