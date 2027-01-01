@@ -81,19 +81,22 @@ The rule (engineering standard: "commit the failing test FIRST"):
     AST-compared. Source that fails to parse on either side — usually syntax
     newer than this interpreter, such as 3.14's `except A, B, C:` read by
     3.12 — is compared by its tokens instead, with comments and docstrings
-    dropped (DRE-11199); source that will not even tokenize is code.
+    dropped (DRE-11199); source that will not even tokenize is code. So is
+    a file that names an encoding other than UTF-8.
   • A `.py` change confined to a GENERATED region is generated, not authored
     (DRE-3896), and is docs too — but ONLY in a file some generator's `--check`
-    actually proves. A region is the lines strictly between a line
-    containing `BEGIN generated` and the next line containing `END generated`
-    — the markers `scripts/sync_fallback_map.py` already writes, read
-    generically here. The live shape: an onboarding PR edits
-    `config/repo-map.json` and reruns that generator, which rewrites the
-    `_FALLBACK_REPO_MAP` literal in `scripts/validate_card.py`. That literal
-    moves the AST, so the docstring rule cannot exempt it, and there is no
-    author to write a RED test for a rendered literal — a failure DRE-2694
-    makes unfixable by adding a commit. (The rule was written for the model
-    adoption PR's rendered literal, whose generator DRE-6982 deleted.)
+    actually proves. The region is the lines strictly between the file's one
+    line containing `BEGIN generated` and its one line containing
+    `END generated` — the markers `scripts/sync_fallback_map.py` already
+    writes, read generically here — and it holds the literal that command
+    writes and nothing else (`_GENERATED_LITERALS`). The live shape: an
+    onboarding PR edits `config/repo-map.json` and reruns that generator,
+    which rewrites the `_FALLBACK_REPO_MAP` literal in
+    `scripts/validate_card.py`. That literal moves the AST, so the docstring
+    rule cannot exempt it, and there is no author to write a RED test for a
+    rendered literal — a failure DRE-2694 makes unfixable by adding a commit.
+    (The rule was written for the model adoption PR's rendered literal, whose
+    generator DRE-6982 deleted.)
     **The exemption is safe because the region's content is proved
     elsewhere:** `python3 scripts/sync_fallback_map.py --check` fails when a
     generated region does not match its canonical render, and it runs in CI
@@ -109,9 +112,10 @@ The rule (engineering standard: "commit the failing test FIRST"):
     the docstring rule, whose safety is intrinsic (any real change moves the
     AST) and so needs no allowlist.
     Fail-closed like the docstring rule, and stricter: a path with no proving
-    generator, a change touching one line outside the region, an edit to a
-    marker line itself, a region with no closing marker, and source that will
-    not parse on either side all stay `code`.
+    generator, a change touching one line outside the region, a marker line
+    edited together with an entry, a region with no closing marker, and source
+    that will not parse on either side all stay `code`. A marker line edited
+    alone is a comment edited alone, which the docstring rule reads as docs.
   • Dependabot-authored PRs are exempt (DRE-2049): a dependency bump has no
     behavior of its own to RED-test — its proof is the whole suite running
     against the bumped pins (the `unit` job installs from the manifest).
@@ -163,7 +167,10 @@ The rule (engineering standard: "commit the failing test FIRST"):
     and that region is all `make sync-mirrors CHECK=1` proves. So a path in
     `ONBOARD_ROUTING_PATHS` leaves `code` only for a change confined to that
     region, under the same fail-closed edges as the generated-region rule
-    above; a logic edit beside the region is code. This repo's
+    above; a logic edit beside the region is code. (agent-bureau's
+    `console/backend/project_listing.py` has a region proved the same way, and
+    in a run GitHub names as agent-bureau's it leaves `code` on any branch,
+    DRE-12539: `_AGENT_BUREAU_REGION_PROOFS`.) This repo's
     `scripts/validate_card.py` is not in the set, because the generated-
     region rule already proves and exempts its mirror region. The same
     attested opener decides it as for standards-sync — `agent-bureau-bot`,
@@ -382,8 +389,8 @@ _OPS_FILES = frozenset({"agents.yaml", "models.json"})
 # rule covers every generator's comment syntax and wording. These are the
 # markers `scripts/sync_fallback_map.py` already writes — e.g.
 # `# --- BEGIN generated repo mirror (from config/repo-map.json) ---` — and the
-# contract is deliberately generic: a line containing BEGIN opens a region, the
-# next line containing END closes it.
+# wording is deliberately generic: a line containing BEGIN opens the file's one
+# region, and a line containing END closes it.
 _BEGIN_GENERATED = "BEGIN generated"
 _END_GENERATED = "END generated"
 
@@ -411,6 +418,67 @@ _END_GENERATED = "END generated"
 _GENERATED_REGION_PROOFS = {
     "scripts/validate_card.py": "python3 scripts/sync_fallback_map.py --check",
 }
+# The one literal a generator writes into each file: its opening line, and what
+# one of its entry lines looks like. A path that isn't here is code.
+_PYTHON_REPO_ENTRY = re.compile(
+    r'    "[a-z0-9][a-z0-9-]*": "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",')
+_PYTHON_SLUG_ENTRY = re.compile(r'    "[a-z0-9][a-z0-9-]*",')
+_TYPESCRIPT_REPO_ENTRY = re.compile(
+    r"  (?:[a-z][a-z0-9]*|'[a-z0-9][a-z0-9-]*'): "
+    r"'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',")
+# The sentence is None, or one string as `json.dumps` writes it.
+_PROJECT_LISTING_ENTRY = re.compile(
+    r'    "[a-z0-9][a-z0-9-]*": \{"state": "[a-z]+", "throwaway": '
+    r'(?:None|"(?:[^"\\\x00-\x1f]|\\["\\bfnrt]|\\u[0-9a-f]{4})*")\},')
+_GENERATED_LITERALS = {
+    "scripts/validate_card.py": (
+        "_FALLBACK_REPO_MAP = {", _PYTHON_REPO_ENTRY),
+    # agent-bureau's mirrors, as its `scripts/sync_repo_mirrors.py` writes them.
+    # Read there at 0bd73039 on January 1, 2027. Each file has one such region,
+    # and between its two marker lines stand one comment, the opening line
+    # below, the entries and a bare `}`, such as:
+    #
+    #     // BEGIN generated repo mirror — DO NOT EDIT BY HAND.
+    #     // Generated from config/repo-map.json — run `make sync-mirrors` …
+    #     const REPO_OWNERS: Record<string, string> = {
+    #       'agent-bureau': 'dreadnought-foundry/agent-bureau',
+    #     }
+    #     // END generated repo mirror
+    #
+    # Nothing here reads those files again. agent-bureau's lint job does, on
+    # every pull request: `make sync-mirrors CHECK=1` compares the whole region
+    # with what its generator writes, so a formatter that turns `}` into `};`
+    # fails there. Only a change to that generator can move the shape, and then
+    # the same change is due here. Until it is made, a new project's lists are
+    # code.
+    "console/backend/sources.py": ("REPOS = {", _PYTHON_REPO_ENTRY),
+    "cloud/relay-gh/normalize.py": ("REPOS = {", _PYTHON_REPO_ENTRY),
+    "demo/demo_library.py": ("VALID_SLUGS = {", _PYTHON_SLUG_ENTRY),
+    "console/web/src/components/wizard/new-agent/repos.ts": (
+        "export const REPO_MAP: Record<string, string> = {",
+        _TYPESCRIPT_REPO_ENTRY),
+    "console/web/src/components/flyout/cardMeta.ts": (
+        "const REPO_OWNERS: Record<string, string> = {",
+        _TYPESCRIPT_REPO_ENTRY),
+    # The same generator's, read there at the same commit and proved there by
+    # the same command: one comment, this opening line, the entries, `}`.
+    "console/backend/project_listing.py": (
+        "LISTING_MARKS: dict[str, dict[str, str | None]] = {",
+        _PROJECT_LISTING_ENTRY),
+}
+
+# The same bargain for a file of agent-bureau's (DRE-12539), in a list of its
+# own because it is proved by agent-bureau's CI and nowhere else: its lint job
+# runs the command below on every pull request. So an entry counts only in a run
+# GitHub names as agent-bureau's, and only for the list that command writes,
+# between its markers. A second file here is a decision of its own, never a
+# neighbor's.
+AGENT_BUREAU = "dreadnought-foundry/agent-bureau"
+_AGENT_BUREAU_REGION_PROOFS = {
+    "console/backend/project_listing.py": "make sync-mirrors CHECK=1",
+}
+_BEGIN_PROJECT_LISTING = "BEGIN generated project-listing mirror"
+_END_PROJECT_LISTING = "END generated project-listing mirror"
 
 
 # The nightly standards-sync PR (DRE-3885) — the bot that must have OPENED it
@@ -715,6 +783,17 @@ def mark_routing_paths(commits) -> list[dict]:
     ]
 
 
+def mark_agent_bureau_regions(commits, repo: str | None) -> list[dict]:
+    """Each commit record with a `proved_there` list: its paths in
+    `_AGENT_BUREAU_REGION_PROOFS`, which `commit_categories` reads as not code
+    when `is_project_listing_change` holds for them (DRE-12539). `repo` is the
+    run's own `GITHUB_REPOSITORY`: GitHub sets it. Any other project, or none
+    named, marks nothing."""
+    listed = _AGENT_BUREAU_REGION_PROOFS if repo == AGENT_BUREAU else {}
+    return [{**c, "proved_there": [p for p in c["paths"] if p in listed]}
+            for c in commits]
+
+
 class _DocstringStripper(ast.NodeTransformer):
     """Drop the leading string expression from every scope that can hold a
     docstring. What survives is the module's executable shape."""
@@ -880,42 +959,37 @@ def is_docs_only_python_change(before: str | None, after: str | None) -> bool:
     return tokens_before == tokens_after
 
 
-def _outside_generated_regions(
-    source: str, begin: str = _BEGIN_GENERATED, end: str = _END_GENERATED
+def _around_generated_literal(
+    path: str, source: str, begin: str, end: str
 ) -> list[str] | None:
-    """Every line of `source` that is NOT inside a generated region, with the
-    marker lines kept, or None if there is no usable region.
+    """Every line of `source` except the entry lines of the literal a generator
+    writes into `path` (`_GENERATED_LITERALS`): two versions with the same
+    answer differ in that literal's entries and in nothing else.
 
-    None on two shapes, both fail-closed: a file with no `BEGIN generated`
-    line at all (nothing here is generated), and a region whose END marker is
-    missing (an unterminated region would otherwise swallow the rest of the
-    file and exempt every line below the marker).
-
-    Keeping the markers in the returned list is what makes an edit to a marker
-    a difference: the markers delimit the proof, so a moved one describes a
-    region the generator never wrote."""
-    lines = source.splitlines()
-    outside: list[str] = []
-    inside = False
-    saw_region = False
-    for line in lines:
-        if inside:
-            if end in line:
-                inside = False
-                outside.append(line)
-            continue
-        outside.append(line)
-        if begin in line:
-            inside = True
-            saw_region = True
-    if inside or not saw_region:
+    None unless there is exactly one `begin` line and one `end` line, in that
+    order, and between them comments, the literal's opening line, its entries
+    and its closing brace. Lines are cut at `\\n` alone, so any other character
+    in a line is part of what is compared."""
+    if path not in _GENERATED_LITERALS:
         return None
-    return outside
+    opening, entry = _GENERATED_LITERALS[path]
+    lines = source.split("\n")
+    begins = [i for i, line in enumerate(lines) if begin in line]
+    ends = [i for i, line in enumerate(lines) if end in line]
+    if len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0]:
+        return None
+    first, last = begins[0], ends[0]
+    kept = [line for line in lines[first + 1:last]
+            if not entry.fullmatch(line)]
+    if [line for line in kept
+            if not line.startswith(("#", "//"))] != [opening, "}"]:
+        return None
+    return lines[:first + 1] + kept + lines[last:]
 
 
 def has_generated_region_proof(path: str) -> bool:
-    """True iff `path` is a file whose generated regions are PROVED by a
-    command this repo runs on every PR (`_GENERATED_REGION_PROOFS`).
+    """True iff `path` is a file whose generated region is PROVED by a command
+    this repo runs on every PR (`_GENERATED_REGION_PROOFS`).
 
     Exact path match, never a prefix or a suffix: the proof is per-file, so a
     neighbouring file in the same directory is not covered by it."""
@@ -925,8 +999,9 @@ def has_generated_region_proof(path: str) -> bool:
 def is_generated_region_change(
     path: str, before: str | None, after: str | None
 ) -> bool:
-    """True iff `path` is a file with a generator proving its regions AND its
-    two versions differ ONLY inside those regions (DRE-3896).
+    """True iff `path` is a file with a generator proving its one region AND
+    its two versions differ ONLY in the entries of the literal inside it
+    (DRE-3896).
 
     `before`/`after` are the file's contents on either side of the commit, or
     None when the file does not exist there. Same contract as
@@ -936,9 +1011,12 @@ def is_generated_region_change(
     waved through as "generated". (The docstring rule, since DRE-11199,
     compares unparseable source by its tokens instead.)
 
-    Everything outside the regions is compared line for line, markers
-    included, so a change that touches one line outside a region, or a marker
-    line itself, is authored code and stays `code`.
+    Everything outside the region is compared line for line, markers
+    included: a change to one line outside it, or to a marker line, is False
+    here. So is a region that holds anything but the file's generated literal
+    (`_around_generated_literal`). False here isn't yet `code`:
+    `classify_path` asks the docstring rule as well, and a comment edited
+    alone, a marker line too, is docs by that rule.
 
     The `path` test comes first and is the load-bearing one. Without it the
     markers alone would carry the exemption, and markers are comment lines
@@ -951,30 +1029,29 @@ def is_generated_region_change(
         return False
     if _executable_shape(before) is None or _executable_shape(after) is None:
         return False
-    outside_before = _outside_generated_regions(before)
-    if outside_before is None:
-        return False
-    outside_after = _outside_generated_regions(after)
-    if outside_after is None:
-        return False
-    return outside_before == outside_after
+    around = _around_generated_literal(
+        path, before, _BEGIN_GENERATED, _END_GENERATED)
+    return around is not None and around == _around_generated_literal(
+        path, after, _BEGIN_GENERATED, _END_GENERATED)
 
 
 def is_routing_mirror_change(
     path: str, before: str | None, after: str | None
 ) -> bool:
     """True iff `path` is a routing path (DRE-7209) whose two versions differ
-    ONLY inside its `BEGIN generated repo mirror` regions — the lines
-    agent-bureau's `make sync-mirrors CHECK=1` proves.
+    ONLY in the entries of the repo list inside its `BEGIN generated repo
+    mirror` region — the lines agent-bureau's `make sync-mirrors CHECK=1`
+    proves (`_around_generated_literal`).
 
     `is_generated_region_change` with the onboarding set in place of
     `_GENERATED_REGION_PROOFS` and the repo-mirror markers in place of the
     generic ones, and the same fail-closed edges: a path outside the set, a
     missing counterpart, Python that will not parse on either side, a missing
-    or unterminated region, and a line changed outside a region or on a
-    marker are all False. Non-`.py` mirrors (the `.ts` ones) are compared by
-    lines alone; nothing here parses them. A fact file that is not a mirror
-    (`_ROUTING_FACT_FILES`) is always False: nothing proves a region in it."""
+    or unterminated region, a region that holds more than the list, and a line
+    changed outside the region or on a marker are all False. Non-`.py` mirrors
+    (the `.ts` ones) are compared by lines alone; nothing here parses them. A
+    fact file that is not a mirror (`_ROUTING_FACT_FILES`) is always False:
+    nothing proves a region in it."""
     if path not in ONBOARD_ROUTING_PATHS or path in _ROUTING_FACT_FILES:
         return False
     if before is None or after is None:
@@ -983,59 +1060,29 @@ def is_routing_mirror_change(
         _executable_shape(before) is None or _executable_shape(after) is None
     ):
         return False
-    outside_before = _outside_generated_regions(
-        before, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
-    if outside_before is None:
+    around = _around_generated_literal(
+        path, before, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
+    return around is not None and around == _around_generated_literal(
+        path, after, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
+
+
+def is_project_listing_change(
+    path: str, before: str | None, after: str | None
+) -> bool:
+    """True iff the two versions differ ONLY in the entries of the project list
+    agent-bureau's generator writes into `path` (DRE-12539), with
+    `is_generated_region_change`'s fail-closed edges: a missing version, source
+    that will not parse, a line changed outside the region or on a marker, and a
+    region that holds anything but the list are all False. Which file this may
+    be asked about is `mark_agent_bureau_regions`' to say."""
+    if before is None or after is None:
         return False
-    outside_after = _outside_generated_regions(
-        after, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
-    if outside_after is None:
+    if _executable_shape(before) is None or _executable_shape(after) is None:
         return False
-    return outside_before == outside_after
-
-
-def _repo_mirror_split(lines: list[str]):
-    """`lines` cut at their repo-mirror regions: (the chunks outside them,
-    marker lines included, the chunks inside them), one more outside chunk
-    than inside — or None for a region with no END marker."""
-    outside: list[list[str]] = [[]]
-    inside: list[list[str]] = []
-    in_region = False
-    for line in lines:
-        if in_region:
-            if _END_REPO_MIRROR in line:
-                in_region = False
-                outside.append([line])
-            else:
-                inside[-1].append(line)
-            continue
-        outside[-1].append(line)
-        if _BEGIN_REPO_MIRROR in line:
-            in_region = True
-            inside.append([])
-    if in_region:
-        return None
-    return outside, inside
-
-
-def _with_mirror_regions_of(after: str, before: str) -> list[str] | None:
-    """`after`'s lines with every repo-mirror region holding `before`'s lines
-    again, region for region — the file as it would read had its mirror not
-    been regenerated — or None when either side has an unterminated region or
-    the two hold different numbers of them. The markers stay `after`'s, so a
-    moved marker is still a changed line."""
-    split_after = _repo_mirror_split(after.splitlines())
-    split_before = _repo_mirror_split(before.splitlines())
-    if split_after is None or split_before is None:
-        return None
-    outside_after, inside_after = split_after
-    _, inside_before = split_before
-    if len(inside_after) != len(inside_before):
-        return None
-    lines = list(outside_after[0])
-    for region, rest in zip(inside_before, outside_after[1:]):
-        lines += region + rest
-    return lines
+    around = _around_generated_literal(
+        path, before, _BEGIN_PROJECT_LISTING, _END_PROJECT_LISTING)
+    return around is not None and around == _around_generated_literal(
+        path, after, _BEGIN_PROJECT_LISTING, _END_PROJECT_LISTING)
 
 
 def _str_constant(node) -> bool:
@@ -1239,9 +1286,9 @@ def is_routing_entry_change(
         `"<slug>": ("<owner id>", "<repo id>")`;
       * `console/backend/sources.py` — one `PROJECT_IDENTITIES` entry,
         `"<slug>": {"name": ..., "client": ...}`. The file is also a slug
-        mirror and the step writes it once, so its repo-mirror regions are
-        put back to `before`'s first — the region is `is_routing_mirror_change`'s
-        to prove, and everything outside it must be the entry alone;
+        mirror and the step writes it once, so its repo list's entries are
+        left out of both versions first — they are `is_routing_mirror_change`'s
+        to prove, and everything else must be the entry alone;
       * `console/backend/runner-routing.json` — one new repo under `repos`;
       * `console/backend/org-tenants.json` — one new org under `orgs`,
         `"<org lowercased>": "<tenant slug>"`, `_comment` and every other
@@ -1267,12 +1314,15 @@ def is_routing_entry_change(
     if literal is None:
         return False
     if path in _ROUTING_FACT_FILES:
-        after_lines = after.splitlines()
+        before_lines, after_lines = before.split("\n"), after.split("\n")
     else:
-        after_lines = _with_mirror_regions_of(after, before)
-        if after_lines is None:
+        before_lines = _around_generated_literal(
+            path, before, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
+        after_lines = _around_generated_literal(
+            path, after, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
+        if before_lines is None or after_lines is None:
             return False
-    return _adds_one_dict_entry(before.splitlines(), after_lines, *literal)
+    return _adds_one_dict_entry(before_lines, after_lines, *literal)
 
 
 def is_routing_entry_removal(
@@ -1285,7 +1335,7 @@ def is_routing_entry_removal(
     A removal from `before` to `after` is an addition from `after` to
     `before`, so this is that rule read backwards, with all of its exactness:
     one entry, in the shape the step writes, from exactly that literal, and
-    no other line changed. In `sources.py` the repo-mirror regions are
+    no other line changed. In `sources.py` the one repo-mirror region is
     likewise left for `is_routing_mirror_change` to prove. `org-tenants.json`
     is never relieved here (DRE-8249): retirement leaves the org's entry in
     place, so a removal there is code. Nor is `agent-log-repo-ids.json`
@@ -1388,6 +1438,12 @@ def _classify_in_commit(commit, path: str) -> str:
         and (is_routing_mirror_change(path, before, after)
              or is_routing_entry_change(path, before, after)
              or is_routing_entry_removal(path, before, after))
+    ):
+        return "docs"
+    if (
+        category == "code"
+        and path in (commit.get("proved_there") or ())
+        and is_project_listing_change(path, before, after)
     ):
         return "docs"
     return category
@@ -1613,8 +1669,26 @@ def _git(*args: str) -> str:
     ).stdout
 
 
+# A Python file's encoding line, and the names that mean UTF-8 in one.
+_NAMED_ENCODING = re.compile(rb"coding[:=][ \t]*([-\w.]+)")
+_UTF8_NAMES = frozenset({b"utf-8", b"utf8", b"utf_8"})
+
+
+def _reads_as_utf8(path: str, content: bytes) -> bool:
+    """False for a `.py` file whose first two lines name an encoding other than
+    UTF-8: this check compares UTF-8 text, so it doesn't compare such a file.
+    A line ends at any line end Python knows, and the name counts wherever it
+    stands in those two lines."""
+    if not path.endswith(".py"):
+        return True
+    first_two = re.split(rb"\r\n|\r|\n", content, maxsplit=2)[:2]
+    return all(name.lower() in _UTF8_NAMES
+               for line in first_two for name in _NAMED_ENCODING.findall(line))
+
+
 def _blob(rev: str, path: str) -> str | None:
-    """`<rev>:<path>` as text, or None if it isn't there / isn't text.
+    """`<rev>:<path>` as text, or None if it isn't there, isn't text, or is
+    Python in another encoding (`_reads_as_utf8`).
 
     Deliberately does NOT raise: a file the commit ADDS has no parent
     version and a file it DELETES has no child version, and neither is a
@@ -1623,7 +1697,7 @@ def _blob(rev: str, path: str) -> str | None:
     p = subprocess.run(
         ["git", "show", f"{rev}:{path}"], capture_output=True
     )
-    if p.returncode != 0:
+    if p.returncode != 0 or not _reads_as_utf8(path, p.stdout):
         return None
     try:
         return p.stdout.decode("utf-8")
@@ -1790,6 +1864,8 @@ def main(argv: list[str]) -> int:
         # Cannot evaluate ≠ pass: a broken checkout must be a red job.
         print(f"git failed: {e.stderr.strip()}", file=sys.stderr)
         return 2
+    commits = mark_agent_bureau_regions(
+        commits, os.environ.get("GITHUB_REPOSITORY"))
     def line(c):
         cats = sorted(commit_categories(c)) or ["empty"]
         return f"{c['sha'][:7]} [{','.join(cats)}] {c['subject']}"

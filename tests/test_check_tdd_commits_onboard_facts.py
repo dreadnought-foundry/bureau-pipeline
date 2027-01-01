@@ -62,7 +62,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import check_tdd_commits as tdd  # noqa: E402
 from test_check_tdd_commits_onboard import (  # noqa: E402
-    AFTER, BEFORE, BEGIN, END, ONBOARD, commit,
+    AFTER, BEFORE, BEGIN, END, ONBOARD, PYTHON_ROW, commit,
 )
 from test_tdd_commit_check import BOT, GitRepoMixin  # noqa: E402
 
@@ -104,8 +104,9 @@ def sources(slugs=BEFORE, entries="", logic="project_identity",
             client="Dreadnought Foundry"):
     """sources.py: a slug mirror (its repo-mirror region holds `REPOS`) that
     also carries the `PROJECT_IDENTITIES` literal."""
+    rows = "".join(PYTHON_ROW.format(slug=slug) for slug in slugs)
     return (
-        f"# {BEGIN}\nREPOS = {list(slugs)!r}\n# {END}\n"
+        f"# {BEGIN}\nREPOS = {{\n{rows}}}\n# {END}\n"
         "\n"
         "PROJECT_IDENTITIES = {\n"
         f'    "atlas": {{"name": "Atlas", "client": "{client}"}},\n'
@@ -332,6 +333,24 @@ class FactExactnessTest(unittest.TestCase):
             with self.subTest(entry=entry):
                 self.assert_code(SOURCES, sources(),
                                  sources(AFTER, entries=entry))
+
+    def test_a_line_changed_in_the_mirror_region_with_the_entry_is_code(self):
+        def limited(limit, text):
+            return text.replace(f"# {END}", f"LIMIT = {limit}\n# {END}")
+        self.assert_code(
+            SOURCES, limited(5, sources()),
+            limited(6, sources(AFTER, entries=IDENTITY_ENTRY)))
+
+    def test_a_line_ends_only_at_a_line_feed(self):
+        for mark in ("\x0c", "\u2028"):
+            for path, before, after in (
+                (OIDC, oidc(), oidc(entries=OIDC_ENTRY)),
+                (SOURCES, sources(), sources(entries=IDENTITY_ENTRY)),
+            ):
+                with self.subTest(path=path, mark=mark):
+                    joined, apart = f"# why{mark}LIMIT = 5\n", "# why\nLIMIT = 5\n"
+                    self.assert_code(path, before + joined, after + apart)
+                    self.assert_code(path, before + apart, after + joined)
 
     def test_an_edited_mirror_marker_with_the_entry_is_code(self):
         self.assert_code(SOURCES, sources(), sources(
