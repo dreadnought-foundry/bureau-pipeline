@@ -27,13 +27,20 @@ BEGIN = "# BEGIN generated project-listing mirror — DO NOT EDIT BY HAND."
 END = "# END generated project-listing mirror"
 
 
-def listing(marks='    "shop": "archived",\n', *, begin=BEGIN, end=END, below="LIMIT = 5\n"):
+HINT = "# Generated from config/onboarding/*.json"
+OPENS = "LISTING_MARKS: dict[str, dict[str, str | None]] = {"
+SHOP = '    "shop": {"state": "archived", "throwaway": None},\n'
+GONE = ('    "shop": {"state": "deleted", "throwaway": None},\n'
+        '    "trial": {"state": "archived", "throwaway": "A trial, for one day"},\n')
+
+
+def listing(marks=SHOP, *, begin=BEGIN, end=END, opens=OPENS, above="", below="LIMIT = 5\n"):
     return ('"""Which projects the lists leave out."""\n\n'
-            f"{begin}\nLISTING_MARKS = {{\n{marks}}}\n{end}\n\n{below}")
+            f"{above}{begin}\n{HINT}\n{opens}\n{marks}}}\n{end}\n\n{below}")
 
 
 BEFORE = listing()
-AFTER = listing('    "shop": "deleted",\n    "trial": "archived",\n')
+AFTER = listing(GONE)
 
 
 def judged(repo, *, path=LISTING, before=BEFORE, after=AFTER):
@@ -58,17 +65,89 @@ def test_the_same_change_is_code_in_any_other_project_or_with_none_named(repo):
 
 @pytest.mark.parametrize("after", [
     listing(below="LIMIT = 6\n"),
-    listing('    "shop": "deleted",\n', below="LIMIT = 6\n"),
+    listing(GONE, below="LIMIT = 6\n"),
+    listing(GONE, begin=BEGIN + " "),
+    listing(GONE, end=END + " now"),
+    listing(GONE, end="# the end"),
+    listing(GONE, begin="# BEGIN generated repo mirror", end="# END generated repo mirror"),
+    listing(GONE.replace("},\n", "}\n")),
+    "LIMIT = 5\n",
+    None,
+])
+def test_a_change_outside_the_region_or_to_a_marker_with_an_entry_is_code(after):
+    assert judged(AGENT_BUREAU, after=after) == {"code"}
+
+
+@pytest.mark.parametrize("after", [
     listing(begin=BEGIN + " "),
     listing(end=END + " now"),
     listing(end="# the end"),
     listing(begin="# BEGIN generated repo mirror", end="# END generated repo mirror"),
-    listing('    "shop": "deleted"\n    "trial": "archived",\n'),
-    "LIMIT = 5\n",
-    None,
 ])
-def test_a_change_outside_the_region_or_to_a_marker_is_code(after):
+def test_a_marker_alone_is_a_comment_and_so_a_document(after):
+    """The older rule for comments answers before this one is asked
+    (DRE-2409, `is_docs_only_python_change`)."""
+    assert judged(AGENT_BUREAU, after=after) == {"docs"}
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    # The part ends below a line that isn't the list's.
+    (listing(end="", below=f"LIMIT = 5\n{END}\n"), listing(end="", below=f"LIMIT = 6\n{END}\n")),
+    # It begins above one.
+    (listing(begin="", above=f"{BEGIN}\nLIMIT = 4\n"),
+     listing(begin="", above=f"{BEGIN}\nLIMIT = 3\n")),
+    # There is a second opening line, or a second part.
+    (listing(above=f"{BEGIN}\nLIMIT = 4\n"), listing(above=f"{BEGIN}\nLIMIT = 3\n")),
+    (listing(below=f"{BEGIN}\nLIMIT = 5\n{END}\n"), listing(below=f"{BEGIN}\nLIMIT = 6\n{END}\n")),
+    (listing(below=f"{BEGIN}\n{OPENS}}}\n{END}\n"),
+     listing(below=f"{BEGIN}\n{OPENS}'x': {{}}}}\n{END}\n")),
+])
+def test_the_region_holds_the_list_and_nothing_else(before, after):
+    assert judged(AGENT_BUREAU, before=before, after=after) == {"code"}
+
+
+@pytest.mark.parametrize("after", [
+    listing(GONE, opens="OTHER_MARKS: dict[str, dict[str, str | None]] = {"),
+    listing(GONE, opens="LISTING_MARKS = {"),
+    listing(GONE, opens="LISTING_MARKS: print() = {"),
+    listing('    "shop": print(),\n'),
+    listing('    **LIMITS,\n'),
+    listing('    "shop": {"state": f"{LIMIT}", "throwaway": None},\n'),
+])
+def test_the_list_is_the_same_name_with_plain_values(after):
     assert judged(AGENT_BUREAU, after=after) == {"code"}
+
+
+@pytest.mark.parametrize("line", [
+    '    "shop-2": {"state": "retired", "throwaway": None},\n',
+    '    "shop": {"state": "active", "throwaway": "Café \\"one\\", for a day\\n"},\n',
+    '    "shop": {"state": "paused", "throwaway": "a \\\\ and a \\u0001"},\n',
+])
+def test_every_line_the_generator_writes_is_an_entry(line):
+    assert judged(AGENT_BUREAU, after=listing(line)) == {"docs"}
+
+
+@pytest.mark.parametrize("line", [
+    '    "shop": 5,\n',
+    '    5: {"state": "archived", "throwaway": None},\n',
+    '    "shop": {"state": "archived"},\n',
+    '    "shop": {"state": "archived", "throwaway": True},\n',
+    '    "shop": {"state": "archived", "throwaway": None, "more": 1},\n',
+    '    "shop": {"state": "archived", "throwaway": None}, "b": print(),\n',
+    '    "shop": {"state": "archived", "throwaway": "a" + str(print())},\n',
+    '    "shop": {"state": "archived", "throwaway": "a" "b"},\n',
+    '    "shop": {"state": "deleted", "throwaway": None},  # why\n',
+])
+def test_a_line_the_generator_does_not_write_is_code(line):
+    assert judged(AGENT_BUREAU, after=listing(line)) == {"code"}
+
+
+@pytest.mark.parametrize("mark", ["\x0c", "\u2028"])
+def test_a_line_ends_only_where_python_ends_it(mark):
+    joined = listing(below=f"# why{mark}LIMIT = 5\n")
+    apart = listing(below="# why\nLIMIT = 5\n")
+    assert judged(AGENT_BUREAU, before=joined, after=apart) == {"code"}
+    assert judged(AGENT_BUREAU, before=apart, after=joined) == {"code"}
 
 
 def test_the_file_itself_arriving_is_code():
@@ -101,14 +180,17 @@ def _git(repo, *args):
                    check=True, capture_output=True, text=True)
 
 
-@pytest.mark.parametrize(("name", "after", "code"), [
-    (AGENT_BUREAU, AFTER, 0),
-    (AGENT_BUREAU, listing(below="LIMIT = 6\n"), 1),
-    ("dreadnought-foundry/helm", AFTER, 1),
-    (None, AFTER, 1),
+@pytest.mark.parametrize(("name", "versions", "code"), [
+    (AGENT_BUREAU, [AFTER], 0),
+    (AGENT_BUREAU, [listing(below="LIMIT = 6\n")], 1),
+    (AGENT_BUREAU, [listing(end="", below=f"LIMIT = 5\n{END}\n"),
+                    listing(end="", below=f"LIMIT = 6\n{END}\n"),
+                    listing(below="LIMIT = 6\n")], 1),
+    ("dreadnought-foundry/helm", [AFTER], 1),
+    (None, [AFTER], 1),
 ])
 def test_the_whole_check_asks_github_which_project_it_runs_in(
-        tmp_path, monkeypatch, name, after, code):
+        tmp_path, monkeypatch, name, versions, code):
     target = tmp_path / LISTING
     target.parent.mkdir(parents=True)
     _git(tmp_path, "init", "-q", "-b", "main")
@@ -116,8 +198,9 @@ def test_the_whole_check_asks_github_which_project_it_runs_in(
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "the list")
     _git(tmp_path, "switch", "-qc", "bot/archive-shop")
-    target.write_text(after, encoding="utf-8")
-    _git(tmp_path, "commit", "-qam", "archive a project")
+    for version in versions:
+        target.write_text(version, encoding="utf-8")
+        _git(tmp_path, "commit", "-qam", "archive a project")
     monkeypatch.chdir(tmp_path)
     for variable in ("PR_AUTHOR", "HEAD_REF", "GITHUB_HEAD_REF",
                      "GITHUB_EVENT_PATH", "GITHUB_REPOSITORY"):
