@@ -1,10 +1,11 @@
 """The scenario run's sandbox: its declaration, its start and its stop (DRE-15423).
 
 `scripts/scenario_sandbox.py` reads `.github/bureau/scenarios.json`, starts the
-product's test sandbox and stops it. Every test here runs the script as the
-workflow does, as a command from a throwaway product's root, against a stub
-product: a Python file that prints what it is told to, records what it was
-handed, and makes a child of its own. Nothing here needs the network.
+product's test sandbox and stops it. Every test here but `WaitUp`'s runs the
+script as the workflow does, as a command from a throwaway product's root,
+against a stub product: a Python file that prints what it is told to, records
+what it was handed, and makes a child of its own. Nothing here needs the
+network.
 
 The product and the people are made up.
 """
@@ -21,8 +22,13 @@ import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import scenario_sandbox  # noqa: E402
+
 SCRIPT = ROOT / "scripts" / "scenario_sandbox.py"
 PY = shlex.quote(sys.executable)
 DECLARATION = ".github/bureau/scenarios.json"
@@ -347,6 +353,29 @@ class Start(Product):
         self.assertIn("restart", done.stderr)
         self.assertEqual(self.state.read_text(), before)
         self.assertEqual(len(self.starts()), 1)
+
+
+class WaitUp(unittest.TestCase):
+    """An up line counts only while the start still runs. Called directly: a
+    stub that prints and then exits would race the script's own poll."""
+
+    def wait_up(self, code):
+        """Wait on a start whose output holds the up line and whose exit code
+        is `code`, None while it runs."""
+        with TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output.log"
+            output.write_text(UP + "\n")
+            proc = mock.Mock(**{"poll.return_value": code})
+            return scenario_sandbox._wait_up(proc, output, 60)
+
+    def test_an_exit_after_the_up_line_has_failed(self):
+        for code in (3, 0):
+            with self.subTest(code=code):
+                with self.assertRaisesRegex(scenario_sandbox.Failed, f"exited {code}"):
+                    self.wait_up(code)
+
+    def test_the_same_line_from_a_running_start_is_up(self):
+        self.assertEqual(self.wait_up(None), {"up": "http://127.0.0.1:4100", "web": []})
 
 
 class Environment(Product):

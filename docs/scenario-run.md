@@ -68,6 +68,10 @@ or Claude credential:
 | `TEST_SANDBOX_PORT` | `0`, so the sandbox takes any free port and prints it |
 | `KEEL_FIND_LINKS` | the `--packages` folder, and absent when none is given |
 
+**This covers the environment, not the disk.** The sandbox runs as the job's
+own user, so it can read any file the job can. The workflow that calls `start`
+checks out with `persist-credentials: false` and leaves no credential in a file.
+
 ## The commands
 
 All but `restart` and `stop` are run from the repository's root. Each exits 0
