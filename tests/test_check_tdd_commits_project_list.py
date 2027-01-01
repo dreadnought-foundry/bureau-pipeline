@@ -106,6 +106,37 @@ def test_the_region_holds_the_list_and_nothing_else(before, after):
     assert judged(AGENT_BUREAU, before=before, after=after) == {"code"}
 
 
+@pytest.mark.parametrize("same", [
+    {"opens": "OTHER_MARKS: dict[str, dict[str, str | None]] = {"},
+    {"opens": f"LIMIT = 4\n{OPENS}"},
+    {"end": f"LIMIT = 4\n{END}"},
+    {"end": f"OTHER = {{\n{SHOP}}}\n{END}"},
+    {"begin": f"{BEGIN}\n{BEGIN}"},
+    {"end": f"{END}\n{END}"},
+    # Another generator's lines don't mark this list.
+    {"begin": "# BEGIN generated repo mirror"},
+    {"end": "# END generated repo mirror"},
+    # Source that won't parse.
+    {"below": "def (:\n"},
+])
+def test_an_entry_alone_is_code_when_the_rest_is_not_as_written(same):
+    """What stands beside the list is the same on both sides."""
+    assert judged(AGENT_BUREAU, before=listing(**same),
+                  after=listing(GONE, **same)) == {"code"}
+
+
+def test_an_entry_below_the_lists_end_will_not_parse_and_is_code():
+    stray = listing(end=SHOP + END)
+    assert judged(AGENT_BUREAU, before=listing(), after=stray) == {"code"}
+    assert judged(AGENT_BUREAU, before=stray, after=listing()) == {"code"}
+
+
+@pytest.mark.parametrize("note", ["# Another note", f"{HINT}\rLIMIT = 4"])
+def test_a_comment_that_changes_with_an_entry_is_code(note):
+    after = AFTER.replace(HINT, note)
+    assert judged(AGENT_BUREAU, after=after) == {"code"}
+
+
 @pytest.mark.parametrize("after", [
     listing(GONE, opens="OTHER_MARKS: dict[str, dict[str, str | None]] = {"),
     listing(GONE, opens="LISTING_MARKS = {"),
@@ -167,6 +198,7 @@ def test_another_program_file_in_the_same_commit_is_still_code():
               "paths": [LISTING, other],
               "sources": {LISTING: (BEFORE, AFTER), other: ("A = 1\n", "A = 2\n")}}
     marked = tdd.mark_agent_bureau_regions([commit], AGENT_BUREAU)
+    assert marked[0]["proved_there"] == [LISTING]
     assert tdd.commit_categories(marked[0]) == {"docs", "code"}
 
 
