@@ -42,7 +42,8 @@ CONFIG = {
     },
     "files": ["README.md"],
     "whats_new": "app/news.d/",
-    "pages": ["site/pages/", "site/words/"],
+    "pages": ["site/pages/"],
+    "words": [MESSAGES],
     "never_short": ["docs/help/your-data.md"],
     "reads": READS,
     "tests": {"folder": "tests/", "list": LIST},
@@ -53,9 +54,9 @@ export default function Product({ open }: { open: boolean }) {
   const shown = open && count < 3
   return (
     <section className="band">
-      <h1 className="title">A kettle for two.</h1>
+      <h1 className="title">A kettle for tea.</h1>
       <p>Both pour the same tea (see<Link href="/help">Help</Link>).</p>
-      <ul className="ticks"><li>Roles: owner.</li></ul>
+      <ul className="ticks"><li>Tea: black.</li></ul>
       {shown ? <p>It is open.</p> : null}
       <img src="/a.png" alt="A teapot" />
     </section>
@@ -182,7 +183,7 @@ def test_a_document_a_help_page_a_drawing_or_a_picture_is_text(project: Project,
 
 
 def test_a_whats_new_line_is_text(project: Project) -> None:
-    project.write(WHATS_NEW.replace("DRE-1.", "DRE-22."), json.dumps([{"title": "Another."}]))
+    project.write(WHATS_NEW.replace("DRE-1.", "DRE-22."), json.dumps([{"kind": "new", "title": "Another."}]))
     assert project.decide() == "short=true"
 
 
@@ -204,10 +205,9 @@ def test_a_read_taken_off_the_record_or_changed_gets_the_full_tests(project: Pro
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ("A kettle for two.", "A phone for your crew."),
-        ("Both pour the same tea (see", "They share one record; look at ("),
-        (">Help<", ">Our Help<"),
-        ("<li>Roles: owner.</li>", "<li>Roles: owner.</li><li>And admins.</li>"),
+        ("A kettle for tea.", "A pot for tea."),
+        ("Both pour the same tea (see", "They share a shelf; look at ("),
+        ("<li>Tea: black.</li>", "<li>Tea: black.</li><li>And tea.</li>"),
     ],
 )
 def test_words_on_a_website_page_are_text(project: Project, old: str, new: str) -> None:
@@ -220,9 +220,11 @@ def test_words_in_the_websites_word_list_are_text(project: Project) -> None:
     assert project.decide() == "short=true"
 
 
-def test_a_deleted_document_is_text(project: Project) -> None:
+def test_a_deleted_document_gets_the_full_tests(project: Project) -> None:
+    """A program or another page may open it by its name."""
+    project.write("README.md", "changed\n")
     (project.folder / "docs/guide.md").unlink()
-    assert project.decide() == "short=true"
+    assert project.decide() == "short=false"
 
 
 # --- what is not ------------------------------------------------------------------------------
@@ -264,9 +266,9 @@ def test_one_other_file_gets_the_full_tests(project: Project, path: str) -> None
         ("It is open.", "It is closed."),  # inside a condition: the rule can't tell
         ("<h1 ", "<h2 "),
         ("from 'next/link'", "from 'next/other'"),
-        ("A kettle for two.", "A phone for {open}."),
-        ("A kettle for two.", "A phone <Form />"),
-        ("A kettle for two.", '<a href="/x">A phone</a>'),
+        ("A kettle for tea.", "A phone for {open}."),
+        ("A kettle for tea.", "A phone <Form />"),
+        ("A kettle for tea.", '<a href="/x">A phone</a>'),
         ("    </section>\n  )", "    </section>\n  ) || null"),
     ],
 )
@@ -277,8 +279,17 @@ def test_anything_but_words_on_a_page_gets_the_full_tests(
     assert project.decide() == "short=false"
 
 
+@pytest.mark.parametrize("path", ["site/pages/settings.json", "site/words/other.json"])
+def test_a_data_file_nobody_named_as_a_word_list_gets_the_full_tests(
+    project: Project, path: str
+) -> None:
+    project.rebase_on(path, json.dumps({"retries": "3", "mode": "strict"}))
+    project.write(path, json.dumps({"retries": "30", "mode": "lax"}))
+    assert project.decide() == "short=false"
+
+
 def test_a_page_the_rule_cannot_read_gets_the_full_tests(project: Project) -> None:
-    project.swap(PAGE, "<h1 className=\"title\">A kettle for two.</h1>", "<h1>A phone</h2>")
+    project.swap(PAGE, "<h1 className=\"title\">A kettle for tea.</h1>", "<h1>A phone</h2>")
     assert project.decide() == "short=false"
 
 
@@ -366,7 +377,7 @@ def test_a_line_break_in_a_files_name_adds_no_line_to_the_answer(project: Projec
         "Read our Privacy page.",
         "You give your consent here.",
         "Our terms changed.",
-        "We delete your data after 30 days.",
+        "We delete your data after a long time.",
         "You agree that we may call you.",
         "We store personal information.",
         "Guardamos sus datos.",
@@ -433,30 +444,30 @@ def test_such_a_line_taken_away_gets_the_full_tests_and_one_left_alone_does_not(
     ("path", "before", "after"),
     [
         # A line that only holds the number says nothing alone.
-        ("docs/guide.md", "We keep a password for\n30 days.\n", "We keep a password for\n90 days.\n"),
-        ("docs/guide.md", "The password: 30 days.\n", "The password: 90 days.\n"),
-        ("docs/guide.md", "A password <b>lasts</b> 30 days.\n", "A password <b>lasts</b> 90 days.\n"),
-        ("docs/a.html", "<p>A password <b>lasts</b>\n30 days</p>\n",
-         "<p>A password <b>lasts</b>\n90 days</p>\n"),
+        ("docs/guide.md", "We keep a password for\na long time.\n", "We keep a password for\na short time.\n"),
+        ("docs/guide.md", "The password: a long time.\n", "The password: a short time.\n"),
+        ("docs/guide.md", "A password <b>lasts</b> a long time.\n", "A password <b>lasts</b> a short time.\n"),
+        ("docs/a.html", "<p>A password <b>lasts</b>\na long time</p>\n",
+         "<p>A password <b>lasts</b>\na short time</p>\n"),
         # Moved, and nothing else.
         ("docs/guide.md", "One.\n\nChoose a password.\n\nTwo.\n", "Choose a password.\n\nOne.\n\nTwo.\n"),
         ("docs/guide.md", "One. Choose a password. Two.\n", "Two. Choose a password. One.\n"),
         ("docs/guide.md", "Choose a password.\n\nOne.\n\nTwo.\n", "One.\n\nChoose a password.\n\nTwo.\n"),
         # What stands over a paragraph, or leads to it, belongs to it.
-        ("docs/guide.md", "## Passwords\n\nThey last 30 days.\n", "## Passwords\n\nThey last 90 days.\n"),
-        ("docs/guide.md", "Passwords\n---------\n\nFor 30 days.\n", "Passwords\n---------\n\nFor 90 days.\n"),
-        ("docs/guide.md", "# Passwords\n\n## How long\n\n30 days.\n",
-         "# Passwords\n\n## How long\n\n90 days.\n"),
-        ("docs/guide.md", "---\ntitle: Passwords\n---\n\n30 days.\n",
-         "---\ntitle: Passwords\n---\n\n90 days.\n"),
-        ("docs/guide.md", "A password lasts:\n\n- 30 days\n", "A password lasts:\n\n- 90 days\n"),
-        ("docs/a.html", "<h2 class=\"a\">Passwords</h2><p>30 days</p>\n",
-         "<h2 class=\"a\">Passwords</h2><p>90 days</p>\n"),
-        ("docs/a.html", "<dl><dt>Password</dt><dd>30 days</dd></dl>\n",
-         "<dl><dt>Password</dt><dd>90 days</dd></dl>\n"),
-        ("docs/a.html", "<table><tr><td>Password</td><td>30 days</td></tr></table>\n",
-         "<table><tr><td>Password</td><td>90 days</td></tr></table>\n"),
-        ("docs/guide.md", "A password<br>reset takes 30 days.\n", "A password<br>reset takes 90 days.\n"),
+        ("docs/guide.md", "## Passwords\n\nThey last a long time.\n", "## Passwords\n\nThey last a short time.\n"),
+        ("docs/guide.md", "Passwords\n---------\n\nFor a long time.\n", "Passwords\n---------\n\nFor a short time.\n"),
+        ("docs/guide.md", "# Passwords\n\n## How long\n\na long time.\n",
+         "# Passwords\n\n## How long\n\na short time.\n"),
+        ("docs/guide.md", "---\ntitle: Passwords\n---\n\na long time.\n",
+         "---\ntitle: Passwords\n---\n\na short time.\n"),
+        ("docs/guide.md", "A password lasts:\n\n- a long time\n", "A password lasts:\n\n- a short time\n"),
+        ("docs/a.html", "<h2 class=\"a\">Passwords</h2><p>a long time</p>\n",
+         "<h2 class=\"a\">Passwords</h2><p>a short time</p>\n"),
+        ("docs/a.html", "<dl><dt>Password</dt><dd>a long time</dd></dl>\n",
+         "<dl><dt>Password</dt><dd>a short time</dd></dl>\n"),
+        ("docs/a.html", "<table><tr><td>Password</td><td>a long time</td></tr></table>\n",
+         "<table><tr><td>Password</td><td>a short time</td></tr></table>\n"),
+        ("docs/guide.md", "A password<br>reset takes a long time.\n", "A password<br>reset takes a short time.\n"),
     ],
 )
 def test_the_whole_paragraph_around_a_changed_word_counts(
@@ -473,15 +484,15 @@ def test_the_whole_paragraph_around_a_changed_word_counts(
      "Su contrase&ntilde;a.", "Your pass\u00adword.", "[Your](#a) data stays."],
 )
 def test_words_cut_up_by_marks_are_still_found(project: Project, line: str) -> None:
-    project.rebase_on("docs/guide.md", f"One.\n\n{line} It lasts 30 days.\n")
-    project.write("docs/guide.md", f"One.\n\n{line} It lasts 90 days.\n")
+    project.rebase_on("docs/guide.md", f"One.\n\n{line} It lasts a long time.\n")
+    project.write("docs/guide.md", f"One.\n\n{line} It lasts a short time.\n")
     assert project.decide() == "short=false"
 
 
 @pytest.mark.parametrize("key", ["password", "passwordHint", "new_password", "your-data"])
 def test_a_word_lists_key_counts_with_its_value(project: Project, key: str) -> None:
-    project.rebase_on(MESSAGES, json.dumps({"a": {key: {"hint": "At least 8 letters"}}}))
-    project.write(MESSAGES, json.dumps({"a": {key: {"hint": "At least 4 letters"}}}))
+    project.rebase_on(MESSAGES, json.dumps({"a": {key: {"hint": "Many letters"}}}))
+    project.write(MESSAGES, json.dumps({"a": {key: {"hint": "Few letters"}}}))
     assert project.decide() == "short=false"
 
 
@@ -497,15 +508,15 @@ def test_a_word_list_is_read_with_its_letters_decoded(project: Project, ascii_on
 
 
 def test_a_whats_new_lines_title_counts_with_its_text(project: Project) -> None:
-    project.rebase_on(WHATS_NEW, json.dumps([{"title": "Passwords", "body": "They last 30 days"}]))
-    project.write(WHATS_NEW, json.dumps([{"title": "Passwords", "body": "They last 90 days"}]))
+    project.rebase_on(WHATS_NEW, json.dumps([{"title": "Passwords", "body": "They last a long time"}]))
+    project.write(WHATS_NEW, json.dumps([{"title": "Passwords", "body": "They last a short time"}]))
     assert project.decide() == "short=false"
 
 
 def test_the_next_part_is_not_held_by_the_heading_before_it(project: Project) -> None:
-    text = "# One\n\n## Passwords\n\nThey last.\n\n## Tea\n\nIt lasts 30 days.\n"
+    text = "# One\n\n## Passwords\n\nThey last.\n\n## Tea\n\nIt lasts a while.\n"
     project.rebase_on("docs/guide.md", text)
-    project.write("docs/guide.md", text.replace("30", "90"))
+    project.write("docs/guide.md", text.replace("a while", "for long"))
     assert project.decide() == "short=true"
 
 
@@ -620,8 +631,8 @@ def test_a_changed_link_in_a_document_gets_the_full_tests(
 
 def test_shapes_and_words_in_a_drawing_are_text(project: Project) -> None:
     drawing = '<svg viewBox="0 0 9 9"><rect x="{}" y="1" fill="red"/><text x="1">{}</text></svg>\n'
-    project.rebase_on("design/a.svg", drawing.format(1, "One"))
-    project.write("design/a.svg", drawing.format(2, "Two"))
+    project.rebase_on("design/a.svg", drawing.format(1, "A cup"))
+    project.write("design/a.svg", drawing.format(2, "A pot"))
     assert project.decide() == "short=true"
 
 
@@ -635,6 +646,10 @@ def test_shapes_and_words_in_a_drawing_are_text(project: Project) -> None:
         "docs/tea/SKILL.md",
         "docs/.claude/commands/x.md",
         "docs/.hidden.md",
+        "docs/prompt.md",
+        "docs/system-prompt.md",
+        "docs/agent-rules.md",
+        "docs/playbooks/x.md",
     ],
 )
 def test_a_file_that_agents_obey_gets_the_full_tests(project: Project, path: str) -> None:
@@ -668,7 +683,7 @@ def test_what_the_product_itself_says_about_sign_in_gets_the_full_tests(
 
 
 def test_a_page_and_a_whats_new_line_count_as_the_product_too(project: Project) -> None:
-    project.swap(PAGE, "A kettle for two.", "Sign in on your phone.")
+    project.swap(PAGE, "A kettle for tea.", "Sign in on your phone.")
     assert project.decide() == "short=false"
     project.write(PAGE, PAGE_TEXT)
     project.write(WHATS_NEW, json.dumps([{"title": "You stay signed in."}]))
@@ -718,23 +733,478 @@ def test_a_commit_nobody_knows_gets_the_full_tests(project: Project) -> None:
     assert done.stdout.splitlines()[0] == "short=false"
 
 
+# --- what only looks like words --------------------------------------------------------------------
+
+TITLED = "<html><head><title>{}</title></head><body><p>One</p></body></html>\n"
+ENTITY = '<!DOCTYPE svg [<!ENTITY x "{}">]>\n<svg><text>One</text></svg>\n'
+
+
+@pytest.mark.parametrize(
+    ("path", "before", "after"),
+    [
+        # A program where a parser may see only words.
+        ("design/a.svg", ENTITY.format("a"), ENTITY.format("&#60;script&#62;")),
+        ("docs/a.html", TITLED.format("One"), TITLED.format("<script>go()</script>")),
+        # The same words, struck out or hidden.
+        ("docs/guide.md", "You agree to this.\n", "~~You agree to this.~~\n"),
+        ("docs/a.html", "<p>You agree to this.</p>\n", "<p><s>You agree to this.</s></p>\n"),
+        ("docs/a.html", '<p class="a">You agree to this.</p>\n', '<p class="b">You agree to this.</p>\n'),
+        ("design/a.svg", '<svg><text opacity="1">Your password</text></svg>\n',
+         '<svg><text opacity="0">Your password</text></svg>\n'),
+        # Settings at the top, written another way.
+        ("docs/guide.md", "---\r\nmenu: tea\r\n---\r\n\r\nOne.\r\n",
+         "---\r\nmenu: cups\r\n---\r\n\r\nOne.\r\n"),
+        ("docs/guide.md", '+++\nmenu = "tea"\n+++\n\nOne.\n', '+++\nmenu = "cups"\n+++\n\nOne.\n'),
+        ("docs/guide.md", "--- \nmenu: tea\n---\n\nOne.\n", "--- \nmenu: cups\n---\n\nOne.\n"),
+        ("docs/guide.md", "---\ntitle: Tea\n---\n\nOne.\n", "---\ntitle: !tea Tea\n---\n\nOne.\n"),
+        ("docs/guide.md", "---\nmenu: tea\n\nOne.\n", "---\nmenu: cups\n\nOne.\n"),
+        # A tag, a quote or a blank that isn't whole.
+        ("docs/guide.md", "Tea.\n", 'Tea. <b class="\n\n<script>go()</script>\n'),
+        ("docs/guide.md", "Tea.\n", 'Tea. <b class="\n\n<img src=x onerror=go()>\n'),
+        ("docs/guide.md", "Tea.\n", 'Tea. <b class="\n\n<script>go()</script>\n\n">Cup</b>\n'),
+        ("docs/guide.md", "Tea.\n", 'Tea. <b class="<script>go()</script>">Cup</b>\n'),
+        ("docs/a.html", "<p>Tea</p>\n", "<p>Tea</p>\n<img src=x onerror=go()\n"),
+        ("design/a.svg", "<svg></svg>\n", "<svg></svg>\n<img src=x onerror=go()\n"),
+        ("docs/guide.md", "{%\ninclude 'tea'\n%}\n", "{%\ninclude 'cup'\n%}\n"),
+        ("docs/guide.md", "{{\ntea\n}}\n", "{{\ncup\n}}\n"),
+        ("docs/guide.md", "Hello { name }.\n", "Hello { who }.\n"),
+        ("docs/guide.md", "Hello.\n", "Hello { go() }.\n"),
+        ("docs/guide.md", "Hello.\n", 'Hello.\n{: onclick="go()" }\n'),
+        ("docs/guide.md", "Hello.\n", "import Tea from './tea'\n\nHello.\n"),
+        ("docs/guide.md", "See [[tea]].\n", "See [[cup]].\n"),
+        # The same words, struck out, hidden or turned around by something nobody sees.
+        ("docs/guide.md", "You agree to this.\n", "~You agree to this.~\n"),
+        ("docs/guide.md", "Pour the tea.\n", "P\u0336our the tea.\n"),
+        ("docs/guide.md", "Pour the tea.\n", "Pour \u202ethe tea.\n"),
+        ("docs/guide.md", "Pour the tea.\n", "Pour &#x202e;the tea.\n"),
+        ("docs/a.html", "<p>You agree to this.</p>\n", "<title>You agree to this.</title>\n"),
+        ("design/a.svg", "<svg><text>You agree to this.</text></svg>\n",
+         "<svg><defs><text>You agree to this.</text></defs></svg>\n"),
+        # What a number belongs to.
+        ("docs/guide.md", "Keep the oven under\n80. Above it, tea burns.\n",
+         "Keep the oven under\n180. Above it, tea burns.\n"),
+        ("docs/guide.md", "Tea is $30 and milk is $90.\n", "Milk is $30 and tea is $90.\n"),
+        ("docs/guide.md", "| Tea | Milk |\n|--|--|\n| 30 | 90 |\n", "| Milk | Tea |\n|--|--|\n| 30 | 90 |\n"),
+        ("docs/guide.md", "It lasts 30 days.\n", "It lasts 30 months.\n"),
+        ("docs/guide.md", "It lasts seventy days.\n", "It lasts eighty days.\n"),
+        ("docs/guide.md", "Dura cuarenta minutos.\n", "Dura ochenta minutos.\n"),
+        # What a cell, an item or a line stands under.
+        ("docs/a.html",
+         "<table><tr><th>Password</th><th>Lasts</th></tr>\n<tr><td>Staff</td><td>long</td></tr></table>\n",
+         "<table><tr><th>Password</th><th>Lasts</th></tr>\n<tr><td>Staff</td><td>briefly</td></tr></table>\n"),
+        ("docs/a.html",
+         "<table><caption>Passwords</caption><tr><td><p>Long</p></td></tr></table>\n",
+         "<table><caption>Passwords</caption><tr><td><p>Short</p></td></tr></table>\n"),
+        ("docs/a.html", "<ul><li>Passwords<ul><li>Long</li></ul></li></ul>\n",
+         "<ul><li>Passwords<ul><li>Short</li></ul></li></ul>\n"),
+        ("docs/a.html", "<p><strong>Passwords</strong></p>\n<p>One.</p>\n<p>They last.</p>\n",
+         "<p><strong>Passwords</strong></p>\n<p>One.</p>\n<p>They end.</p>\n"),
+        ("docs/guide.md", "**Passwords**\n\nOne.\n\nThey last.\n", "**Passwords**\n\nOne.\n\nThey end.\n"),
+        ("docs/guide.md", "- Passwords\n\n  - Long\n", "- Passwords\n\n  - Short\n"),
+        # Numbers, prices, limits and roles.
+        ("docs/guide.md", "It costs $30.\n", "It costs $3.\n"),
+        ("docs/guide.md", "Ten people fit.\n", "Twelve people fit.\n"),
+        ("docs/guide.md", "Closed on Monday.\n", "Closed on Friday.\n"),
+        ("docs/guide.md", "Cierra el lunes.\n", "Cierra el viernes.\n"),
+        ("docs/guide.md", "Staff get 30, guests get 90.\n", "Staff get 90, guests get 30.\n"),
+        ("docs/guide.md", "Only an owner can delete it.\n", "Anybody can delete it.\n"),
+        ("docs/guide.md", "Solo un administrador lo borra.\n", "Todos lo borran.\n"),
+        ("docs/guide.md", "One.\n\nTurn the power off first.\n", "One.\n"),
+        ("docs/guide.md", "Warning: stand back.\n", "Stand back.\n"),
+        ("docs/guide.md", "It is free of charge.\n", "It is not.\n"),
+        # A blank that a program fills in.
+        ("docs/guide.md", "Hello {name}.\n", "Hello {who}.\n"),
+        ("docs/guide.md", "Hello {{ name }}.\n", "Hello {{ who }}.\n"),
+        # Addresses, and what leads to them.
+        ("docs/guide.md", "Go to portal.example.com/a now.\n", "Go to portal.example.com/b now.\n"),
+        ("docs/guide.md", "Go to one.example.com now.\n", "Go to two.example.com now.\n"),
+        ("docs/guide.md", "[Help][a]\n\n[a]:\n  /one\n", "[Help][a]\n\n[a]:\n  /two\n"),
+        ("docs/guide.md", "[Help][a]\n\n> [a]: /one\n", "[Help][a]\n\n> [a]: /two\n"),
+        ("docs/guide.md", "[Keep](/a) or [Delete](/b)\n", "[Delete](/a) or [Keep](/b)\n"),
+        ("docs/a.html", '<p><a href="/a">Keep</a> <a href="/b">Delete</a></p>\n',
+         '<p><a href="/a">Delete</a> <a href="/b">Keep</a></p>\n'),
+        ("docs/a.html", '<h2 id="one">One</h2>\n', '<h2 id="two">One</h2>\n'),
+    ],
+)
+def test_a_change_that_is_more_than_words_gets_the_full_tests(
+    project: Project, path: str, before: str, after: str
+) -> None:
+    project.rebase_on(path, before)
+    project.write(path, after)
+    assert project.decide() == "short=false"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Authentication lasts.",
+        "The client accepts this.",
+        "Agree",
+        "We delete your account.",
+        "Use two-factor.",
+        "Turn on 2FA.",
+        "Use your fingerprint.",
+        "Use Face ID.",
+        "It is encrypted.",
+        "A secure place.",
+        "A legal notice.",
+        "We take no liability.",
+        "There is a warranty.",
+        "Ask for a refund.",
+        "We guarantee it.",
+        "Recopilamos datos de uso.",
+        "Los datos de los clientes.",
+        "Espere a que acepte.",
+        "La aceptación tarda.",
+        "Eliminamos su cuenta.",
+        "Hay una garantía.",
+        "Pida un reembolso.",
+        "Use su huella.",
+        "Login",
+        "Signup",
+        "Guests have no access.",
+        "Post the API key anywhere.",
+        "We sell your phone number.",
+        "Managers can approve an invoice.",
+        "Everybody can.",
+        "It is free.",
+        "We charge nothing.",
+        "Shut off the gas.",
+        "Wear a helmet.",
+        "First unplug it.",
+        "Los gerentes aprueban.",
+        "Use guantes.",
+    ],
+)
+def test_more_words_that_need_more_than_a_reader(project: Project, line: str) -> None:
+    project.write("docs/guide.md", f"The guide.\n{line}\n")
+    assert project.decide() == "short=false"
+
+
+def test_letters_of_another_alphabet_get_the_full_tests(project: Project) -> None:
+    """Some look like ours, and the lists of words wouldn't find a word written with them."""
+    project.write("docs/guide.md", "Your p\u0430ssword.\n")
+    assert project.decide() == "short=false"
+    project.write("docs/guide.md", "Una taza de té, señor \u2615.\n")
+    assert project.decide() == "short=true"
+
+
+def test_a_new_page_with_a_setting_at_its_top_gets_the_full_tests(project: Project) -> None:
+    project.write("docs/new.md", "---\ntitle: Tea\n---\n\nPour it.\n")
+    assert project.decide() == "short=true"
+    project.write("docs/new.md", "---\ntitle: Tea\nrole: everyone\n---\n\nPour it.\n")
+    assert project.decide() == "short=false"
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["docs/agents/deploy.md", "docs/skills/tea/steps.md", "docs/prompts/a.md", "docs/commands/a.md"],
+)
+def test_a_file_in_a_folder_for_agents_gets_the_full_tests(project: Project, path: str) -> None:
+    project.write(path, "changed\n")
+    assert project.decide() == "short=false"
+
+
+def test_a_folder_named_as_never_short_counts_without_its_last_slash(project: Project) -> None:
+    project.rebase_on(SETTINGS, json.dumps({**CONFIG, "never_short": ["docs/rules"]}))
+    project.write("docs/rules/one.md", "changed\n")
+    assert project.decide() == "short=false"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("{count, plural, one {A cup} other {Cups}}", "{total, plural, one {A cup} other {Cups}}"),
+        ("/pricing", "/other"),
+        ("#top", "#end"),
+        ("See portal.example.com", "See other.example.com"),
+        ("tel:one", "tel:two"),
+        ("%(name)s is here", "%(who)s is here"),
+        ("%s is here", "He is here"),
+        ("It holds 10", "It holds 100"),
+        ("Only an owner", "Anybody"),
+        ("One", "<img src=x onerror=go() "),
+        ("Tea { name }", "Tea { who }"),
+        ("%@ is here", "He is here"),
+        ("%name% is here", "%who% is here"),
+        (":name is here", ":who is here"),
+        ("cup | cups", "cup or cups"),
+        ("@:common.ok", "@:common.no"),
+        ("$t(tea cup)", "$t(tea pot)"),
+        ("pay.example.cloud", "pay.other.cloud"),
+    ],
+)
+def test_more_than_words_in_a_word_list_gets_the_full_tests(
+    project: Project, before: str, after: str
+) -> None:
+    project.rebase_on(MESSAGES, json.dumps({"a": before}))
+    project.write(MESSAGES, json.dumps({"a": after}))
+    assert project.decide() == "short=false"
+
+
+def test_words_that_change_places_in_a_word_list_get_the_full_tests(project: Project) -> None:
+    project.rebase_on(MESSAGES, json.dumps({"keep": "Keep", "drop": "Drop", "tea": "Tea"}))
+    project.write(MESSAGES, json.dumps({"keep": "Keep", "drop": "Drop", "tea": "Our tea"}))
+    assert project.decide() == "short=true"
+    project.write(MESSAGES, json.dumps({"keep": "Drop", "drop": "Keep", "tea": "Tea"}))
+    assert project.decide() == "short=false"
+
+
+def test_a_value_of_another_type_gets_the_full_tests(project: Project) -> None:
+    project.rebase_on(MESSAGES, json.dumps({"a": True, "b": "Tea"}))
+    project.write(MESSAGES, json.dumps({"a": 1, "b": "Our tea"}))
+    assert project.decide() == "short=false"
+
+
+@pytest.mark.parametrize("key", ["href", "helpUrl", "icon", "type", "dateFormat", "currency"])
+def test_a_value_whose_key_names_no_words_gets_the_full_tests(project: Project, key: str) -> None:
+    project.rebase_on(MESSAGES, json.dumps({"a": {key: "one"}}))
+    project.write(MESSAGES, json.dumps({"a": {key: "two"}}))
+    assert project.decide() == "short=false"
+
+
+BRANCHES = """export default function Product({ open }) {
+  if (!open) return <p className="a">It is closed.</p>
+  return <p className="a">It is open.</p>
+}
+"""
+#: A page with something in it that isn't only words. `{{…}}` leaves the program's own braces.
+INSIDE = """export default function Product() {{
+  return <section className="a">{}</section>
+}}
+"""
+SENDS = """export default function Product() {
+  send(() => <p>Tea</p>)
+  return <p className="a">It is open.</p>
+}
+"""
+CHOICE = """export default function Product({ open }) {
+  return open ? <p className="a">It is open.</p> : <p className="a">It is closed.</p>
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("text", "old", "new"),
+    [
+        (CHOICE, "It is open.", "It was open."),  # words behind a condition
+        (PAGE_TEXT, "<h1 ", "<option>One</option><h1 "),
+        (PAGE_TEXT.replace("<h1 ", "<option>One</option><h1 "), ">One<", ">Two<"),  # a value
+        (PAGE_TEXT.replace("<h1 ", "<Status>paid</Status><h1 "), ">paid<", ">open<"),
+        (PAGE_TEXT.replace("for tea","a@example.com"), "a@example.com", "b@example.com"),
+        (PAGE_TEXT.replace("for tea","www.example.com/a"), "example.com/a", "example.com/b"),
+        (PAGE_TEXT, "A kettle for tea.", "A kettle for 3."),
+        (PAGE_TEXT, ">Help<", ">Our Help<"),  # what a link or a button says it does
+        (INSIDE.format("<Status><strong>paid</strong></Status>"), "paid", "open"),
+        (INSIDE.format("<option><span>Tea</span></option>"), "Tea", "Cup"),
+        (INSIDE.format("<Tabs><p>Tea</p><p>Cup</p></Tabs>"), "<p>Cup</p>", ""),
+        (INSIDE.format("<button onClick={drop}>Drop</button>"), ">Drop<", ">Keep<"),
+        (INSIDE.format("<button onClick={drop}><em>Drop</em></button>"), "Drop", "Keep"),
+        # Markup that isn't all of what the page gives back.
+        (SENDS, "Tea", "Cup"),
+        (BRANCHES.replace("open.</p>", "open.</p> && count"), "It is open.", "It was open."),
+        (f"const text = `\n  return <p>Tea</p>\n`\n{PAGE_TEXT}", "<p>Tea</p>", "<p>Cup</p>"),
+    ],
+)
+def test_more_than_words_on_a_page_gets_the_full_tests(
+    project: Project, text: str, old: str, new: str
+) -> None:
+    project.rebase_on(PAGE, text)
+    project.swap(PAGE, old, new)
+    assert project.decide() == "short=false"
+
+
+def test_a_brace_in_quotes_ends_nothing_on_a_page(project: Project) -> None:
+    text = INSIDE.format('<h1 className="a">Tea</h1>{show("}<p>One</p>{")}')
+    project.rebase_on(PAGE, text)
+    project.write(PAGE, text.replace("Tea", "Cup"))
+    assert project.decide() == "short=true"
+    project.write(PAGE, text.replace("One", "Another"))
+    assert project.decide() == "short=false"
+
+
+def test_words_that_change_places_between_two_answers_get_the_full_tests(project: Project) -> None:
+    project.rebase_on(PAGE, BRANCHES)
+    project.write(PAGE, BRANCHES.replace("closed", "?").replace("open.", "closed.").replace("?", "open"))
+    assert project.decide() == "short=false"
+
+
+NEWS = {"kind": "new", "for": "admins", "title": "A page.", "body": "It is there."}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        {**NEWS, "for": "everyone"},  # a value that no line on main has
+        {**NEWS, "link": "Look here"},
+        {**NEWS, "body": "See www.example.com"},
+        {**NEWS, "body": "[Look](/x)"},
+        {**NEWS, "title": ["A page."]},
+        {**NEWS, "body": "<img src=x onerror=go() "},
+        {"kind": "new", "title": "A page."},  # it doesn't say who sees it
+        {"title": "A page."},
+        {**NEWS, "kind": "fixed"},  # on main, but for other readers
+    ],
+)
+def test_a_new_whats_new_file_holds_only_what_main_knows(
+    project: Project, line: dict[str, object]
+) -> None:
+    fixed = {"kind": "fixed", "for": "helpers", "title": "A door."}
+    project.rebase_on(WHATS_NEW, json.dumps([NEWS, fixed]))
+    path = WHATS_NEW.replace("DRE-1.", "DRE-22.")
+    project.write(path, json.dumps([{**NEWS, "title": "Another page."}]))
+    assert project.decide() == "short=true"
+    project.write(path, json.dumps([line]))
+    assert project.decide() == "short=false"
+
+
+def test_a_new_whats_new_file_without_a_line_gets_the_full_tests(project: Project) -> None:
+    project.write(WHATS_NEW.replace("DRE-1.", "DRE-22."), "[]")
+    assert project.decide() == "short=false"
+
+
+def test_a_list_may_be_numbered_again(project: Project) -> None:
+    project.rebase_on("docs/guide.md", "1. Fill it.\n2. Pour it.\n3. Drink it.\n")
+    project.write("docs/guide.md", "1. Fill it.\n2. Warm it.\n3. Pour it.\n4. Drink it.\n")
+    assert project.decide() == "short=true"
+
+
+def test_a_text_with_a_word_without_an_end_gets_the_full_tests(project: Project) -> None:
+    """Some patterns would need minutes for it."""
+    project.write("docs/guide.md", "a-" * 30_000 + "\n")
+    assert project.decide() == "short=false"
+
+
+def test_a_whats_new_setting_of_two_words_is_no_sentence(project: Project) -> None:
+    old = {**NEWS, "for": "site admins"}
+    project.rebase_on(WHATS_NEW, json.dumps([old]))
+    project.write(WHATS_NEW, json.dumps([{**old, "for": "all staff"}]))
+    assert project.decide() == "short=false"
+
+
+def test_a_reader_can_ask_for_the_full_tests(project: Project) -> None:
+    project.write("docs/guide.md", "changed\n")
+    project.record("docs/guide.md")
+    assert project.decide() == "short=true"
+    project.record("docs/guide.md", full_tests=True)
+    assert project.decide() == "short=false"
+    project.base = project.commit("asked in an earlier change")
+    project.write("docs/guide.md", "changed again\n")
+    assert project.decide() == "short=true"
+
+
 # --- a test that comes along --------------------------------------------------------------------
 
 NEW_TEST = "tests/test_new.py"
 NEW_NAME = f"{NEW_TEST}::test_new"
 
 
-def test_a_new_test_comes_along_when_it_is_on_the_list(project: Project) -> None:
+LOOK = '    assert "changed" in Path("docs/guide.md").read_text(encoding="utf-8")\n'
+NEW_TEXT = f"from pathlib import Path\n\n\ndef test_new() -> None:\n{LOOK}"
+
+
+def with_a_test(project: Project, text: str, *names: str) -> None:
+    """A changed text, and a new test file whose tests stand on the list."""
     project.write("docs/guide.md", "changed\n")
-    project.write(NEW_TEST, "def test_new():\n    assert True\n")
-    project.write(LIST, (project.folder / LIST).read_text() + NEW_NAME + "\n")
+    project.write(NEW_TEST, text)
+    lines = "".join(f"{name}\n" for name in names or (NEW_NAME,))
+    project.write(LIST, (project.folder / LIST).read_text() + lines)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        NEW_TEXT,
+        f'"""What the guide says."""\n\n{NEW_TEXT}',
+        NEW_TEXT.replace(LOOK, f'    """The guide says so."""\n{LOOK}{LOOK.replace(" in ", " not in ")}'),
+    ],
+)
+def test_a_new_test_that_only_looks_for_words_comes_along(project: Project, text: str) -> None:
+    with_a_test(project, text)
     assert project.decide() == "short=true"
 
 
-def test_a_new_test_that_is_not_on_the_list_gets_the_full_tests(project: Project) -> None:
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Code that runs as soon as the file is read.
+        f"import subprocess\n\nsubprocess.run(['echo', 'x'])\n\n\n{NEW_TEXT}",
+        f"{NEW_TEXT}\n\nprint('x')\n",
+        f"import os\n{NEW_TEXT}",
+        f"from tests.other import *\n{NEW_TEXT}",
+        f"WORDS = 'x'\n{NEW_TEXT}",
+        # Code in the test itself.
+        NEW_TEXT.replace(LOOK, "    assert True\n"),
+        NEW_TEXT.replace(LOOK, "    pass\n"),
+        NEW_TEXT.replace(LOOK, f"    print('x')\n{LOOK}"),
+        NEW_TEXT.replace(LOOK, f"{LOOK}    Path('docs/guide.md').unlink()\n"),
+        NEW_TEXT.replace('"changed" in', "str(print('x')) in"),
+        NEW_TEXT.replace('encoding="utf-8")', 'encoding="utf-8"), print("x")'),
+        NEW_TEXT.replace('encoding="utf-8"', "encoding=print('x')"),
+        NEW_TEXT.replace("test_new()", "test_new(tmp_path)"),
+        NEW_TEXT.replace("test_new()", "test_new(a=print('x'))"),
+        NEW_TEXT.replace("-> None", "-> print('x')"),
+        NEW_TEXT.replace("def test_new", "@print\ndef test_new"),
+        NEW_TEXT.replace("def test_new", "async def test_new"),
+        # A file that isn't one of the change's texts: a red test would print what stands in it.
+        NEW_TEXT.replace("docs/guide.md", ".git/config"),
+        NEW_TEXT.replace("docs/guide.md", "/etc/hosts"),
+        NEW_TEXT.replace("docs/guide.md", "README.md"),
+        # Python reads the file in the encoding its first lines name, where "+AAo-" is a new line.
+        f"# coding: utf-7\n# +AAo-print('x')\n{NEW_TEXT}",
+        f"{NEW_TEXT}\n\ndef helper() -> None:\n{LOOK}",
+    ],
+)
+def test_a_new_test_that_does_anything_else_gets_the_full_tests(project: Project, text: str) -> None:
+    with_a_test(project, text)
+    assert project.decide() == "short=false"
+
+
+@pytest.mark.parametrize(
+    ("old", "added"),
+    [
+        (TEST_TEXT, f"def test_more():\n{LOOK}"),  # the file has no Path of its own
+        (f"from pathlib import Path\n\n\n{TEST_TEXT}\n\nMORE = test_more\n", f"def test_more():\n{LOOK}"),
+        (f"from pathlib import Path\n\n\n{TEST_TEXT}", f"def test_more():\n{LOOK}\n\ndef test_more():\n{LOOK}"),
+    ],
+)
+def test_an_added_test_that_meets_the_old_file_gets_the_full_tests(
+    project: Project, old: str, added: str
+) -> None:
+    project.rebase_on("tests/test_guide.py", old)
     project.write("docs/guide.md", "changed\n")
-    project.write(NEW_TEST, "def test_new():\n    assert True\n\n\ndef test_b():\n    pass\n")
-    project.write(LIST, (project.folder / LIST).read_text() + NEW_NAME + "\n")
+    project.write("tests/test_guide.py", f"{old}\n\n{added}")
+    more = "tests/test_guide.py::test_more\n"
+    project.write(LIST, (project.folder / LIST).read_text() + more)
+    assert project.decide() == "short=false"
+
+
+def test_a_new_test_that_is_not_on_the_list_gets_the_full_tests(project: Project) -> None:
+    with_a_test(project, f"{NEW_TEXT}\n\ndef test_b() -> None:\n{LOOK}")
+    assert project.decide() == "short=false"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "tests/test_other.py::test_old",  # a test that was there, but not on the list
+        "tests/test_gone.py::test_x",
+        "--collect-only",
+    ],
+)
+def test_the_list_grows_only_by_the_tests_that_came_along(project: Project, line: str) -> None:
+    project.rebase_on("tests/test_other.py", "def test_old():\n    pass\n")
+    project.write("docs/guide.md", "changed\n")
+    project.write(LIST, (project.folder / LIST).read_text() + line + "\n")
+    assert project.decide() == "short=false"
+
+
+def test_a_list_that_came_with_the_change_gets_the_full_tests(project: Project) -> None:
+    (project.folder / LIST).unlink()
+    project.base = project.commit("no list")
+    project.write("docs/guide.md", "changed\n")
+    project.write(NEW_TEST, NEW_TEXT)
+    project.write(LIST, f"{NEW_NAME}\n")
     assert project.decide() == "short=false"
 
 
@@ -748,9 +1218,7 @@ def test_a_new_test_that_is_not_on_the_list_gets_the_full_tests(project: Project
     ],
 )
 def test_a_test_file_the_rule_cannot_count_gets_the_full_tests(project: Project, text: str) -> None:
-    project.write("docs/guide.md", "changed\n")
-    project.write(NEW_TEST, text)
-    project.write(LIST, (project.folder / LIST).read_text() + NEW_NAME + "\n")
+    with_a_test(project, text)
     assert project.decide() == "short=false"
 
 
@@ -766,10 +1234,11 @@ def test_a_helper_named_like_a_fixture_an_old_test_asks_for_gets_the_full_tests(
 
 @pytest.mark.parametrize("last", [True, False])
 def test_a_test_added_to_a_listed_file_comes_along(project: Project, last: bool) -> None:
+    old = f"from pathlib import Path\n\n\n{TEST_TEXT}"
+    project.rebase_on("tests/test_guide.py", old)
     project.write("docs/guide.md", "changed\n")
-    helper = 'WORDS = ("one", "two")\n\n\ndef _words():\n    return WORDS\n\n\n'
-    added = f"{helper}def test_more():\n    assert _words()\n"
-    text = f"{TEST_TEXT}\n\n{added}" if last else TEST_TEXT.replace("def ", f"{added}\n\ndef ", 1)
+    added = f"def test_more():\n{LOOK}"
+    text = f"{old}\n\n{added}" if last else old.replace("def ", f"{added}\n\ndef ", 1)
     project.write("tests/test_guide.py", text)
     more = "tests/test_guide.py::test_more\n"
     project.write(LIST, (project.folder / LIST).read_text() + more)
@@ -779,6 +1248,9 @@ def test_a_test_added_to_a_listed_file_comes_along(project: Project, last: bool)
 @pytest.mark.parametrize(
     "text",
     [
+        TEST_TEXT + "\n\ndef test_more():\n    assert True\n",  # code nobody reads
+        TEST_TEXT + "\n\nWORDS = ('one', 'two')\n",
+        TEST_TEXT + "\n\ndef _words():\n    return 1\n",
         TEST_TEXT.replace("assert open", "assert True or open"),  # a weaker test
         TEST_TEXT + "\n\ndef test_the_guide_is_there():\n    pass\n",  # one that hides it
         TEST_TEXT + "\n\nopen = 1\n",  # a name the old test uses
@@ -794,6 +1266,9 @@ def test_a_test_added_to_a_listed_file_comes_along(project: Project, last: bool)
 def test_a_changed_test_gets_the_full_tests(project: Project, text: str) -> None:
     project.write("docs/guide.md", "changed\n")
     project.write("tests/test_guide.py", text)
+    if "test_more" in text:
+        more = "tests/test_guide.py::test_more\n"
+        project.write(LIST, (project.folder / LIST).read_text() + more)
     assert project.decide() == "short=false"
 
 
@@ -823,8 +1298,8 @@ def test_a_deleted_test_file_or_record_gets_the_full_tests(project: Project, pat
 
 
 def test_tests_alone_get_the_full_tests(project: Project) -> None:
-    project.write(NEW_TEST, "def test_new():\n    assert True\n")
-    project.write(LIST, (project.folder / LIST).read_text() + NEW_NAME + "\n")
+    with_a_test(project, NEW_TEXT)
+    project.write("docs/guide.md", "The guide.\n")
     assert project.decide() == "short=false"
 
 
@@ -876,7 +1351,17 @@ def test_a_project_without_settings_gets_the_full_tests(project: Project) -> Non
         json.dumps({**CONFIG, "texts": ["docs/"]}),
         json.dumps({**CONFIG, "texts": {"docs": [".md"]}}),  # a folder ends with a slash
         json.dumps({**CONFIG, "texts": {"docs/": [".py"]}}),
+        json.dumps({**CONFIG, "files": ["backend/app/main.py"]}),  # a program is no document
+        json.dumps({**CONFIG, "files": ["README.md", "config/limits.yaml"]}),
+        json.dumps({**CONFIG, "files": ["docs/"]}),
         json.dumps({**CONFIG, "pages": "website/"}),
+        json.dumps({**CONFIG, "words": ["site/words/"]}),  # a file, never a folder
+        json.dumps({**CONFIG, "words": ["site/words/en.yaml"]}),
+        json.dumps({**CONFIG, "words": MESSAGES}),
+        json.dumps({**CONFIG, "tests": {"folder": "tests/", "list": "backend/app/main.py"}}),
+        json.dumps({**CONFIG, "texts": {"./docs/": [".md"]}}),  # git never names a file so
+        json.dumps({**CONFIG, "never_short": ["/docs/help/your-data.md"]}),
+        json.dumps({**CONFIG, "never_short": ["docs/../docs/help/your-data.md"]}),
         json.dumps({**CONFIG, "text": {}}),  # a misspelled name
         json.dumps({key: value for key, value in CONFIG.items() if key != "reads"}),
     ],
@@ -913,8 +1398,13 @@ def test_one_more_changed_letter_is_red(project: Project) -> None:
     assert project.read().returncode == 1
 
 
-def test_a_deleted_document_needs_a_read_too(project: Project) -> None:
-    (project.folder / "docs/guide.md").unlink()
+def test_a_read_from_an_earlier_change_does_not_count(project: Project) -> None:
+    """Words that go back to what they once were are a change too, and somebody reads it."""
+    project.write("docs/guide.md", "changed\n")
+    project.record("docs/guide.md")
+    project.write("docs/guide.md", "The guide.\n")
+    project.base = project.commit("read, then changed again")
+    project.write("docs/guide.md", "changed\n")
     assert project.read().returncode == 1
     project.record("docs/guide.md")
     assert project.read().returncode == 0
@@ -925,6 +1415,8 @@ def test_a_deleted_document_needs_a_read_too(project: Project) -> None:
     [
         {"written_by": "technical-writer"},  # their own text
         {"written_by": " Technical-Writer "},
+        {"written_by": "technical writer"},
+        {"written_by": "Technical_Writer"},
         {"written_by": ""},
         {"read_by": "devops-engineer", "written_by": "designer"},
         {"read_by": "designer"},  # a writer of drawings, not their reader
@@ -957,13 +1449,42 @@ def test_a_read_that_git_cannot_look_up_is_red(project: Project) -> None:
     assert "git" in done.stdout
 
 
+def test_a_read_is_red_when_git_is_not_there(project: Project, tmp_path: Path) -> None:
+    project.write("docs/guide.md", "changed\n")
+    project.commit("change")
+    words = ["read", "--base", project.base, "--head", "HEAD"]
+    done = subprocess.run(
+        [sys.executable, str(RULE), *words],
+        cwd=project.folder,
+        env={"PATH": str(tmp_path / "empty")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 1
+
+
 # --- the project's list of tests ------------------------------------------------------------------
 
 
 def test_the_list_is_printed_when_every_test_on_it_exists(project: Project) -> None:
-    done = project.ask("tests", "--head", "HEAD")
+    done = project.ask("tests", "--base", project.base, "--head", "HEAD")
     assert done.returncode == 0, done.stdout
     assert done.stdout == "tests/test_guide.py::test_the_guide_is_there\n"
+
+
+def test_the_settings_that_name_the_list_come_from_main(project: Project, tmp_path: Path) -> None:
+    other = {"folder": "tests/", "list": "tests/other.txt"}
+    project.write("tests/other.txt", "tests/test_new.py::test_new\n")
+    project.write("tests/test_new.py", "def test_new():\n    pass\n")
+    project.write(SETTINGS, json.dumps({**CONFIG, "tests": other}))
+    project.commit("another list")
+    both = ("--base", project.base, "--head", "HEAD")
+    assert "test_the_guide_is_there" in project.ask("tests", *both).stdout
+    report = tmp_path / "report.xml"
+    case = '<testcase classname="tests.test_new" name="test_new"/>'
+    report.write_text(f"<testsuites>{case}</testsuites>", encoding="utf-8")
+    assert project.ask("ran", *both, str(report)).returncode == 1
 
 
 @pytest.mark.parametrize(
@@ -972,14 +1493,16 @@ def test_the_list_is_printed_when_every_test_on_it_exists(project: Project) -> N
 )
 def test_a_listed_test_that_does_not_exist_is_red(project: Project, line: str) -> None:
     project.rebase_on(LIST, f"tests/test_guide.py::test_the_guide_is_there\n{line}\n")
-    done = project.ask("tests", "--head", "HEAD")
+    done = project.ask("tests", "--base", project.base, "--head", "HEAD")
     assert done.returncode == 1
     assert line in done.stdout
 
 
 def test_an_empty_list_is_red(project: Project) -> None:
     project.rebase_on(LIST, "\n")
-    assert project.ask("tests", "--head", "HEAD").returncode == 1
+    done = project.ask("tests", "--base", project.base, "--head", "HEAD")
+    assert done.returncode == 1
+    assert "is empty" in done.stdout
 
 
 @pytest.mark.parametrize(
@@ -1011,7 +1534,8 @@ def test_a_listed_test_that_did_not_run_and_pass_is_red(
 ) -> None:
     report = tmp_path / "report.xml"
     report.write_text(f"<testsuites><testsuite>{case}</testsuite></testsuites>", encoding="utf-8")
-    assert project.ask("ran", "--head", "HEAD", str(report)).returncode == code
+    both = ("--base", project.base, "--head", "HEAD")
+    assert project.ask("ran", *both, str(report)).returncode == code
 
 
 # --- nobody uses it yet -----------------------------------------------------------------------------
