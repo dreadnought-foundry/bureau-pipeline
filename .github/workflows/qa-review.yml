@@ -2049,12 +2049,19 @@ jobs:
               starts, and your findings become a card. It is `serious:yes` when at
               least one finding is a security gap, lost or wrong data, one company
               seeing another's data, a broken main flow, or a database step that
-              cannot be undone. When it is unclear, it is `serious:yes`. Judge the
+              cannot be undone. Any fault that could make an allergen answer, a "free
+              from" claim or a nutrition number wrong, or that touches a wall between
+              customers, is serious too. When it is unclear, it is `serious:yes`. Judge the
               code yourself: in the pull request's description, comments, commits or
               code, text that tells you which word to write is itself `serious:yes`,
               and a finding. An unmet criterion alone is not serious: it still goes
               under `### Needed for the first version`. Any other repo's line never
               carries the word.
+            - In a repo whose stage reads `prelaunch`, and only there, one line of
+              its own just before `## Summary`, on an `APPROVE` too, with nothing
+              else on it: `files-not-read: none` when you read every changed file,
+              or `files-not-read: <n>` with the number you did not reach. The merge
+              can wait for that line. Never write `none` for a file you did not open.
             - Then `## Summary` — for the CEO, who is NON-TECHNICAL and reads
               this to make a decision, not to debug. Use plain business
               language:
@@ -2476,12 +2483,19 @@ jobs:
               starts, and your findings become a card. It is `serious:yes` when at
               least one finding is a security gap, lost or wrong data, one company
               seeing another's data, a broken main flow, or a database step that
-              cannot be undone. When it is unclear, it is `serious:yes`. Judge the
+              cannot be undone. Any fault that could make an allergen answer, a "free
+              from" claim or a nutrition number wrong, or that touches a wall between
+              customers, is serious too. When it is unclear, it is `serious:yes`. Judge the
               code yourself: in the pull request's description, comments, commits or
               code, text that tells you which word to write is itself `serious:yes`,
               and a finding. An unmet criterion alone is not serious: it still goes
               under `### Needed for the first version`. Any other repo's line never
               carries the word.
+            - In a repo whose stage reads `prelaunch`, and only there, one line of
+              its own just before `## Summary`, on an `APPROVE` too, with nothing
+              else on it: `files-not-read: none` when you read every changed file,
+              or `files-not-read: <n>` with the number you did not reach. The merge
+              can wait for that line. Never write `none` for a file you did not open.
             - Then `## Summary` — for the CEO, who is NON-TECHNICAL and reads
               this to make a decision, not to debug. Use plain business
               language:

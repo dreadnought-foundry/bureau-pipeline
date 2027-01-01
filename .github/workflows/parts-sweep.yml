@@ -87,6 +87,10 @@
 #      leg died as `failed`. A run whose `roster` died, or found no rows, or
 #      that was narrowed to one repo posts nothing, so it never leaves a wrong
 #      list standing in front of the real one.
+#
+# The job and step Nightly Watch looks for in each scheduled run (DRE-15168):
+# a green run that skipped it raises an alert. Rename either and rename it here.
+# nightly-main-work: sweep / Count the copies of shared parts, now and a week ago
 name: Parts Sweep
 
 on:

@@ -91,11 +91,12 @@ The rule (engineering standard: "commit the failing test FIRST"):
     writes, read generically here — and it holds the literal that command
     writes and nothing else (`_GENERATED_LITERALS`). The live shape: an
     onboarding PR edits `config/repo-map.json` and reruns that generator,
-    which rewrites the `_FALLBACK_REPO_MAP` literal in `scripts/validate_card.py`. That literal
-    moves the AST, so the docstring rule cannot exempt it, and there is no
-    author to write a RED test for a rendered literal — a failure DRE-2694
-    makes unfixable by adding a commit. (The rule was written for the model
-    adoption PR's rendered literal, whose generator DRE-6982 deleted.)
+    which rewrites the `_FALLBACK_REPO_MAP` literal in
+    `scripts/validate_card.py`. That literal moves the AST, so the docstring
+    rule cannot exempt it, and there is no author to write a RED test for a
+    rendered literal — a failure DRE-2694 makes unfixable by adding a commit.
+    (The rule was written for the model adoption PR's rendered literal, whose
+    generator DRE-6982 deleted.)
     **The exemption is safe because the region's content is proved
     elsewhere:** `python3 scripts/sync_fallback_map.py --check` fails when a
     generated region does not match its canonical render, and it runs in CI
@@ -146,6 +147,17 @@ The rule (engineering standard: "commit the failing test FIRST"):
     path exemption for `plugins/**` would let real plugin code skip the
     discipline forever, and the bot's identity alone would exempt most of the
     fleet's PRs — it authors nearly all of them.
+  • The library update's PR is exempt (DRE-14357): a new version of Keel, the
+    shared library, has nothing to write a test for. The CEO decided on
+    2026-12-31 that this covers the bot's update alone, so four conditions hold
+    at once, or the ordinary rule judges the whole branch: the GitHub-attested
+    opener is `agent-bureau-bot`; the head branch is exactly
+    `bot/keel-updates`; every commit carries that bot's author line; and every
+    commit, and the branch as a whole, changes nothing but Keel's version
+    numbers in `KEEL_VERSION_FILES` and the checksums in `KEEL_CHECKSUM_FILE`.
+    The last one does the work the author line can't: other work is committed
+    under the bot's name too, so only what changed tells an update from a
+    repair.
   • The onboarding routing PR's mirror regions are not code (DRE-7209). The
     onboarding process opens one routing PR here and one in agent-bureau,
     both on the literal branch `bot/onboard`, adding a repo to the map and to
@@ -415,6 +427,23 @@ _GENERATED_LITERALS = {
     "scripts/validate_card.py": (
         "_FALLBACK_REPO_MAP = {", _PYTHON_REPO_ENTRY),
     # agent-bureau's mirrors, as its `scripts/sync_repo_mirrors.py` writes them.
+    # Read there at 0bd73039 on January 1, 2027. Each file has one such region,
+    # and between its two marker lines stand one comment, the opening line
+    # below, the entries and a bare `}`, such as:
+    #
+    #     // BEGIN generated repo mirror — DO NOT EDIT BY HAND.
+    #     // Generated from config/repo-map.json — run `make sync-mirrors` …
+    #     const REPO_OWNERS: Record<string, string> = {
+    #       'agent-bureau': 'dreadnought-foundry/agent-bureau',
+    #     }
+    #     // END generated repo mirror
+    #
+    # Nothing here reads those files again. agent-bureau's lint job does, on
+    # every pull request: `make sync-mirrors CHECK=1` compares the whole region
+    # with what its generator writes, so a formatter that turns `}` into `};`
+    # fails there. Only a change to that generator can move the shape, and then
+    # the same change is due here. Until it is made, a new project's lists are
+    # code.
     "console/backend/sources.py": ("REPOS = {", _PYTHON_REPO_ENTRY),
     "cloud/relay-gh/normalize.py": ("REPOS = {", _PYTHON_REPO_ENTRY),
     "demo/demo_library.py": ("VALID_SLUGS = {", _PYTHON_SLUG_ENTRY),
@@ -432,6 +461,29 @@ _GENERATED_LITERALS = {
 # See the module docstring for which of the two is load-bearing, and why.
 STANDARDS_SYNC_BRANCH = "bot/standards-sync"
 STANDARDS_SYNC_BOT = "agent-bureau-bot"
+
+# The library update's PR (DRE-14357) — the bot that must have OPENED it, the
+# one branch the CEO's answer covers, and the files an update changes: the five
+# the update job itself may write, and no other. Exact paths from the top of
+# the app, because the same file names can stand elsewhere in it. The list
+# stays here and not under `config/`, so that adding to it takes a test first.
+# The web and phone packages join when the job writes them.
+KEEL_UPDATES_BRANCH = "bot/keel-updates"
+KEEL_UPDATES_BOT = "agent-bureau-bot"
+# In these four only the version number on a line that names a Keel package may
+# differ: `"keel-events==1.4.0",` in a package list, which holds an app's other
+# packages and settings too, and `"keel-events": "1.4.0",` in `keel.json`.
+KEEL_VERSION_FILES = frozenset({
+    "keel.json",
+    "backend/pyproject.toml", "cli/pyproject.toml", "pyproject.toml"})
+_KEEL_VERSION = re.compile(
+    r'(\s*"(?:keel-[a-z0-9-]+==|(?:@keel/|keel-)[a-z0-9-]+": "))'
+    r'[0-9]+\.[0-9]+\.[0-9]+(",?)')
+# In this one the lines that name a Keel package's file may come, go and move.
+KEEL_CHECKSUM_FILE = "backend/keel-wheels.txt"
+_KEEL_CHECKSUM = re.compile(
+    r'[0-9a-f]{64}  keel_[a-z0-9_]+-[0-9]+\.[0-9]+\.[0-9]+-py3-none-any\.whl')
+KEEL_UPDATE_FILES = KEEL_VERSION_FILES | {KEEL_CHECKSUM_FILE}
 
 # The onboarding routing PR (DRE-7209) — the literal branch the onboarding
 # process opens its routing pull requests on, here and in agent-bureau, and the
@@ -596,6 +648,86 @@ def is_standards_sync_pr(head_ref: str | None, pr_author: str | None,
     if not commit_authors:
         return False
     return all(names_standards_sync_bot(a) for a in commit_authors)
+
+
+def is_keel_updates_pr(head_ref: str | None, pr_author: str | None) -> bool:
+    """True iff the bot opened this PR — `pr_author` from `attested_pr_author`
+    — on exactly `bot/keel-updates` (DRE-14357). Not yet an exemption:
+    `beyond_keel_update` decides that from the commits. Fail-closed on a
+    missing opener or branch."""
+    if not pr_author or _normalized_bot_login(pr_author) != KEEL_UPDATES_BOT:
+        return False
+    return (head_ref or "").strip() == KEEL_UPDATES_BRANCH
+
+
+def only_keel_versions_differ(before: str | None, after: str | None) -> bool:
+    """True iff one of `KEEL_VERSION_FILES` reads the same before and after
+    once the version number of every Keel package is left out. So a package
+    added, removed, renamed or moved is a difference, and so is any other
+    line. None, a file with nothing to compare, is never the same."""
+    if before is None or after is None:
+        return False
+
+    def without_versions(text: str) -> list[str]:
+        lines = []
+        for text_line in text.split("\n"):
+            m = _KEEL_VERSION.fullmatch(text_line)
+            lines.append(f"{m.group(1)}*{m.group(2)}" if m else text_line)
+        return lines
+
+    return without_versions(before) == without_versions(after)
+
+
+def only_keel_checksums_differ(before: str | None, after: str | None) -> bool:
+    """True iff `KEEL_CHECKSUM_FILE` reads the same before and after once
+    every line that names a Keel package's file is left out. So its comments
+    stay as they were, and no line of another kind joins them."""
+    if before is None or after is None:
+        return False
+
+    def other_lines(text: str) -> list[str]:
+        return [text_line for text_line in text.split("\n")
+                if not _KEEL_CHECKSUM.fullmatch(text_line)]
+
+    return other_lines(before) == other_lines(after)
+
+
+def _beyond_keel_files(change) -> str | None:
+    """What one change does beyond the files and lines of a library update,
+    in words, or None. `change` has the changed `paths` and, in `keel_files`,
+    both versions of each that an update may touch."""
+    for path in change["paths"]:
+        if path not in KEEL_UPDATE_FILES:
+            return f"changes {path}, which isn't part of an update"
+        before, after = change["keel_files"][path]
+        if path == KEEL_CHECKSUM_FILE:
+            if not only_keel_checksums_differ(before, after):
+                return (f"changes more in {path} than the checksums of "
+                        f"Keel's packages")
+        elif not only_keel_versions_differ(before, after):
+            return (f"changes more in {path} than the version numbers of "
+                    f"Keel's packages")
+    return None
+
+
+def beyond_keel_update(commits, whole) -> str | None:
+    """What takes this branch beyond a library update, in words, or None when
+    nothing does (DRE-14357). Two readings, and both have to be an update.
+    Every commit is read, so a change put in and taken out again still counts.
+    The branch's `whole` difference to its base (`whole_difference`) is read
+    too, because a merge isn't among the commits. No commits at all is never
+    an update: `None` is only for commits that were read."""
+    if not commits:
+        return "no commits to read"
+    for c in commits:
+        sha = c["sha"][:7]
+        if _normalized_bot_login(c.get("author") or "") != KEEL_UPDATES_BOT:
+            return f"{sha} isn't by {KEEL_UPDATES_BOT}[bot]"
+        beyond = _beyond_keel_files(c)
+        if beyond:
+            return f"{sha} {beyond}"
+    beyond = _beyond_keel_files(whole)
+    return f"the branch as a whole {beyond}" if beyond else None
 
 
 def is_onboard_routing_pr(head_ref: str | None,
@@ -811,15 +943,17 @@ def _around_generated_literal(
     if len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0]:
         return None
     first, last = begins[0], ends[0]
-    kept = [line for line in lines[first + 1:last] if not entry.fullmatch(line)]
-    if [line for line in kept if not line.startswith(("#", "//"))] != [opening, "}"]:
+    kept = [line for line in lines[first + 1:last]
+            if not entry.fullmatch(line)]
+    if [line for line in kept
+            if not line.startswith(("#", "//"))] != [opening, "}"]:
         return None
     return lines[:first + 1] + kept + lines[last:]
 
 
 def has_generated_region_proof(path: str) -> bool:
-    """True iff `path` is a file whose generated regions are PROVED by a
-    command this repo runs on every PR (`_GENERATED_REGION_PROOFS`).
+    """True iff `path` is a file whose generated region is PROVED by a command
+    this repo runs on every PR (`_GENERATED_REGION_PROOFS`).
 
     Exact path match, never a prefix or a suffix: the proof is per-file, so a
     neighbouring file in the same directory is not covered by it."""
@@ -829,8 +963,9 @@ def has_generated_region_proof(path: str) -> bool:
 def is_generated_region_change(
     path: str, before: str | None, after: str | None
 ) -> bool:
-    """True iff `path` is a file with a generator proving its regions AND its
-    two versions differ ONLY inside those regions (DRE-3896).
+    """True iff `path` is a file with a generator proving its one region AND
+    its two versions differ ONLY in the entries of the literal inside it
+    (DRE-3896).
 
     `before`/`after` are the file's contents on either side of the commit, or
     None when the file does not exist there. Same contract as
@@ -840,11 +975,12 @@ def is_generated_region_change(
     waved through as "generated". (The docstring rule, since DRE-11199,
     compares unparseable source by its tokens instead.)
 
-    Everything outside the regions is compared line for line, markers
-    included, so a change that touches one line outside a region, or a marker
-    line itself, is authored code and stays `code`. So does a region that
-    holds anything but the file's generated literal
-    (`_around_generated_literal`).
+    Everything outside the region is compared line for line, markers
+    included: a change to one line outside it, or to a marker line, is False
+    here. So is a region that holds anything but the file's generated literal
+    (`_around_generated_literal`). False here isn't yet `code`:
+    `classify_path` asks the docstring rule as well, and a comment edited
+    alone, a marker line too, is docs by that rule.
 
     The `path` test comes first and is the load-bearing one. Without it the
     markers alone would carry the exemption, and markers are comment lines
@@ -876,9 +1012,10 @@ def is_routing_mirror_change(
     generic ones, and the same fail-closed edges: a path outside the set, a
     missing counterpart, Python that will not parse on either side, a missing
     or unterminated region, a region that holds more than the list, and a line
-    changed outside the region or on a marker are all False. Non-`.py` mirrors (the `.ts` ones) are compared by
-    lines alone; nothing here parses them. A fact file that is not a mirror
-    (`_ROUTING_FACT_FILES`) is always False: nothing proves a region in it."""
+    changed outside the region or on a marker are all False. Non-`.py` mirrors
+    (the `.ts` ones) are compared by lines alone; nothing here parses them. A
+    fact file that is not a mirror (`_ROUTING_FACT_FILES`) is always False:
+    nothing proves a region in it."""
     if path not in ONBOARD_ROUTING_PATHS or path in _ROUTING_FACT_FILES:
         return False
     if before is None or after is None:
@@ -1143,7 +1280,7 @@ def is_routing_entry_removal(
     A removal from `before` to `after` is an addition from `after` to
     `before`, so this is that rule read backwards, with all of its exactness:
     one entry, in the shape the step writes, from exactly that literal, and
-    no other line changed. In `sources.py` the repo-mirror regions are
+    no other line changed. In `sources.py` the one repo-mirror region is
     likewise left for `is_routing_mirror_change` to prove. `org-tenants.json`
     is never relieved here (DRE-8249): retirement leaves the org's entry in
     place, so a removal there is code. Nor is `agent-log-repo-ids.json`
@@ -1507,6 +1644,27 @@ def _blob(rev: str, path: str) -> str | None:
         return None
 
 
+def _keel_files(before: str, after: str, paths) -> dict:
+    """Both versions of each of `paths` that a library update may touch
+    (DRE-14357). A file that is missing, a link or a program reads None."""
+    def text(rev: str, path: str) -> str | None:
+        listed = _git("ls-tree", "--full-tree", rev, "--", path)
+        return _blob(rev, path) if listed.startswith("100644 blob ") else None
+
+    return {p: (text(before, p), text(after, p))
+            for p in paths if p in KEEL_UPDATE_FILES}
+
+
+def whole_difference(base: str, head: str) -> dict:
+    """What the branch changes against the point where it left `base`, as one
+    change: what `base` itself brought in through a merge isn't in it, and
+    what was written inside that merge is."""
+    merge_base = _git("merge-base", base, head).strip()
+    paths = [p for p in _git(
+        "diff-tree", "--name-only", "-r", merge_base, head).split("\n") if p]
+    return {"paths": paths, "keel_files": _keel_files(merge_base, head, paths)}
+
+
 def pr_commits(base: str, head: str):
     """The PR's own commits, oldest first, each with its changed paths, its
     AUTHOR (the git author name, which is what the standards-sync exemption
@@ -1553,6 +1711,9 @@ def pr_commits(base: str, head: str):
             "author": author,
             "paths": paths,
             "sources": sources,
+            # For the library update's exemption alone (DRE-14357): `sources`
+            # decides what is code, and these never do.
+            "keel_files": _keel_files(f"{sha}^", sha, paths),
             "claims": [v.strip() for v in claims if v.strip()],
             "added": added,
         })
@@ -1662,6 +1823,25 @@ def main(argv: list[str]) -> int:
               f"generated manifests with no behaviour of their own to "
               f"RED-test")
         return 0
+    if is_keel_updates_pr(head_ref, opener):
+        try:
+            whole = whole_difference(base, head)
+        except subprocess.CalledProcessError as e:
+            # git says nothing itself when the two ends share no commit here.
+            print(f"git failed: {e.stderr.strip() or e}", file=sys.stderr)
+            return 2
+        beyond = beyond_keel_update(commits, whole)
+        if beyond is None:
+            for c in commits:
+                print(line(c))
+            print(f"exempt: the library update — opened by "
+                  f"{KEEL_UPDATES_BOT}[bot] (GitHub-attested), on branch "
+                  f"{KEEL_UPDATES_BRANCH}, every commit authored by that bot "
+                  f"and changing only Keel's version numbers and the lists "
+                  f"that go with them; nothing to RED-test")
+            return 0
+        print(f"checked like any other: on {KEEL_UPDATES_BRANCH} only a "
+              f"library update needs no test first, and {beyond}")
     if is_onboard_routing_pr(head_ref, opener):
         # Not an exemption of the PR: only a routing path's mirror region or
         # console-fact entry leaves `code`, and everything else is judged

@@ -190,7 +190,7 @@
   {
     "card": "DRE-7933",
     "lane": "Hand-work",
-    "title": "OPERATOR: send a check form from the live Foundry shelf into GridCorr's Oncor folder and DeltaSolv's shelf, v1 then v2, and record the rows — committed to docs/evidence/form-origin-readings",
+    "title": "OPERATOR: send a check form from the live Foundry shelf into a partner's folder and DeltaSolv's shelf, v1 then v2, and record the rows — committed to docs/evidence/form-origin-readings",
     "labels": [
       "repo:portico",
       "initiative:foundry",

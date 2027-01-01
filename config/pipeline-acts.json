@@ -1812,7 +1812,7 @@
       "tag": "merged-before-review",
       "adopted": true,
       "kind": "progress",
-      "means": "The merge gate merged a pull request in a `prelaunch` repo on its green build with no critic APPROVE bound to the merged head, so the review had not been waited for, and posted ONE note on the pull request whose first line opens `<tag> @<merged head>` and says the review follows after the merge and its findings become a follow-up card. Right after, in the same merged path, it ran scripts/review_follow_up.py once for that pull request.",
+      "means": "The merge gate merged a pull request in a `prelaunch` repo on its green build with no critic APPROVE bound to the merged head, so the review had not been waited for, and posted ONE note on the pull request whose first line opens `<tag> @<merged head>` and says the review follows after the merge and its findings become a follow-up card. Or, where the project's `review_first_accepts` is `no serious fault`, it merged on a finished review that names no serious fault, and the same note says that instead: that review had been waited for, and its findings become one follow-up card too. Right after, in the same merged path, it ran scripts/review_follow_up.py once for that pull request.",
       "state": "unchanged",
       "next_actor": "qa-review.yml",
       "discharges": null,
@@ -3269,6 +3269,14 @@
       "kind": "undeclared-act",
       "means": "The gate looked at this PR and declined to merge it — a verifier FAIL, a critic rejection, a stale verdict or a stack it could not read — and says so once per head and reason, quoting the decision script's own reason (DRE-5228).",
       "why": "A status note, not an act: it records a decline the gate already made, and has the same standing as the gate's waiting-for-human, stack and refresh notes beside it, none of which shipped as a registry row. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change. It is posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the marker is the head and the reason, so a trailer is a change to that idempotence key, and the card that converts the human note owns this one with it."
+    },
+    {
+      "file": ".github/workflows/merge-gate.yml",
+      "anchor": "--body-file /tmp/review-first-note.md",
+      "step": "Evaluate and merge",
+      "kind": "undeclared-act",
+      "means": "In a prelaunch repo this PR touches something outside the folders the project opened, so the gate waits for the critic's APPROVE; it says so once per head.",
+      "why": "A status note, not an act: it records a wait the gate already decided, and has the same standing as the gate's hold note beside it, which shipped as no registry row either. Giving it a row is a REGISTRY change that would have to ship console-first (docs/pipeline-acts.md), not an emission change. It is posted through scripts/gate_note.py, whose whole contract is that the body carries the MARKER it dedupes on (DRE-2508) and no verdict-shaped text; here the marker is the head, so a trailer is a change to that idempotence key, and the card that converts the human note owns this one with it."
     },
     {
       "file": ".github/workflows/merge-gate.yml",

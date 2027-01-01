@@ -26,7 +26,8 @@ ONE = '    "shop": "example/shop",\n'
 TWO = ONE + '    "trial": "example/trial",\n'
 
 
-def source(entries=ONE, *, begin=BEGIN, end=END, opens=OPENS, above="", below="LIMIT = 5\n"):
+def source(entries=ONE, *, begin=BEGIN, end=END, opens=OPENS, above="",
+           below="LIMIT = 5\n"):
     return ('"""Which repository a card goes to."""\n\n'
             f"{above}{begin}\n{opens}\n{entries}}}\n{end}\n\n{below}")
 
@@ -45,16 +46,57 @@ def test_a_comment_beside_the_literal_is_allowed():
 
 
 @pytest.mark.parametrize(("before", "after"), [
-    (source(end="", below=f"LIMIT = 5\n{END}\n"), source(end="", below=f"LIMIT = 6\n{END}\n")),
+    (source(end="", below=f"LIMIT = 5\n{END}\n"),
+     source(end="", below=f"LIMIT = 6\n{END}\n")),
     (source(begin="", above=f"{BEGIN}\nLIMIT = 4\n"),
      source(begin="", above=f"{BEGIN}\nLIMIT = 3\n")),
     (source(above=f"{BEGIN}\nLIMIT = 4\n"), source(above=f"{BEGIN}\nLIMIT = 3\n")),
-    (source(below=f"{BEGIN}\nLIMIT = 5\n{END}\n"), source(below=f"{BEGIN}\nLIMIT = 6\n{END}\n")),
+    (source(below=f"{BEGIN}\nLIMIT = 5\n{END}\n"),
+     source(below=f"{BEGIN}\nLIMIT = 6\n{END}\n")),
     (source(below=f"{BEGIN}\n{OPENS}}}\n{END}\n"),
      source(below=f"{BEGIN}\n{OPENS}'x': 'y'}}\n{END}\n")),
 ])
 def test_a_region_that_holds_more_than_the_literal_is_code(before, after):
     assert judged(before, after) == "code"
+
+
+OTHER = "_OTHER_MAP = {\n"
+
+
+@pytest.mark.parametrize("more", [
+    {"opens": "_OTHER_MAP = {"},
+    {"opens": f"LIMIT = 4\n{OPENS}"},
+    {"opens": f"{OTHER}{ONE}}}\n{OPENS}"},
+    {"end": f"LIMIT = 4\n{END}"},
+    {"end": f"{OTHER}{ONE}}}\n{END}"},
+    {"end": f"{OPENS}\n{ONE}}}\n{END}"},
+    {"above": f"{BEGIN}\n{OPENS}\n{ONE}}}\n{END}\n"},
+    {"below": f"{BEGIN}\n{OPENS}\n{ONE}}}\n{END}\n"},
+    {"begin": f"{BEGIN}\n{BEGIN}"},
+    {"end": f"{END}\n{END}"},
+])
+def test_more_than_the_literal_is_code_also_when_only_an_entry_changes(more):
+    """What stands beside the literal is the same on both sides."""
+    assert judged(source(**more), source(TWO, **more)) == "code"
+
+
+def test_an_entry_beside_the_literal_is_code():
+    assert judged(source(end=f"{OTHER}{ONE}}}\n{END}"),
+                  source(end=f"{OTHER}{TWO}}}\n{END}")) == "code"
+
+
+def test_source_that_will_not_parse_is_code():
+    """An entry line below the closing brace: every line looks as written."""
+    good = source("")
+    stray = source("", end=f'    "trial": "example/trial",\n{END}')
+    assert judged(good, stray) == "code"
+    assert judged(stray, good) == "code"
+
+
+@pytest.mark.parametrize("note", ["# another note", "# a note\rLIMIT = 4"])
+def test_a_comment_that_changes_with_an_entry_is_code(note):
+    assert judged(source(opens=f"# a note\n{OPENS}"),
+                  source(TWO, opens=f"{note}\n{OPENS}")) == "code"
 
 
 @pytest.mark.parametrize("after", [
@@ -67,6 +109,8 @@ def test_a_region_that_holds_more_than_the_literal_is_code(before, after):
     source('    "shop": set(),\n'),
     source('    "shop": 5,\n'),
     source('    5: "example/shop",\n'),
+    source(f'{ONE}    "trial": "example/trial", **OTHERS,\n'),
+    source(f'{ONE}    "trial": "example/trial",  # why\n'),
 ])
 def test_the_literal_keeps_its_name_and_plain_values(after):
     assert judged(source(), after) == "code"
