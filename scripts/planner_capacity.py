@@ -21,14 +21,15 @@ rung below. `--repo` reads that rung off the project's walk (DRE-6634), the walk
 the planner's model was chosen from.
 
 `--fallback-file` (DRE-9856) is the file the `Select model` step wrote. It is
-read only when the refused model is on no rung of the walk — a planner-sweep
-arm's declared model, such as Claude Fable 5.2 — and the file names another
-model: on a sweep arm that file holds the ladder's own choice, so the retry
-runs on today's planner, at `model_fallback.effort_for(<that model>, role)`.
-In every other case the file is not read and the answer is exactly today's: a
-model on the walk falls to its own next rung, the last rung has nowhere to
-fall, and a missing, unreadable or empty file, or one naming the refused model
-itself, is no retry.
+read only when the refused model is on no rung of the walk, or is the declared
+model of a planner sweep that is open today (DRE-9859), such as Claude Fable
+5.2, and it counts only when it names another model. On a sweep arm that file
+holds the ladder's own choice, so the retry runs on today's planner wherever the
+sweep's model stands on the walk, at `model_fallback.effort_for(<that model>,
+role)`. On the `held` arm it holds the rung below, as on any other day. In every
+other case, and with a missing, unreadable or empty file or one naming the
+refused model itself, the file changes nothing: a model on the walk falls to its
+own next rung, and the last rung, or a model on no rung, has nowhere to fall.
 
     python3 planner_capacity.py finish --first-outcome <o> --second-outcome <o> \\
         --first-execution-file <f> --second-execution-file <f> --asked <m> \\
@@ -90,6 +91,23 @@ def _named(path: str | None) -> str | None:
     return words[0] if words else None
 
 
+def _is_open_sweeps_model(model: str, role: str) -> bool:
+    """True when a planner sweep is open today and `model` is the one it
+    declares (`scripts/planner_sweep.py`). A missing declaration, a closed
+    window, or a declaration the checks refuse is no sweep, as it is for
+    `select`."""
+    import planner_sweep
+
+    if role != planner_sweep.ROLE:
+        return False
+    try:
+        declaration = planner_sweep.load(selector=model_fallback)
+    except planner_sweep.DeclarationError:
+        return False
+    return (declaration is not None and declaration["model"] == model
+            and planner_sweep.in_window(declaration))
+
+
 def decide(record, model: str, role: str = ROLE, repo: str | None = None,
            fallback_file: str | None = None) -> dict:
     """`retry`/`model`/`effort_arg`/`because` for one failed planner attempt.
@@ -106,17 +124,18 @@ def decide(record, model: str, role: str = ROLE, repo: str | None = None,
     fleet's last rung still has somewhere to fall.
 
     `fallback_file` (DRE-9856) is read only when `model` is on no rung of the
-    walk — a planner-sweep arm's declared model — and then names the rung to
-    retry on when it holds a model other than `model`. See the module
-    docstring.
+    walk or is the open planner sweep's declared model (DRE-9859), and then
+    names the rung to retry on when it holds a model other than `model`. See
+    the module docstring.
     """
     no = {"retry": "false", "model": "", "effort_arg": "", "because": ""}
     if not isinstance(record, dict) or record.get("is_error") is not True:
         return no
     because = model_fallback.capacity_refusal(_text(record), record=record)
     below = model_fallback.fallback_for(role, model, repo=repo) if because else None
-    if because and not below and fallback_file \
-            and model not in model_fallback.ladder_for(role, repo):
+    if because and fallback_file and (
+            model not in model_fallback.ladder_for(role, repo)
+            or _is_open_sweeps_model(model, role)):
         named = _named(fallback_file)
         if named and named != model:
             below = named
