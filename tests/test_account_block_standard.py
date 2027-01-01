@@ -11,6 +11,9 @@ of this change, and a rule nothing reads back is a rule that gets edited away.
 The strings checked are the ones the sibling cards share, so a section that
 drifts from them is caught here rather than in six apps at once.
 
+What the version line's three parts mean is not display. It stands in
+`standards/release-stage.md` (DRE-15387), with a test file of its own.
+
 The server half — the `built_at` field on `GET /health`, who stamps it, and
 what a rollback does to it — lives in `standards/architecture.md`, not in the
 design standard: `design.md` reaches only the frontend and verifier agents,
@@ -28,7 +31,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STANDARD = ROOT / "standards" / "design.md"
 ARCHITECTURE = ROOT / "standards" / "architecture.md"
-RELEASE_STAGE = ROOT / "standards" / "release-stage.md"
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import assemble_context  # noqa: E402
@@ -41,10 +43,6 @@ ARCH_BEFORE = "## Settled stack decisions"
 FIELD_ROLES = ("engineer", "frontend", "devops", "critic")
 # The roles that build or check the block on screen.
 BLOCK_ROLES = ("frontend", "verifier")
-
-# The roles that plan, build or judge a change to a version or a build number.
-VERSION_HEADING = "## Version and build numbers"
-VERSION_ROLES = ("planner", "engineer", "frontend", "devops", "critic", "fix")
 
 HEADING = "## The account block"
 BEFORE = "## The quality bar (every brand inherits these)"
@@ -154,10 +152,11 @@ def test_version_line_and_release_time_strings():
     assert _loose("with no build known it reads `{version} ({hex})`").search(section)
     assert _loose("with no hex known `{version} (build {build})`").search(section)
     assert _loose("with no version known `build {build} · {hex}`").search(section)
-    # What the parts mean stands once, in the release-stage standard.
-    assert _loose('the release-stage standard\'s ("Version and build numbers")'
-                  ).search(section)
-    # The hex is sourced, so every app gives one answer.
+    # What the parts mean stands once (tests/test_version_and_build_standard.py).
+    assert _loose('what the three parts mean is in `standards/release-stage.md`, '
+                  '"Version and build numbers"').search(section)
+    # The hex and the build are sourced, so every app gives one answer.
+    assert _loose("`{build}` is the `build` it serves there").search(section)
     assert _loose(
         "`{hex}` is the first eight characters of the commit the app already "
         "serves on `GET /health`"
@@ -166,21 +165,6 @@ def test_version_line_and_release_time_strings():
     assert "`Released Dec 16, 2026, 11:35 AM PT`" in section
     assert _loose("in the viewer's own time zone").search(section)
     assert "`timeZoneName: 'shortGeneric'`" in section
-
-
-def test_what_a_version_and_a_build_mean_stands_in_the_release_stage_standard():
-    """DRE-15387: one meaning for every app, in the file its builders are given."""
-    meaning = _section(RELEASE_STAGE, VERSION_HEADING)
-    assert "`1.4 (build 12 · 0a1b2c3d)`" in meaning
-    # The same short forms as the account block's line.
-    for short in ("`1.4 (0a1b2c3d)`", "`1.4 (build 12)`", "`build 12 · 0a1b2c3d`"):
-        assert short in meaning
-    assert _loose("Only the owner changes it, through the plan").search(meaning)
-    assert _loose("`0.x` comes before the MVP, and the MVP is `1.0`").search(meaning)
-    assert _loose("a higher build than any release before it").search(meaning)
-    assert _loose("a number is never used twice").search(meaning)
-    for role in VERSION_ROLES:
-        assert "release-stage.md" in assemble_context.standards_for(role), role
 
 
 def test_release_time_shows_on_hover_or_focus_and_as_a_row_on_touch():
