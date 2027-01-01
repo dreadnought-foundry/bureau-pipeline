@@ -55,9 +55,11 @@ brief — don't fight it.)
   export is a bare hostname; the proxy's `new URL()`/`fetch` need the scheme.
   Assemble URLs with the scheme and assert it in a CDK test.
 - **Change-aware build diffs from the repo ROOT** (`git -C "$ROOT" …`) and
-  **fetches `*-v*` tags from origin before computing the next version**. A
+  **fetches `*-v*` tags from origin before computing the next release tag**. The
+  tag has its own numbering; nobody computes the version people see
+  (`standards/release-stage.md`, "Version and build numbers"). A
   cwd-relative pathspec matched nothing → a deploy that SHIPPED NOTHING while
-  reporting success; an unfetched tag set collides on the version push.
+  reporting success; an unfetched tag set collides on the tag push.
 - **App Runner does NOT re-pull `:latest` on a config-only change** → order
   image-before-config: the new image must be running before any config
   (PORT/env) change, or App Runner health-checks the OLD image and rolls back

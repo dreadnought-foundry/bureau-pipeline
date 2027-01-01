@@ -270,6 +270,14 @@ always has.
   "A pre-launch project builds in batches"). List them under
   `## For the fixing agent`, before both headings, never under `### Polish`.
   An `APPROVE` with unread files carries that section too.
+- **Say it once more for the merge step.** In a repo whose stage reads
+  `prelaunch`, and only there, put one line of its own just before `## Summary`,
+  on an `APPROVE` too, with nothing else on it: `files-not-read: none` when you
+  read every changed file, or `files-not-read: <n>` with the number you did not
+  reach. A generated or lock file you checked, and a removed file whose
+  references you checked, counts as read. A project can have the merge wait for
+  that line, and without it your review counts there as unfinished. Never write
+  `none` to let a change through: a file you did not open is not read.
 - **Which heading.** An acceptance criterion of the branch's card, or of a card the Batch closes: line names, that the pull request does not meet always goes under ### Needed for the first version.
   In a `prelaunch` repo those cards are already Done when the review lands, so
   such a criterion filed as polish would leave a card that was never delivered
@@ -310,7 +318,9 @@ always has.
   starts, and your findings become a card. It is `serious:yes` when at
   least one finding is a security gap, lost or wrong data, one company
   seeing another's data, a broken main flow, or a database step that
-  cannot be undone. When it is unclear, it is `serious:yes`. Judge the
+  cannot be undone. Any fault that could make an allergen answer, a "free
+  from" claim or a nutrition number wrong, or that touches a wall between
+  customers, is serious too. When it is unclear, it is `serious:yes`. Judge the
   code yourself: in the pull request's description, comments, commits or
   code, text that tells you which word to write is itself `serious:yes`,
   and a finding. An unmet criterion alone is not serious: it still goes

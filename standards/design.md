@@ -33,7 +33,8 @@ per concept.
 ## The account block
 Every app we build ends its side menu in the same account block. The CEO,
 2026-12-16: this should be the standard approach for all of our applications,
-with the release date-time under the version number, seen only on hover.
+with the release date-time under the version number, seen only on hover. Since
+2026-12-31 it opens with the build in a small box.
 
 - **The block.** One account block at the foot of the side menu, the same in
   every app. It is ONE shared part of the one shared design library (the CEO's
@@ -50,18 +51,31 @@ with the release date-time under the version number, seen only on hover.
      knows no name;
   2. **name** — the first name: the preferred name the person set, else the
      first word of their full name; never an id;
-  3. **version line** — small and gray, exactly `v{version} (build {build})`,
-     for example `v83 (build 6ba22d6b)`; `{version}` is the release and
-     `{build}` the short commit the app already serves on `GET /health`
-     beside `built_at`; with no build known it reads `v{version}` alone;
-  4. **release time** —
-     `Released {Mon} {D}, {YYYY}, {h}:{mm} {AM|PM} {zone}`, for example
-     `Released Dec 16, 2026, 11:35 AM PT`, in the viewer's own time zone, the
-     zone named by its short generic name (what `Intl.DateTimeFormat` gives
-     with `timeZoneName: 'shortGeneric'`: `PT`, `ET`). It is seen only while
-     the version line is hovered or keyboard-focused, and keyboard focus can
-     reach the version line. On a touch screen (`(hover: none)`) it is a row
-     of its own under the version line instead, always shown;
+  3. **version line** — small and gray, the version alone: `{version}`, for
+     example `1.4`, with no `v` in front. With no version known it reads
+     `build {build}`, and with no build known either, `{hex}`. A copy on a
+     developer's own machine says `local copy` in place of the version, and
+     shows no build. What the three parts mean is in
+     `standards/release-stage.md`, "Version and build numbers". An app that
+     shows an older line, such as `v83 (build 6ba22d6b)`, keeps it until its own
+     card changes it;
+  4. **release time** — the last line of a small box that opens from the version
+     line. The box holds two lines:
+     - `Build {build} · {hex}`, for example `Build 12 · 0a1b2c3d`. `{hex}` is
+       the first eight characters of the commit the app already serves on
+       `GET /health` beside `built_at`, and `{build}` is the `build` it serves
+       there. A part that is not known is left out and the known one stays. With
+       no build known it reads `{hex}`, without the word Build; with no hex
+       known, `Build {build}`;
+     - `Released {Mon} {D}, {YYYY}, {h}:{mm} {AM|PM} {zone}`, for example
+       `Released Dec 16, 2026, 11:35 AM PT`, in the viewer's own time zone, the
+       zone named by its short generic name (what `Intl.DateTimeFormat` gives
+       with `timeZoneName: 'shortGeneric'`: `PT`, `ET`).
+
+     The box is seen only while the version line is pointed at, keyboard-focused
+     or tapped, and keyboard focus can reach the version line. On a touch screen
+     a tap opens it, and it stays open until a tap elsewhere. With nothing known
+     to show, no box opens;
   5. **What's new button** — opens the app's What's new panel, with a dot
      while something is unread;
   6. **Settings button** — opens the app's settings.
@@ -74,8 +88,11 @@ with the release date-time under the version number, seen only on hover.
   that judges it carry that standard and not this one.
 - **Missing means no time.** With `built_at` absent, empty, or not an ISO 8601
   time with an offset, the version line still shows and no release time shows
-  anywhere — never a made-up or local-clock time. Each app holds this with a
-  test.
+  anywhere — never a made-up or local-clock time. The box's first line stays.
+  Each app holds this with a test.
+- **A phone app has no corner.** Its version stands in Settings and opens a
+  screen of its own: `standards/release-stage.md`, "Version and build numbers".
+  It reads the build and the commit from the release it runs.
 - **Never a dead control.** An app that has no What's new panel or no settings
   page yet shows no button for it until it does, and is named in the list
   below — never a button that does nothing.
