@@ -142,16 +142,21 @@ def test_block_is_one_shared_part_taken_from_deltasolv():
 
 def test_version_line_and_release_time_strings():
     section = _section()
-    # Version, build and hex, in that order and with no `v` in front (DRE-15387).
-    assert "`{version} (build {build} · {hex})`" in section
-    assert "`1.4 (build 12 · 0a1b2c3d)`" in section
-    # A part nobody knows is left out, and the known ones stay: most apps know
-    # their hex before they know a build.
-    assert _loose("a part that is not known is left out and the known ones stay"
+    # The corner shows the version alone, with no `v` in front (DRE-15387). The
+    # full line belongs where nothing can be tapped.
+    assert _loose("the version alone: `{version}`, for example `1.4`").search(section)
+    assert "{version} (build" not in section
+    assert _loose("With no version known it reads `build {build}`, and with no build "
+                  "known either, `{hex}`").search(section)
+    # The box that opens from it. A part nobody knows is left out: most apps
+    # know their hex before they know a build.
+    assert "`Build {build} · {hex}`" in section
+    assert "`Build 12 · 0a1b2c3d`" in section
+    assert _loose("A part that is not known is left out and the known one stays"
                   ).search(section)
-    assert _loose("with no build known it reads `{version} ({hex})`").search(section)
-    assert _loose("with no hex known `{version} (build {build})`").search(section)
-    assert _loose("with no version known `build {build} · {hex}`").search(section)
+    # The word Build never stands before a commit.
+    assert _loose("With no build known it reads `{hex}`, without the word Build; "
+                  "with no hex known, `Build {build}`").search(section)
     # What the parts mean stands once (tests/test_version_and_build_standard.py).
     assert _loose('what the three parts mean is in `standards/release-stage.md`, '
                   '"Version and build numbers"').search(section)
@@ -167,17 +172,16 @@ def test_version_line_and_release_time_strings():
     assert "`timeZoneName: 'shortGeneric'`" in section
 
 
-def test_release_time_shows_on_hover_or_focus_and_as_a_row_on_touch():
+def test_the_box_opens_when_pointed_at_focused_or_tapped():
     section = _section()
-    assert _loose("seen only while the version line is hovered or keyboard-focused").search(
-        section
-    )
+    assert _loose("seen only while the version line is pointed at, keyboard-focused or "
+                  "tapped").search(section)
     assert _loose("keyboard focus can reach the version line").search(section)
-    assert "`(hover: none)`" in section
-    assert _loose("a row of its own under the version line").search(section)
-    assert _loose(
-        "a row of its own under the version line instead, always shown"
-    ).search(section)
+    assert _loose("On a touch screen a tap opens it, and it stays open until a tap "
+                  "elsewhere").search(section)
+    # Nothing stands under the version until then, on a touch screen either.
+    assert not _loose("always shown").search(section)
+    assert _loose("With nothing known to show, no box opens").search(section)
 
 
 def test_the_word_is_released():
