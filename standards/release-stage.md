@@ -119,43 +119,54 @@ malformed, or a read that failed. Every doubt reads `live`, the full gate.
 ## Version and build numbers
 
 **The version says which goal is reached. The build counts the releases.** The
-owner decided on 2026-12-31, for every project in both stages: a release changes
-only the build, a version is a goal the owner sets, the hex is on the release,
-`0.x` comes before the MVP, and the MVP is `1.0` (DRE-15387). The rest is how
-that is applied. Lines marked "Proposal" have not been put to the owner yet.
+CEO decided on 2026-12-31, for every project in both stages: a release changes
+only the build, a version is a goal the CEO sets, the hex is on the release,
+`0.x` comes before the MVP, and the MVP is `1.0`. The decision is recorded on
+DRE-15386, in agent-bureau's
+`architecture/decisions/adr-version-and-build-numbers.md`. The rest is how that
+is applied (DRE-15387). In this section "build" is that number, never a green
+build in CI.
+
+Lines marked "Proposal" have not been put to the CEO yet. **Nobody follows one
+until the CEO has answered.** Until then an app keeps what it does today, and a
+card that can't be built without the answer asks for it.
 
 Every app shows one line: `1.4 (build 12 · 0a1b2c3d)`.
 
 - **Version, `1.4`.** The last goal in the plan that was finished and released.
-  Only the owner changes it, through the plan. No agent and no release program
+  Only the CEO changes it, through the plan. No agent and no release program
   raises, lowers or picks a version. A pull request that changes one names the
-  card the owner's decision is recorded on.
+  card the CEO's decision is recorded on.
 - **Build, `12`.** The release script gives each new release that people get a
   higher build than any release before it, also at a new version. A failed
   release may leave a gap, and a number is never used twice. The count goes on
-  from a start written down for each product, never below what people have
-  already seen. A repair or a small feature is a build, never a new version.
+  from a start that DRE-15386's record writes down for each product, never below
+  what people have already seen. An app reads it from `build` on `GET /health`
+  (`standards/architecture.md`, "The release time on `/health`"). A
+  repair or a small feature is a build, never a new version.
 - **Hex, `0a1b2c3d`.** The first eight characters of the commit that is running.
 - **Where.** The line stands in the app's corner, as the first line of the notes
   on the release's GitHub page, and on top of the release post.
 - **Only a part nobody can read is left out.** It is never guessed, and the other
   parts stay: `1.4 (0a1b2c3d)` with no build, `1.4 (build 12)` with no hex,
   `build 12 · 0a1b2c3d` with no version. The release's tag never stands in for
-  the version. A copy on a developer's own machine says `local copy`.
+  the version. A copy on a developer's own machine says `local copy`, and the
+  hex if it's known.
 - **After going back to an older release,** people see that release's own
   version, build and hex. The next new release takes the highest build ever
   given, plus one.
 - **Only the next goal and the MVP have a number in a plan.** The MVP is always
   `1.0`, also when it isn't next, and the goals before it count `0.x`. Every
   other later goal has a name and a place in the order. It gets its number from
-  the owner when it is next. So moving a goal renumbers nothing.
+  the CEO when it is next. So moving a goal renumbers nothing.
 - **A product that shows a higher number before its MVP is renumbered once.** It
-  waits for two things: the answer on whether the phone stores take a lower
-  version, and the owner's go. The build goes on counting that day. A product
-  with customers that the owner hasn't decided on keeps its number and its line.
+  waits for two things, both open in DRE-15386's record: the answer on whether
+  the phone stores take a lower version, and the CEO's go. The build goes on
+  counting that day. A product with customers that the CEO hasn't decided on
+  keeps its number and its line.
 - **Phone apps. Proposal:** a store may want a higher version for each store
   release. A second one for the same goal adds a third number, `1.0.1`, and the
-  owner's yes to that store release covers it. An update sent straight to phones
+  CEO's yes to that store release covers it. An update sent straight to phones
   changes only the build. The store's internal number is separate and always
   rises.
 - **Websites. Proposal:** visitors see no number. The release notes and the post

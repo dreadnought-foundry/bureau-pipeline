@@ -119,9 +119,11 @@ one `What's new not published` annotation and a block on its summary page.
 A surface that names its Linear release pipeline in `release.json`'s top-level
 `linear_pipelines` key gets its release written by the train
 (`scripts/release_linear.py`): after the file above, the release is synced with
-the tag as its version and the cards its changes named since the previous tag,
-completed, and given one note. The note opens with a `## What's new` section
-rendered from the same items as the file, so the two never disagree. The
+the tag in Linear's version field (the tag's own numbering, not the version
+people see: `standards/release-stage.md`, "Version and build numbers") and the
+cards its changes named since the previous tag, completed, and given one note.
+The note opens with a `## What's new` section rendered from the same items as
+the file, so the two never disagree. The
 script should not write a release of its own, or the surface gets two. A script
 that already writes its own Linear release (agent-bureau's three, from before
 this seam) declares no pipeline here and is untouched: it gets the file and no
