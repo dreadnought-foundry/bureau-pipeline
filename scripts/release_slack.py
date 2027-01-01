@@ -31,7 +31,21 @@ Three facts, each with one owner:
   items `whats_new_release.write` collected and whether that worked. This
   script never walks git itself, so the post and the release notes always list
   the same changes. No hand-off file means the surface did not publish in this
-  run, and there is no post.
+  run, and there is no such post.
+
+A FAILED RELEASE (DRE-14455)
+----------------------------
+A release that failed is one plain line in the same channel. The train leaves
+`<runner temp>/release-failed/<surface>.json` once a surface's script has run
+and failed, or ended well without a good version tag
+(`release_train.hand_off_failure`): product, surface, kind, the commit, the
+last finished release, the run's link and whether automatic releases have now
+stopped. Why it failed is only ever the script's own word: it may leave
+`<runner temp>/release-artifacts/<surface>/failure.json`, holding `{"cause":
+"<one line>", "version": "<text, optional>"}`. Any other file, or none, is a
+cause that isn't known yet, and nothing of the file or the log is shown. The
+line never says what state the surface is in: the train does not know, and
+only the script's cause may say it.
 
 THE SUMMARY LINE (DRE-12132)
 ----------------------------
@@ -64,6 +78,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -95,6 +110,12 @@ REPORT_NAME = "published.json"
 #: Where any surface's script may leave its own summary, beside that report
 #: (DRE-12618): `<dir>/<surface>/summary.md`.
 SUMMARY_NAME = "summary.md"
+#: Where the train leaves what it knows of a release that failed, under the
+#: runner's temp folder (DRE-14455): `<dir>/<surface>.json`.
+FAILED_DIR = "release-failed"
+#: Where any surface's script may leave why it failed, beside its summary:
+#: `<REPORT_DIR>/<surface>/failure.json`.
+FAILURE_NAME = "failure.json"
 
 #: The only addresses a post is sent to.
 SLACK_HOOKS = "https://hooks.slack.com/"
@@ -108,6 +129,8 @@ MOST_ITEMS = 10
 #: shows before it is cut, counted before Slack's escaping.
 MOST_TITLE = 600
 MOST_FACT = 200
+#: The most characters of a script's own cause a failed release's line shows.
+MOST_CAUSE = 200
 #: The longest a post can be, escaping included: Slack cuts a longer one
 #: itself, link and all. The limits above keep every post under it.
 MOST_POST = 40_000
@@ -121,6 +144,12 @@ LONGEST_WORD = 80
 #: release cannot see when Apple finishes with it.
 PHONE_BUILD = "phone build"
 ON_ITS_WAY = "On its way to TestFlight"
+
+#: What a failed release's line says with no cause from the script, and what
+#: ends it once the train's own stop (DRE-11343) holds the surface.
+CAUSE_UNKNOWN = "The cause isn't known yet."
+RELEASES_STOPPED = ("Automatic releases of this part have stopped until "
+                    "someone starts one by hand.")
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 
@@ -138,6 +167,42 @@ def report_path(runner_temp, surface: str) -> Path:
 def summary_path(runner_temp, surface: str) -> Path:
     """The optional summary a surface's script leaves."""
     return Path(runner_temp) / REPORT_DIR / surface / SUMMARY_NAME
+
+
+def failed_path(runner_temp, surface: str) -> Path:
+    """The hand-off the train writes for a release that failed."""
+    return Path(runner_temp) / FAILED_DIR / f"{surface}.json"
+
+
+def failure_path(runner_temp, surface: str) -> Path:
+    """The optional cause a surface's script leaves when it fails."""
+    return Path(runner_temp) / REPORT_DIR / surface / FAILURE_NAME
+
+
+def _one_line(value) -> str:
+    """`value` trimmed when it is one line of plain text, else nothing: a line
+    break or a control character is how log text would come in."""
+    text = value.strip() if isinstance(value, str) else ""
+    plain = all(unicodedata.category(c)[0] != "C"
+                and unicodedata.category(c) not in ("Zl", "Zp") for c in text)
+    return text if plain else ""
+
+
+def read_failure(path: Path) -> tuple:
+    """`(cause, version, why)`: the script's own words, each empty when it
+    gave none; `why` says what is wrong with a file that names no cause, and
+    never quotes it."""
+    try:
+        said = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "", "", ""
+    except (OSError, ValueError, RecursionError) as err:
+        return "", "", f"unreadable ({type(err).__name__})"
+    if not isinstance(said, dict):
+        return "", "", "not an object"
+    cause = _one_line(said.get("cause"))
+    return (cause, _one_line(said.get("version")),
+            "" if cause else "without a `cause` of one plain line")
 
 
 def read_summary(path: Path) -> tuple:
@@ -277,6 +342,35 @@ def message(handoff: dict, report) -> str:
     return "\n".join(lines)
 
 
+def failure_message(handoff: dict, cause: str = "", version: str = "") -> str:
+    """A failed release's one line (DRE-14455). It names the commit that was
+    tried, and the version only when the script wrote it; what state the
+    surface is in is never said here."""
+    part = f"{_fact(handoff.get('product'))} {_fact(handoff.get('surface'))}"
+    if handoff.get("ran") is True:
+        said = [f"{part}: the release ran, but its version tag is missing or "
+                f"wrong, so it may be live."]
+    else:
+        tried = f" (version {_fact(version)})" if version else ""
+        said = [f"{part}: release failed at commit "
+                f"{_fact(handoff.get('commit'))}{tried}."]
+        if cause:
+            shown = _cut(cause, MOST_CAUSE)
+            said.append(f"Cause: {shown}"
+                        f"{'' if shown.endswith(('.', '!', '?', '…')) else '.'}")
+        else:
+            said.append(CAUSE_UNKNOWN)
+    said.append(f"Last finished release: "
+                f"{_fact(handoff.get('last') or 'none yet')}.")
+    link = f"Run: <{_escape(handoff.get('run'))}>" if handoff.get("run") else ""
+    if handoff.get("stopped") is True:
+        said += [f"{link}."] if link else []
+        said.append(RELEASES_STOPPED)
+    elif link:
+        said.append(link)
+    return " ".join(said)
+
+
 class Refused(RuntimeError):
     """Slack answered and said no. The one error whose words are printed."""
 
@@ -319,9 +413,13 @@ def run(surface: str, environ, out=print) -> None:
         out(f"{TAG}: no runner temp folder to read the hand-off from — no post")
         return
     path = handoff_path(temp, surface)
+    failed = False
     if not path.is_file():
-        out(f"{TAG}: {surface} published nothing in this run — no post")
-        return
+        path = failed_path(temp, surface)
+        failed = path.is_file()
+        if not failed:
+            out(f"{TAG}: {surface} published nothing in this run — no post")
+            return
     try:
         handoff = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
@@ -343,23 +441,31 @@ def run(surface: str, environ, out=print) -> None:
             f"address — {surface} is not posted")
         return
     report = None
-    if kind == "mobile":
-        report, why = read_report(report_path(temp, surface))
-        if report is None:
-            out(f"{TAG}: {surface}'s {REPORT_NAME} report is {why} — posted as a "
-                f"phone release")
+    if failed:
+        what = "failed release"
+        cause, version, why = read_failure(failure_path(temp, surface))
+        if why:
+            out(f"{TAG}: {surface}'s {FAILURE_NAME} is {why} — posted without "
+                f"a cause")
+        text = failure_message(handoff, cause, version)
+    else:
+        what = handoff.get("tag")
+        if kind == "mobile":
+            report, why = read_report(report_path(temp, surface))
+            if report is None:
+                out(f"{TAG}: {surface}'s {REPORT_NAME} report is {why} — posted "
+                    f"as a phone release")
+        text = message(handoff, report)
     try:
-        post(address, message(handoff, report))
+        post(address, text)
     except Refused as err:
-        out(f"{TAG}: {surface} {handoff.get('tag')} not posted: {err}")
+        out(f"{TAG}: {surface} {what} not posted: {err}")
         return
     except Exception as err:  # noqa: BLE001 — a post never fails a release
         # The type and nothing else: only Slack's own refusal is quoted.
-        out(f"{TAG}: {surface} {handoff.get('tag')} not posted: "
-            f"{type(err).__name__}")
+        out(f"{TAG}: {surface} {what} not posted: {type(err).__name__}")
         return
-    out(f"{TAG}: posted {surface} {handoff.get('tag')} to the {kind} releases "
-        f"channel")
+    out(f"{TAG}: posted {surface} {what} to the {kind} releases channel")
 
 
 def main(argv=None, *, environ=None) -> int:

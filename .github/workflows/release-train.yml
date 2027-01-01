@@ -802,9 +802,14 @@ jobs:
       # surface's script left (`summary.md`, DRE-12618) is already in the
       # hand-off: the hook read it once, for the release page and this post. No file, or no
       # secret for that kind: one line, no post. The job's last step, so the
-      # run log above is kept whatever the post does; the default `if:`
-      # (success()) skips it when `Run the surface` failed, and the upload
-      # above is continue-on-error, so a failed upload does not.
+      # run log above is kept whatever the post does.
+      #
+      # A failed release gets one plain line instead (DRE-14455), which is why
+      # the `if:` is `!cancelled()`: `Run the surface` leaves
+      # `<runner temp>/release-failed/<surface>.json` once the script has run
+      # and failed, and the cause is the line the script itself left in
+      # `release-artifacts/<surface>/failure.json`, never log text. A release
+      # that never started leaves neither file, and posts nothing.
       # continue-on-error and two minutes, and the script itself exits 0 on
       # every failure: a post never fails or holds a release (DRE-3263).
       #
@@ -823,8 +828,9 @@ jobs:
       #   Q3 RETRY / RE-RUN. A re-run of a released surface reads current and
       #      is a no-op, which never reaches the after-release hook, so it
       #      leaves no hand-off on its fresh runner and posts nothing — a
-      #      re-run never double-posts. A refused or failed post is not
-      #      retried.
+      #      re-run never double-posts. A re-run of a failed release is a new
+      #      try, and a new line if it fails too. A refused or failed post is
+      #      not retried.
       #   Q4 COMMAND LIMITS. One JSON POST of `text`, sent with a 10-second
       #      timeout; Slack's own markup characters in a title or a
       #      script's summary are escaped, so neither can become a link or a
@@ -834,6 +840,7 @@ jobs:
       #      nothing retries it: the tag is the release's record, and the
       #      post is only a report of it, so nothing waits on it.
       - name: Post the release to Slack
+        if: ${{ !cancelled() }}
         continue-on-error: true
         # Five, not less: every `timeout-minutes` here must hold the read
         # door's job budget twice over (tests/test_read_door_ask_again.py).
