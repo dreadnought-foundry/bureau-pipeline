@@ -66,6 +66,10 @@
 #
 # docs/groom-week.md says what it writes where; tests/test_groom_week_wiring.py
 # pins this file.
+#
+# The job and step Nightly Watch looks for in each scheduled run (DRE-15168):
+# a green run that skipped it raises an alert. Rename either and rename it here.
+# nightly-main-work: week / Score the week, record main, build the cases
 name: Groom Week
 
 on:
