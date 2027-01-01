@@ -901,11 +901,17 @@ jobs:
           LINEAR_API_KEY_FALLBACK: ${{ secrets.LINEAR_API_KEY }}
           # The rung the classifier fell from for capacity, or empty (DRE-3970).
           FELL_FROM: ${{ steps.classify.outputs.fell_from }}
+          # The planner sweep (DRE-9859, docs/planner-sweep.md): only the epic
+          # route passes its epic, so only an epic's plan gets a sweep arm.
+          EPIC: ${{ github.event.client_payload.identifier }}
+          ROUTE: ${{ steps.shape.outputs.route }}
         run: |
+          EPIC_ARG=()
+          if [ "$ROUTE" = "epic" ]; then EPIC_ARG=(--epic "$EPIC"); fi
           WHY_FILE="$RUNNER_TEMP/model-why.txt"
           FALLBACK_FILE="$RUNNER_TEMP/model-fallback.txt"
           EFFORT_FILE="$RUNNER_TEMP/model-effort.txt"
-          MODEL=$(python3 .bureau-pipeline/scripts/model_fallback.py select planner \
+          MODEL=$(python3 .bureau-pipeline/scripts/model_fallback.py select planner "${EPIC_ARG[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --out-of-capacity "${FELL_FROM:-}" \
             --explain-file "$WHY_FILE" --fallback-file "$FALLBACK_FILE" \
@@ -921,7 +927,7 @@ jobs:
             --since "planner agent starting") || DIED=0
           case "$DIED" in ''|*[!0-9]*) DIED=0 ;; esac
           if [ "$DIED" -gt 0 ]; then
-            MODEL=$(python3 .bureau-pipeline/scripts/model_fallback.py select planner \
+            MODEL=$(python3 .bureau-pipeline/scripts/model_fallback.py select planner "${EPIC_ARG[@]}" \
               --repo "$GITHUB_REPOSITORY" \
               --out-of-capacity "${FELL_FROM:-}" --avoid "$MODEL" \
               --explain-file "$WHY_FILE" --fallback-file "$FALLBACK_FILE" \
@@ -2599,6 +2605,7 @@ jobs:
           [ -n "$EXEC_FILE" ] || EXEC_FILE="$RUNNER_TEMP/claude-execution-output.json"
           python3 .bureau-pipeline/scripts/planner_capacity.py decide "$EXEC_FILE" \
             --repo "$GITHUB_REPOSITORY" \
+            --fallback-file "$RUNNER_TEMP/model-fallback.txt" \
             --model "$MODEL" --github-output "$GITHUB_OUTPUT"
 
       - name: Re-mint bot token — Plan epic on the next rung
@@ -3546,6 +3553,7 @@ jobs:
           [ -n "$EXEC_FILE" ] || EXEC_FILE="$RUNNER_TEMP/claude-execution-output.json"
           python3 .bureau-pipeline/scripts/planner_capacity.py decide "$EXEC_FILE" \
             --repo "$GITHUB_REPOSITORY" \
+            --fallback-file "$RUNNER_TEMP/model-fallback.txt" \
             --model "$MODEL" --github-output "$GITHUB_OUTPUT"
 
       - name: Re-mint bot token — Re-plan after send-back on the next rung
@@ -5248,6 +5256,7 @@ jobs:
           [ -n "$EXEC_FILE" ] || EXEC_FILE="$RUNNER_TEMP/claude-execution-output.json"
           python3 .bureau-pipeline/scripts/planner_capacity.py decide "$EXEC_FILE" \
             --repo "$GITHUB_REPOSITORY" \
+            --fallback-file "$RUNNER_TEMP/model-fallback.txt" \
             --model "$MODEL" --github-output "$GITHUB_OUTPUT"
 
       - name: Re-mint bot token — Re-plan after the second critic sent it back on the next rung
@@ -6128,6 +6137,7 @@ jobs:
           [ -n "$EXEC_FILE" ] || EXEC_FILE="$RUNNER_TEMP/claude-execution-output.json"
           python3 .bureau-pipeline/scripts/planner_capacity.py decide "$EXEC_FILE" \
             --repo "$GITHUB_REPOSITORY" \
+            --fallback-file "$RUNNER_TEMP/model-fallback.txt" \
             --model "$MODEL" --github-output "$GITHUB_OUTPUT"
 
       - name: Re-mint bot token — Roll-up route — split into child epics on the next rung

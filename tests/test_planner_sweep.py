@@ -404,6 +404,44 @@ class InStepFallTest(_Product):
                 self.assertNotIn(f"level={held_level}", got.stderr)
 
 
+class SweepModelOnTheWalkTest(_Product):
+    """The declared model may itself be a rung, and the ladder's own choice.
+    The fallback file never names the model the run is already on (DRE-9859)."""
+
+    FIRST, LAST = WALK[0], WALK[1]
+
+    def _fallback(self, walk, down=()):
+        write_declaration(self.product, declaration())
+        home_doc = model_fixture.fixture_home()
+        home_doc["groups"][home_doc["agents"][ROLE]]["models"] = list(walk)
+        home = Path(self._tmp.name) / "home.json"
+        home.write_text(json.dumps(home_doc))
+        down = {model: False for model in down}
+        epic = epic_on("medium")
+        # Guard: the ladder's own choice is what the case says it is.
+        base = self.baseline("--epic", epic, available=down, home=home)
+        got = select(self.product, ROLE, "--epic", epic, available=down, home=home)
+        self.assertEqual(SWEEP_MODEL, got.model, got.stderr)
+        self.assertEqual("medium", got.effort)
+        return base.model, got.fallback
+
+    def test_below_the_ladders_choice_the_fallback_is_that_choice(self):
+        self.assertEqual((self.FIRST, self.FIRST),
+                         self._fallback([self.FIRST, SWEEP_MODEL, self.LAST]))
+
+    def test_as_the_ladders_choice_the_fallback_is_the_next_rung(self):
+        for name, walk, down in (
+                ("it leads", [SWEEP_MODEL, self.LAST], ()),
+                ("the one above is down", [self.FIRST, SWEEP_MODEL, self.LAST],
+                 (self.FIRST,))):
+            with self.subTest(name):
+                self.assertEqual((SWEEP_MODEL, self.LAST), self._fallback(walk, down))
+
+    def test_as_the_ladders_choice_on_the_last_rung_there_is_none(self):
+        self.assertEqual((SWEEP_MODEL, ""),
+                         self._fallback([self.FIRST, SWEEP_MODEL], (self.FIRST,)))
+
+
 # --------------------------------------------------------------------------- #
 # --avoid and --out-of-capacity                                                #
 # --------------------------------------------------------------------------- #
@@ -520,6 +558,11 @@ class RefusedDeclarationTest(_Product):
         doc["from"] = (today + timedelta(days=3)).isoformat()
         doc["until"] = (today - timedelta(days=3)).isoformat()
         self._refused(doc, "after until")
+
+    def test_a_window_longer_than_28_days(self):
+        self._refused(declaration(start=-20, end=8), "29 days", "28")
+        self.assertEqual([], ps.declaration_errors(
+            declaration(start=-20, end=7), selector=mf))
 
     def _with_fixture_model(self, block: str, model: str) -> None:
         """`model` in `block` of the checkout's `config/models.yaml`, and

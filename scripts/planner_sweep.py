@@ -25,8 +25,9 @@ file that is present and wrong, naming what is wrong: a missing or an extra
 key; a model with no price in `config/model-prices.yaml`; a model in the
 `retired` or the `excluded` block of `config/models.yaml`; an arm that is
 neither `held` nor a level of the CLI's; a repeated arm; fewer than two arms;
-`from` later than `until`. `model_fallback.py select` names a refusal once on
-stderr as a `::warning::` and sweeps nothing — it never fails the selection.
+`from` later than `until`; a window longer than `MAX_DAYS`.
+`model_fallback.py select` names a refusal once on stderr as a `::warning::`
+and sweeps nothing — it never fails the selection.
 
 What a run on each arm gets
 ---------------------------
@@ -41,7 +42,9 @@ line and the fallback file are exactly today's. On any other arm:
 * the fallback file holds the model the ladder itself chose, so a capacity
   refusal — the CLI's `--fallback-model`, or the same-job retry
   `planner_capacity.py decide --fallback-file` makes — falls to today's
-  planner on every arm;
+  planner on every arm. When the ladder itself chose the declared model, the
+  file holds the rung below it, or nothing under the last one: never the model
+  the run is already on (DRE-9859);
 * the note reads `model-policy: <model> chosen for planner (<kind> kind) by
   the planner sweep — the ladder's own choice was <ladder's model>` followed
   by the rest of the ladder's own note. Its `DEGRADED` prefix follows the
@@ -101,6 +104,9 @@ ROLE = "planner"
 HELD = "held"
 SALT = "planner-sweep"
 SOURCE = "planner-sweep"
+
+# The longest window a declaration may open, both dates included (DRE-9859).
+MAX_DAYS = 28
 
 _KEYS = ("model", "arms", "from", "until")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -181,6 +187,8 @@ def declaration_errors(doc, selector=None) -> list[str]:
             errors.append(f"{key}: {value!r} is not a YYYY-MM-DD date")
     if len(dates) == 2 and dates["from"] > dates["until"]:
         errors.append(f"from: {doc['from']} is after until: {doc['until']}")
+    elif len(dates) == 2 and (days := (dates["until"] - dates["from"]).days + 1) > MAX_DAYS:
+        errors.append(f"until: the window is {days} days, more than {MAX_DAYS}")
     return errors
 
 
@@ -231,9 +239,10 @@ def decide(declaration: Mapping, epic: str, ladder_model: str, walk, *,
     made from, `passed_over` every model `--avoid` or `--out-of-capacity`
     named. Returns `{"arm", "swept", "model", "level", "source", "fallback",
     "line"}`: `swept` is True only when the run takes the declared model, and
-    then `fallback` is the ladder's own choice; otherwise `model` is the
-    ladder's, `level`/`source` are `effort_resolution`'s and `fallback` is
-    None (the caller writes today's)."""
+    then `fallback` is the ladder's own choice — or, when that is the declared
+    model itself, the rung below it in `walk`, None under the last (DRE-9859);
+    otherwise `model` is the ladder's, `level`/`source` are
+    `effort_resolution`'s and `fallback` is None (the caller writes today's)."""
     if not in_window(declaration, today_):
         return None
     selector = selector or _selector()
@@ -242,6 +251,10 @@ def decide(declaration: Mapping, epic: str, ladder_model: str, walk, *,
     swept = side != HELD and sweep_model not in set(passed_over or ())
     if swept:
         model, level, source, fallback = sweep_model, side, SOURCE, ladder_model
+        if fallback == sweep_model:  # no fallback at all: the rung below, if any
+            rungs = list(walk)
+            below = rungs[rungs.index(fallback) + 1:] if fallback in rungs else []
+            fallback = below[0] if below else None
     else:
         model, fallback = ladder_model, None
         level, source = selector.effort_resolution(model, ROLE)
