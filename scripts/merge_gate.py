@@ -556,6 +556,16 @@ from unfixable_checks import _check_runs  # noqa: E402
 CRITIC_MARKER = "QA Critic"
 VERIFIER_MARKER = "QA Verifier"
 
+# `order_sensitive_refresh.REVIEW_UNREADABLE` and `REVIEW_NO_FAULT`. The gate
+# takes that reader's answer as an argument and never loads it; the tests hold
+# the two together.
+REVIEW_FIRST_UNREADABLE = "unreadable"
+REVIEW_FIRST_NO_FAULT = "no-serious-fault"
+REVIEW_FIRST_WORDS = "this change needs its review first"
+# The line a prelaunch review says it read every changed file with
+# (`briefs/critic.md`). Any other line that opens like it says it didn't.
+READ_EVERY_FILE = "files-not-read: none"
+
 # Every note the gate posts names itself with this on its first line —
 # `⏸️ Merge gate: declined @…`, `♻️ Merge gate: refreshed onto …` — and every
 # note a branch write of its own leaves opens with the second: the two
@@ -2096,6 +2106,28 @@ def evaluate_critic(
     return None
 
 
+def review_first_reason(what: str) -> str:
+    """Why a prelaunch project's change waits for an approving review. `what` is
+    `order_sensitive_refresh.review_first`'s answer. The merge step looks for
+    REVIEW_FIRST_WORDS to say it once on the page."""
+    if what == REVIEW_FIRST_UNREADABLE:
+        return (f"{REVIEW_FIRST_WORDS}, because whether it stays inside the "
+                "folders the project opened could not be read (a misspelled "
+                "setting does that too)")
+    return (f"{REVIEW_FIRST_WORDS}, because it changes something outside the "
+            "folders the project opened")
+
+
+def read_every_file(body: Optional[str]) -> bool:
+    """Does this review say, once and in nothing but the agreed line, that it
+    read every changed file? A review that names one it didn't read, says it
+    twice or says nothing did not."""
+    opening = READ_EVERY_FILE.partition(" ")[0]
+    said = [line.rstrip() for line in (body or "").splitlines()
+            if line.startswith(opening)]
+    return said == [READ_EVERY_FILE]
+
+
 def evaluate_serious(comments, qa_login: str) -> Optional[Decision]:
     """Condition 2 under `prelaunch` (DRE-13702): None = nothing serious
     stands, proceed.
@@ -2452,6 +2484,7 @@ def _decide(
     stage_decision_reason: str = "",
     stage_unread: bool = False,
     comments_unread: bool = False,
+    review_first: str = "",
     main=MAIN_GREEN,
     main_sha: str = "",
     main_check: str = "",
@@ -2556,7 +2589,8 @@ def _decide(
     staleness, or a standing rejection that says `serious:no`, neither waits
     nor holds; any other rejection holds until a newer verdict replaces it
     (`evaluate_serious`, DRE-13702), and `comments_unread`, a thread that
-    could not be read, waits — and leaves every other condition as it is, in
+    could not be read, waits, and `review_first`, a change outside the folders
+    the project opened, makes it required again — and leaves every other condition as it is, in
     its place. Condition 3 decides as
     under `live` once the critic's APPROVE is bound; with none, only a
     Verifier verdict bound to the head is read, and one that does not pass
@@ -2643,6 +2677,23 @@ def _decide(
     reviewed = blocked is None
     if blocked and not prelaunch:
         return _unread_stage(blocked)
+    # A project can accept a finished review of this very head that says
+    # `serious:no`. Nothing carries here: only an APPROVE is worth that proof.
+    no_fault = bool(blocked and review_first == REVIEW_FIRST_NO_FAULT
+                    and not comments_unread
+                    and verdict_sha(critic_line) == head_sha
+                    and verdict_serious(critic_line) == "no")
+    if blocked and review_first and not no_fault:
+        # This takes back only the leave to skip the review. Every
+        # other prelaunch rule, a red main's hold included, still decides.
+        if comments_unread:  # a newer verdict may stand where nobody could look
+            blocked = Decision("wait", "the pull request's comments could not be read")
+        blocked.reason = f"{review_first_reason(review_first)}: {blocked.reason}"
+        return _noted(blocked)
+    if prelaunch and review_first and not read_every_file(critic.get("body")):
+        return _noted(Decision(
+            "wait", f"{review_first_reason(review_first)}: the review does not "
+                    "say that it read every file, so it is not finished"))
     if blocked:
         # DRE-13702: what is not required is an APPROVE. A serious fault still
         # holds, and a thread nobody could read may carry one.
@@ -2777,7 +2828,10 @@ def _decide(
     if blocked:
         return _decided(blocked)
 
-    if not reviewed:
+    if no_fault:
+        reason = (f"CI green + the review of {head_sha} names no serious fault "
+                  "— merge as qa-bot")
+    elif not reviewed:
         # The verdict is named by its first line with every verdict marker
         # taken out: this reason may be quoted into a comment the gate reads.
         named = " ".join(without_verdict_markers(critic_line or "").split())
@@ -2798,10 +2852,12 @@ def _decide(
     # DRE-10733: with no stage read, the merge path asks for it too, because
     # condition R decides here — an approval that landed before any hold was
     # posted would otherwise merge past a red main. Never for a repair, which
-    # R never holds, nor a pull request always gated as `live`.
+    # R never holds, nor a pull request always gated as `live`. A repair that
+    # waits for its review is asked about: that wait counts only in prelaunch.
     if (stage is None
             and gated_as_prelaunch(STAGE_PRELAUNCH, stage_change, head_branch)
-            and not (head_branch or "").startswith(REPAIR_BRANCH_PREFIX)):
+            and (review_first
+                 or not (head_branch or "").startswith(REPAIR_BRANCH_PREFIX))):
         decision.ask_stage = True
     if note:
         decision.notes.append(note)
@@ -2945,6 +3001,11 @@ def build_parser() -> argparse.ArgumentParser:
                              "passed is UNKNOWN, and holds")
     # The release stage (DRE-10719) — optional; omitting it decides as
     # `live` and, on a stop at condition 2 or a merge, prints `stage=ask`.
+    parser.add_argument("--review-first", default="",
+                        help="what makes this change wait for an approving "
+                             "review under `prelaunch`, as "
+                             "`order_sensitive_refresh.py review-first` prints "
+                             "it. Empty asks for none")
     parser.add_argument("--stage", default=None,
                         help="the repo's effective stage as `release_stage.py "
                              "read --repo` prints it from the default branch: "
@@ -3341,7 +3402,7 @@ def main(argv=None) -> int:
         stage_decision=args.stage_decision,
         stage_decision_reason=args.stage_decision_reason,
         stage_unread=args.stage_unread,
-        comments_unread=args.comments_unread,
+        comments_unread=args.comments_unread, review_first=args.review_first,
         main=args.main, main_sha=args.main_sha, main_check=args.main_check,
     )
     if body_note:
