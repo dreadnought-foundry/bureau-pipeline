@@ -64,6 +64,7 @@ OTHER = "_OTHER_MAP = {\n"
 
 
 @pytest.mark.parametrize("more", [
+    {"opens": "_OTHER_MAP = {"},
     {"opens": f"LIMIT = 4\n{OPENS}"},
     {"opens": f"{OTHER}{ONE}}}\n{OPENS}"},
     {"end": f"LIMIT = 4\n{END}"},
@@ -82,6 +83,20 @@ def test_more_than_the_literal_is_code_also_when_only_an_entry_changes(more):
 def test_an_entry_beside_the_literal_is_code():
     assert judged(source(end=f"{OTHER}{ONE}}}\n{END}"),
                   source(end=f"{OTHER}{TWO}}}\n{END}")) == "code"
+
+
+def test_source_that_will_not_parse_is_code():
+    """An entry line below the closing brace: every line looks as written."""
+    good = source("")
+    stray = source("", end=f'    "trial": "example/trial",\n{END}')
+    assert judged(good, stray) == "code"
+    assert judged(stray, good) == "code"
+
+
+@pytest.mark.parametrize("note", ["# another note", "# a note\rLIMIT = 4"])
+def test_a_comment_that_changes_with_an_entry_is_code(note):
+    assert judged(source(opens=f"# a note\n{OPENS}"),
+                  source(TWO, opens=f"{note}\n{OPENS}")) == "code"
 
 
 @pytest.mark.parametrize("after", [

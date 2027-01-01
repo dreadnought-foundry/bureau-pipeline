@@ -339,6 +339,26 @@ class RoutingClassificationTest(unittest.TestCase):
         })])[0]
         self.assertEqual(tdd._code_paths(c), [path])
 
+    def test_an_entry_below_the_lists_end_will_not_parse_and_is_code(self):
+        for path in CODE_ROUTING:
+            if path.endswith(".ts"):
+                continue
+            entry = LITERALS[path][1].format(slug="foundry")
+            good = mirror(path, [])
+            stray = good.replace(f"# {END}\n", f"{entry}# {END}\n")
+            with self.subTest(path=path):
+                self.assert_code(path, good, stray)
+                self.assert_code(path, stray, good)
+
+    def test_a_comment_that_changes_with_an_entry_is_code(self):
+        for path in CODE_ROUTING:
+            limit = ("const LIMIT = 4" if path.endswith(".ts")
+                     else "LIMIT = 4")
+            for note in ("Another note", f"{NOTE}\r{limit}"):
+                with self.subTest(path=path, note=note):
+                    self.assert_code(path, mirror(path, BEFORE), mirror(
+                        path, AFTER).replace(NOTE, note))
+
     def test_another_path_beside_the_routing_set_is_code(self):
         c = routing_commit()
         c["paths"].append("scripts/widget.py")
