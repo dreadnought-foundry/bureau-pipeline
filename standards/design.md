@@ -56,8 +56,8 @@ with the release date-time under the version number, seen only on hover.
      mean is in `standards/release-stage.md`, "Version and build numbers";
      `{hex}` is the first eight characters of the commit the app already
      serves on `GET /health` beside `built_at`, and `{build}` is the `build`
-     it serves there; a part that is not known is
-     left out and the known ones stay: with no build known it reads
+     it serves there, or from its own release, in a phone app; a part that is
+     not known is left out and the known ones stay: with no build known it reads
      `{version} ({hex})`, with no hex known `{version} (build {build})`, and
      with no version known `build {build} · {hex}`. An app that shows the
      older `v83 (build 6ba22d6b)` keeps it until its own card changes it;
