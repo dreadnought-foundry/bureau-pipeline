@@ -288,6 +288,43 @@ def test_a_data_file_nobody_named_as_a_word_list_gets_the_full_tests(
     assert project.decide() == "short=false"
 
 
+HELLO = (json.dumps({"hello": "Hello there"}), json.dumps({"hello": "Hello friend"}))
+# One sentence is JSON too, and reads as a document. An object would be refused for its marks.
+SENTENCE = (json.dumps("Hello there."), json.dumps("Hello friend."))
+KETTLE = (PAGE_TEXT, PAGE_TEXT.replace("A kettle for tea.", "A pot for tea."))
+GUIDE = ("The guide.\n", "Our guide.\n")
+NEWS = tuple(json.dumps([{"kind": "new", "title": title}]) for title in ("A page.", "A shelf."))
+
+
+@pytest.mark.parametrize(
+    ("named", "other", "texts"),
+    [
+        (MESSAGES, "site/pages/copy.json", HELLO),  # a word list is named one by one
+        (MESSAGES, "site/words/copy.json", HELLO),
+        ("docs/copy.md", "docs/copy.json", SENTENCE),  # a folder of documents names its kinds
+        ("docs/copy.md", "docs/copy.py", GUIDE),
+        ("docs/copy.md", "notes/copy.md", GUIDE),
+        ("site/pages/a/page.tsx", "site/pages/a/page.jsx", KETTLE),  # a page is a `.tsx`
+        ("site/pages/a/page.tsx", "site/parts/a/page.tsx", KETTLE),
+        ("app/news.d/DRE-2.json", "app/news.d/other.json", NEWS),
+        ("app/news.d/DRE-2.json", "app/old.d/DRE-2.json", NEWS),
+    ],
+)
+def test_the_same_change_is_text_only_where_the_settings_say_so(
+    project: Project, named: str, other: str, texts: tuple[str, str]
+) -> None:
+    """Both files are on main and change by the same words, so only the file's place and kind can
+    tell them apart."""
+    before, after = texts
+    project.write(other, before)
+    project.rebase_on(named, before)
+    project.write(named, after)
+    assert project.decide() == "short=true"
+    project.write(named, before)
+    project.write(other, after)
+    assert project.decide() == "short=false"
+
+
 def test_a_page_the_rule_cannot_read_gets_the_full_tests(project: Project) -> None:
     project.swap(PAGE, "<h1 className=\"title\">A kettle for tea.</h1>", "<h1>A phone</h2>")
     assert project.decide() == "short=false"
