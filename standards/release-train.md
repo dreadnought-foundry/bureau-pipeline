@@ -477,6 +477,23 @@ everyone who can read the repository, so the file never holds a secret. With
 no file, both are as before. An unreadable or empty file, or a page GitHub
 refuses, is one log line and never fails the release.
 
+**A surface's script may leave its version and build (DRE-15392).** It leaves
+`<runner temp>/release-artifacts/<surface>/numbers.json`, whatever the
+surface's `kind`: `{"version": "1.5", "build": 12}`. The version is a text and
+comes from the one place the app shows it from, so the post and the app never
+say different numbers. The build is a whole number. The train reads the file
+once, after the tag is verified, and adds the first eight characters of the
+released commit. The tag's GitHub release page then opens with
+`example app 1.5 (build 12 · 1a2b3c4d)`, above the summary and any notes, and
+the post's first line opens the same way. The form and its missing parts are
+`standards/release-stage.md`'s, "Version and build numbers". The train never
+raises or picks a version, and the tag's number never stands in for a part the
+file does not give. The tag, the page's title and the Linear release keep their
+own name. With no file, or one that gives neither number, both are as before. A
+part that cannot be read, or a page GitHub refuses, is one log line and never
+fails the release. Only an ordinary file is read: this one up to 4,000
+characters, and `summary.md` up to 125,000.
+
 **The worker App pair is optional too, and it is what lets a tag cover a
 workflow change (DRE-5949).** `BUREAU_APP_ID` and `BUREAU_APP_PRIVATE_KEY` are
 the worker App's (agent-bureau-bot) — every onboarded repo already holds them,
