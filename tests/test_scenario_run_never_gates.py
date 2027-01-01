@@ -27,13 +27,17 @@ os.environ.setdefault("REPO", "dreadnought-foundry/test")
 os.environ.setdefault("GH_TOKEN", "test")
 
 import canceled_check  # noqa: E402
+import fix_exit  # noqa: E402
 import merge_gate  # noqa: E402
+import proof_dispatch  # noqa: E402
 import red_checks_note  # noqa: E402
 import release_train  # noqa: E402
 import runner_lost  # noqa: E402
 import scenario_record  # noqa: E402
 import stale_merge_ref  # noqa: E402
 import test_approved_but_red_starvation as starvation  # noqa: E402
+import test_fix_blocked_cause as blocked  # noqa: E402
+import test_proof_dispatch as proofs  # noqa: E402
 
 PATH = ".github/workflows/scenario-run.yml"
 ELSEWHERE = ".github/workflows/scenario-run-tests.yml"
@@ -159,6 +163,47 @@ def test_the_sweep_sends_no_fix_agent_and_re_runs_nothing(conclusion):
 def test_a_red_ci_check_beside_it_still_gets_its_fix_agent(conclusion):
     swept = _sweep(_check(NAME, conclusion), CI)
     assert swept.dispatched_prs() == ["pr_number=912"]
+
+
+# -- a proof record's pull request -------------------------------------------
+
+def _node(check):
+    """The same check as `gh pr view --json statusCheckRollup` spells it."""
+    return {"__typename": "CheckRun", "name": check["name"], "status": "COMPLETED",
+            "conclusion": check["conclusion"].upper(), "detailsUrl": check["details_url"]}
+
+
+@pytest.mark.parametrize("conclusion", RED)
+@pytest.mark.parametrize("shape", [dict, _node], ids=["check-run", "rollup"])
+def test_a_proof_record_is_not_red_on_it(conclusion, shape):
+    pr = {"headRefName": "agent/DRE-90001-proof-record", "headRefOid": "a" * 40,
+          "comments": []}
+    run = shape(_check(NAME, conclusion))
+    assert proof_dispatch.record_red_checks(pr, [run]) == []
+    assert proof_dispatch.record_red_checks(pr, [run, shape(CI)]) == ["tests"]
+
+
+@pytest.mark.parametrize("name,held", [(NAME, False), ("tests", True)])
+def test_a_proof_re_run_is_not_left_to_a_fix_agent_nobody_sends(
+        monkeypatch, capsys, name, held):
+    """With only the scenario run red, the dispatcher goes on as at a green
+    head; a red CI check is still the fix agent's."""
+    pr = proofs._red(proofs.record(proofs.verdict("APPROVE", 100)), **{name: "failure"})
+    proofs._gate_pass(monkeypatch, thread=proofs._sent_back(), pr=pr)
+    lines = proofs._about(proofs._lines(capsys), "DRE-5930")
+    assert any("the fix agent has it" in line for line in lines) is held, lines
+    assert any("no decline note" in line for line in lines) is not held, lines
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "timed_out"])
+def test_a_stopped_fix_run_never_says_it_blocks(conclusion):
+    thread = [blocked.rest(blocked.QA, blocked.critic("APPROVE", blocked.PRE_SHA))]
+
+    def cause(*runs):
+        return fix_exit.blocked_cause(thread, blocked.PRE_SHA, blocked.checks(*runs))
+
+    assert cause((NAME, conclusion)) == cause(("tests", "success"))
+    assert cause((NAME, conclusion), ("tests", "failure")) == cause(("tests", "failure"))
 
 
 # -- no result can become a gate --------------------------------------------
