@@ -1304,8 +1304,8 @@ Only `select planner --epic <DRE-N>` applies it, never `--card` and never
 another agent. Inside the window (both dates inclusive, in
 America/Los_Angeles) the `held` arm selects exactly as today. Any other arm
 runs the declared model at the arm's level, source `planner-sweep`, and writes
-the ladder's own choice as the fallback, so a capacity refusal falls to
-today's planner — the in-step `--fallback-model` and, through
+the ladder's own choice as the fallback (the rung below it when that is the
+declared model itself), so a capacity refusal falls to today's planner — the in-step `--fallback-model` and, through
 `planner_capacity.py decide --fallback-file`, the same-job retry. A model
 passed in `--avoid` or `--out-of-capacity` selects as today. The note's
 `DEGRADED` prefix follows the ladder's own choice, never the arm, and one
@@ -1313,7 +1313,8 @@ stderr line follows the `effort-level:` one, also appended to the note:
 `planner-sweep: epic=… arm=… sweep_model=… model=… level=… walk=… window=open`.
 The checks refuse a missing or extra key, an unpriced model, a `retired` or
 `excluded` one, an arm that is neither `held` nor a level, a repeated arm,
-fewer than two arms, and dates that run backwards; a refused declaration
+fewer than two arms, dates that run backwards and a window longer than 28
+days; a refused declaration
 sweeps nothing and says why in a `::warning::`. `scripts/planner_sweep.py`'s
 docstring says why an in-step fall on a level arm runs at the arm's level.
 

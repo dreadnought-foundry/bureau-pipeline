@@ -14,8 +14,14 @@ each epic to the selector. The census that reads the result is DRE-9858's,
 
 **The sweep starts when somebody adds `config/planner-sweep.json`**, in a small
 change of its own. Until then nothing is swept, and every plan runs as it
-always has. A named event starts the 28 days and not a
-calendar date: the day the planner is running on real cards again.
+always has. A named event starts the 28 days and not a calendar date: the day
+the planner is running on real cards again.
+
+**With no file, one rare case differs from before.** A planner model can leave
+the planner's ladder, or the ladder can become unreadable, between the moment
+the model is chosen and a capacity refusal in the same job. That plan used to
+fail. It now gets its second try, on the model that stood below it when it was
+chosen. This holds on the roll-up route too.
 
 The file is one line, with the window's two dates in it:
 
@@ -27,6 +33,9 @@ The file is one line, with the window's two dates in it:
   read in Pacific time.
 - A repo on `stable` starts sweeping only when `stable` carries the change. So
   write a `from` that leaves time for that, or the window is shorter there.
+- `planner_sweep.load` refuses a window longer than 28 days, and a refused file
+  starts nothing. Only the tests hold it to Claude Fable 5.2 and the four arms,
+  and nothing checks how soon `from` is: read those before the merge.
 
 ## The window and the four arms
 
@@ -48,14 +57,17 @@ ladder the run saw.
 
 **The planner's ladder and the model home are not changed**, and neither is any
 other role. Only an epic's own planning gets an arm: its first plan, its
-re-plans and its review route. A one-off card's revision and a roll-up's split
-pass no epic and select as they always have. The plan critics are never swept.
+re-plans and its review route. A card sent back and read again as an epic gets
+an arm by its own number. A one-off card's revision and a roll-up's split pass
+no epic and select as they always have. The plan critics are never swept.
 
 ## When Fable is out of capacity
 
 On a Fable arm the `Select model` step writes the ladder's own choice to its
 fallback file. The planner step hands that model to the CLI as its
-`--fallback-model`, so a refusal inside the step falls to it.
+`--fallback-model`, so a refusal inside the step falls to it. The file never
+names the model the run is already on: when the ladder's own choice is Fable 5.2
+itself, it holds the next rung, or nothing when there is none.
 
 If the step still fails for capacity, it is run again in the same job, and
 `planner_capacity.py decide` picks the model. That is today's planner, also when
