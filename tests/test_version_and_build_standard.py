@@ -81,7 +81,11 @@ def test_an_app_reads_its_build_from_one_place():
     field = _flat(STANDARDS / "architecture.md",
                   "## The release time on `/health` (DRE-11220)")
     assert '`"build": 12`' in field
-    assert "`build` on `GET /health`" in _meaning()
+    # Some apps may serve a commit under that name today.
+    assert "Anything but a whole number counts as not known." in field
+    meaning = _meaning()
+    assert "An app that a server delivers reads it from `build` on `GET /health`" in meaning
+    assert "A phone app shows the build written into the release it runs." in meaning
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -94,7 +98,7 @@ def test_a_text_about_a_releases_tag_points_to_the_rule(path):
     assert POINTER in _flat(ROOT / path)
 
 
-def test_no_text_lets_a_program_work_out_a_version():
+def test_the_two_old_sentences_that_called_a_tag_the_version_are_gone():
     wrong = re.compile(r"comput\w+ the next version|the tag as its version")
     texts = [*STANDARDS.glob("*.md"), *(ROOT / "briefs").glob("*.md")]
     assert len(texts) > 20
