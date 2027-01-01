@@ -363,8 +363,8 @@ def current_main_on(declaration):
 
 
 def _misspells(declaration, *names) -> bool:
-    """Does the file hold a name that is nearly one of `names`, and none of the
-    real ones? Whoever wrote it thinks that setting is on."""
+    """Does the file hold a name that is nearly one of `names` and isn't a real
+    one, also beside a real one? Whoever wrote it thinks that setting is on."""
     return any(key not in SETTING_NAMES
                and difflib.get_close_matches(key.lower(), names, 1)
                for key in declaration)

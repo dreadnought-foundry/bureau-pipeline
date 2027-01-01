@@ -1812,7 +1812,7 @@
       "tag": "merged-before-review",
       "adopted": true,
       "kind": "progress",
-      "means": "The merge gate merged a pull request in a `prelaunch` repo on its green build with no critic APPROVE bound to the merged head, so the review had not been waited for, and posted ONE note on the pull request whose first line opens `<tag> @<merged head>` and says the review follows after the merge and its findings become a follow-up card. Right after, in the same merged path, it ran scripts/review_follow_up.py once for that pull request.",
+      "means": "The merge gate merged a pull request in a `prelaunch` repo on its green build with no critic APPROVE bound to the merged head, so the review had not been waited for, and posted ONE note on the pull request whose first line opens `<tag> @<merged head>` and says the review follows after the merge and its findings become a follow-up card. Or, where the project's `review_first_accepts` is `no serious fault`, it merged on a finished review that names no serious fault, and the same note says that instead: that review had been waited for, and its findings become one follow-up card too. Right after, in the same merged path, it ran scripts/review_follow_up.py once for that pull request.",
       "state": "unchanged",
       "next_actor": "qa-review.yml",
       "discharges": null,

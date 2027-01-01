@@ -34,6 +34,10 @@ An approval keeps two lines that something else reads: an accepted proof row and
 Each stays only when the pull request's own change adds what it quotes, and without the reason. The
 proof row stays only on a proof record's branch.
 
+A third line, `files-not-read: none`, stays on an approval and on a request for changes too. It says
+only that the reviewer read every file, and it names no finding and no number: with any other value
+the line is left out. The merge step reads it where a project lets every change wait for its review.
+
 The pipeline doesn't read such a comment, so it can't repeat one.
 
 The pipeline asks again just before it posts, because the words may have been added during the check.
