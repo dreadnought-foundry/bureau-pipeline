@@ -138,14 +138,16 @@ Copied from his signed console answers; the signature stays on the comment and t
 
 - The block's times, in order: `**2026-09-14 08:14 PT**`, `**2026-09-15 13:12 PT**`, `**2026-09-16 07:28 PT**`.
 - No quoted answer opens with `Answer from … PT:` — each `> ` line opens with his words. `grep -c "🔏"` over the output: `0`; `grep -n "console-answer\|Answer from"`: no match.
-- The trailers are still on the comments. From the whole thread read for Row 1 (DRE-3879, 41 comments), the three comments carrying `🔏 console-answer:`, each written by the pipeline's key:
+- The trailers are still on the comments. From the whole thread read for Row 1 (DRE-3879, 41 comments), the three comments carrying `🔏 console-answer:`, each written by the pipeline's key.
+
+  The three trailers are shown redacted and do not verify as quoted: the CEO's console login reads `[id]`, and `sha256=` and `sig=` are trimmed. The full trailers, which can be checked, are on the card's comments:
 
   - comment 8, 2026-09-14 08:14 PT, first line `Answer from Sid Conklin (signed in to the console), 2026-09-14 08:14 PT:`, trailer:
-    `🔏 console-answer: v1 card=DRE-3879 sha256=b2d3e4260fdda84ab5e289911c3d0b1f3756c78ab2c3a6bb4f72dc93b5f7fc82 user=88c1b3e0-7031-70df-dae2-99dc7efea1ec at=2026-09-14T15:14:58Z kid=7d1f6e507b7bc4ad sig=AlN8XQ4nvOHiG3QKkC0eY4sEfPd26UdE6vzyRXaFL0LTTh_faf1AYlv1up7c7UHDjZKId1pSUseueWMjvPIVDQ`
+    `🔏 console-answer: v1 card=DRE-3879 sha256=b2d3e426… user=[id] at=2026-09-14T15:14:58Z kid=7d1f6e507b7bc4ad sig=AlN8XQ4n…`
   - comment 13, 2026-09-15 13:13 PT, first line `Answer from Sid Conklin (signed in to the console), 2026-09-15 13:12 PT:`, trailer:
-    `🔏 console-answer: v1 card=DRE-3879 sha256=1ba25c06dae84f23b75a5f3387df9099b43c8c6d0726892663f20d89f6f7525f user=88c1b3e0-7031-70df-dae2-99dc7efea1ec at=2026-09-15T20:12:59Z kid=7d1f6e507b7bc4ad sig=oyu6upyotkLZsZ_bBJEamMHMKi_n6-3giXmTSCwcu2wJ3JKvNumsSkuW1vgsc_bovjHv0Qeryelma3oFqNQdCw`
+    `🔏 console-answer: v1 card=DRE-3879 sha256=1ba25c06… user=[id] at=2026-09-15T20:12:59Z kid=7d1f6e507b7bc4ad sig=oyu6upyo…`
   - comment 21, 2026-09-16 07:28 PT, first line `Answer from Sid Conklin (signed in to the console), 2026-09-16 07:28 PT:`, trailer:
-    `🔏 console-answer: v1 card=DRE-3879 sha256=8bcf2d4f65859a4c0c4f16022cd79e6149a41462af236ff92e0fc964b61ce925 user=88c1b3e0-7031-70df-dae2-99dc7efea1ec at=2026-09-16T14:28:29Z kid=7d1f6e507b7bc4ad sig=YRQiAqCpgoeMqDzb334RgjxWVRxpH30nwROmfL9k3-2pb17cKNb0odFKdmsXgXpu8sE3bYmjyQpItPaMioAyCQ`
+    `🔏 console-answer: v1 card=DRE-3879 sha256=8bcf2d4f… user=[id] at=2026-09-16T14:28:29Z kid=7d1f6e507b7bc4ad sig=YRQiAqCp…`
 
 The text above the block (from `**CEO decision — signed console answer, 2026-09-16 07:28 PT…**` to the original report) is the card's own hand-written description, left byte for byte; the writer generated only the `## Decisions from the CEO` block.
 

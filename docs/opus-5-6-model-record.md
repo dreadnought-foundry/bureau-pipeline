@@ -74,7 +74,7 @@ The plan put three questions to the CEO on epic DRE-11829. The epic's descriptio
 no `## Decisions from the CEO` block, and no comment headed as his, via the console,
 was handed to this run. The plan comment asked "do you take my three picks?" and said
 "Approving the plan as it stands takes all three picks." The epic's comments then
-read "Approved by Sid Conklin (88c1b3e0-7031-70df-dae2-99dc7efea1ec) via the console".
+read "Approved by Sid Conklin ([id]) via the console".
 So the answer to each question is the pick, answer A:
 
 | Question | Answer built | What it sets |

@@ -22,8 +22,9 @@ hygiene lane fixture takes: `lanes`, `prs` and a `gh` map from an argv joined
 with single spaces to the stdout the fake `ctx.gh` answers. Its three proof
 records, and the thirteen the record-by-record test reads, are copies of
 `docs/*proof*.md` at bureau-pipeline `main` commit
-2e5aefaf7505cb8450208ced5e28334bea134512 (2026-09-30 18:36 PT), byte for byte,
-in `tests/fixtures/hygiene-done-records/` — never a glob of the live checkout.
+2e5aefaf7505cb8450208ced5e28334bea134512 (2026-09-30 18:36 PT), byte for byte
+but for one (see `BLOBS`), in `tests/fixtures/hygiene-done-records/` — never a
+glob of the live checkout.
 
 Run: cd bureau-pipeline && python3 -m pytest tests/test_hygiene_done.py -v
 """
@@ -585,8 +586,10 @@ def records_doc():
 
 
 #: Each record's git blob id at 2e5aefaf (`git rev-parse 2e5aefaf:docs/<name>`).
+#: `groomer-two-lists-proof.md` is not here: its quoted log lines were shortened
+#: after 2e5aefaf, and `tests/test_quoted_log_lines.py` holds its copy to the
+#: record in `docs/` instead.
 BLOBS = {
-    "groomer-two-lists-proof.md": "f7b30591f566e2ed4b2655c75811baede4c56e41",
     "linear-identities-proof-2026-09.md": "a9fdc9a93bdba4e65b7f298a5c9df19ccfb00a53",
     "model-adoption-proof-2026-09.md": "0777461e406525588d7f32a8cc3ae0dabc4ee4aa",
     "planner-queue-proof-2026-10.md": "461c09e8d2e173a444fa7a7c801ae5ea2d0c228a",
