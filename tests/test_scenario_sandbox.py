@@ -79,6 +79,9 @@ class Product(unittest.TestCase):
         (self.root / "docs/tour.md").write_text("Sign in first.\n")
         (self.root / "stub.py").write_text(STUB)
         self.state = self.base / "state.json"
+        # The script's own temporary folders go where the test's go.
+        self.temp = self.base / "tmp"
+        self.temp.mkdir()
         self.addCleanup(self.kill_everything)
 
     def kill_everything(self):
@@ -114,10 +117,13 @@ class Product(unittest.TestCase):
         words = " ".join(shlex.quote(line) for line in lines)
         self.declare(start=f"{PY} stub.py {how} {words}", **changes)
 
+    def caller(self, env=None) -> dict:
+        return {**(os.environ if env is None else env), "TMPDIR": str(self.temp)}
+
     def run_script(self, *args, env=None, python=(), cwd=None):
         return subprocess.run(
             [sys.executable, *python, str(SCRIPT), *map(str, args)],
-            cwd=cwd or self.root, env=env, capture_output=True, text=True, timeout=90)
+            cwd=cwd or self.root, env=self.caller(env), capture_output=True, text=True, timeout=90)
 
     def start(self, *args, **kwargs):
         return self.run_script("start", "--state", self.state, *args, **kwargs)
@@ -290,7 +296,7 @@ class Start(Product):
             self.assertIn(text, done.stderr)
         (started,) = self.starts()
         self.assert_gone(started)
-        self.assertFalse(Path(started["env"]["HOME"]).exists())
+        self.assertEqual(list(self.temp.iterdir()), [])
         self.assertNotIn("up", self.read_state())
         self.assertEqual(self.stop().returncode, 0)
 
@@ -401,7 +407,7 @@ class Stop(Product):
         self.assertEqual(done.returncode, 0, done.stderr)
         (started,) = self.starts()
         self.assert_gone(started)
-        self.assertFalse(Path(started["env"]["HOME"]).exists())
+        self.assertEqual(list(self.temp.iterdir()), [])
         self.assertNotIn("up", self.read_state())
         self.assertEqual(self.stop().returncode, 0)
 
@@ -427,7 +433,7 @@ class Stop(Product):
         self.stub("serve", WEB_ONE)
         waiting = subprocess.Popen(
             [sys.executable, str(SCRIPT), "start", "--state", str(self.state)],
-            cwd=self.root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            cwd=self.root, env=self.caller(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         deadline = time.monotonic() + 30
         while not self.starts() and time.monotonic() < deadline:
             time.sleep(0.05)
