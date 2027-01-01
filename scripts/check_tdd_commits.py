@@ -143,6 +143,18 @@ The rule (engineering standard: "commit the failing test FIRST"):
     path exemption for `plugins/**` would let real plugin code skip the
     discipline forever, and the bot's identity alone would exempt most of the
     fleet's PRs — it authors nearly all of them.
+  • The library update's PR is exempt (DRE-14357): a new version of Keel, the
+    shared library, has nothing to write a test for. The CEO's answer of
+    2026-12-31 is "Yes, for these commits only", so four conditions hold at
+    once, or the ordinary rule judges the whole branch: the GitHub-attested
+    opener is `agent-bureau-bot`; the head branch is exactly
+    `bot/keel-updates`; every commit carries that bot's author line; and every
+    commit changes nothing but the files in `KEEL_UPDATE_FILES` and the
+    version numbers in `KEEL_PIN_FILES`.
+    The last one does the work the author line can't: other work is committed
+    under the bot's name too, so only what changed tells an update from a
+    repair. An app's package list also holds its other packages and settings,
+    so there only a pinned Keel version may differ.
   • The onboarding routing PR's mirror regions are not code (DRE-7209). The
     onboarding process opens one routing PR here and one in agent-bureau,
     both on the literal branch `bot/onboard`, adding a repo to the map and to
@@ -408,6 +420,23 @@ _GENERATED_REGION_PROOFS = {
 STANDARDS_SYNC_BRANCH = "bot/standards-sync"
 STANDARDS_SYNC_BOT = "agent-bureau-bot"
 
+# The library update's PR (DRE-14357) — the bot that must have OPENED it, the
+# one branch the CEO's answer covers, and the files an update changes: the five
+# the update job itself may write, and no other. Exact paths from the top of
+# the app, because the same file names can stand elsewhere in it. The list
+# stays here and not under `config/`, so that adding to it takes a test first.
+# The web and phone packages join when the job writes them.
+KEEL_UPDATES_BRANCH = "bot/keel-updates"
+KEEL_UPDATES_BOT = "agent-bureau-bot"
+# These two hold Keel's versions and checksums and nothing else.
+KEEL_UPDATE_FILES = frozenset({"keel.json", "backend/keel-wheels.txt"})
+# These three hold an app's other packages and settings too, so only the
+# version number on a line that pins a Keel package may differ.
+KEEL_PIN_FILES = frozenset({
+    "backend/pyproject.toml", "cli/pyproject.toml", "pyproject.toml"})
+_KEEL_PIN = re.compile(
+    r'(\s*"keel-[a-z0-9-]+==)[0-9]+\.[0-9]+\.[0-9]+(",?)')
+
 # The onboarding routing PR (DRE-7209) — the literal branch the onboarding
 # process opens its routing pull requests on, here and in agent-bureau, and the
 # bot that must have OPENED one (GitHub-attested, the standards-sync signal).
@@ -571,6 +600,57 @@ def is_standards_sync_pr(head_ref: str | None, pr_author: str | None,
     if not commit_authors:
         return False
     return all(names_standards_sync_bot(a) for a in commit_authors)
+
+
+def is_keel_updates_pr(head_ref: str | None, pr_author: str | None) -> bool:
+    """True iff the bot opened this PR — `pr_author` from `attested_pr_author`
+    — on exactly `bot/keel-updates` (DRE-14357). Not yet an exemption:
+    `beyond_keel_update` decides that from the commits. Fail-closed on a
+    missing opener or branch."""
+    if not pr_author or _normalized_bot_login(pr_author) != KEEL_UPDATES_BOT:
+        return False
+    return (head_ref or "").strip() == KEEL_UPDATES_BRANCH
+
+
+def only_keel_versions_differ(before: str | None, after: str | None) -> bool:
+    """True iff one of `KEEL_PIN_FILES` reads the same before and after once
+    the version number of every pinned Keel package is left out. So a package
+    added, removed, renamed or moved is a difference, and so is any other
+    line. A file that is new or gone has nothing to compare: False."""
+    if before is None or after is None:
+        return False
+
+    def without_versions(text: str) -> list[str]:
+        lines = []
+        for text_line in text.split("\n"):
+            m = _KEEL_PIN.fullmatch(text_line)
+            lines.append(f"{m.group(1)}*{m.group(2)}" if m else text_line)
+        return lines
+
+    return without_versions(before) == without_versions(after)
+
+
+def beyond_keel_update(commits) -> str | None:
+    """What takes these commits beyond a library update, in words, or None
+    when nothing does (DRE-14357). Every commit is read, not their sum, so a
+    change put in and taken out again still counts. No commits at all is never
+    an update: `None` is only for commits that were read."""
+    if not commits:
+        return "no commits to read"
+    for c in commits:
+        sha = c["sha"][:7]
+        if _normalized_bot_login(c.get("author") or "") != KEEL_UPDATES_BOT:
+            return f"{sha} isn't by {KEEL_UPDATES_BOT}[bot]"
+        for path in c["paths"]:
+            if path in KEEL_UPDATE_FILES:
+                continue
+            if path not in KEEL_PIN_FILES:
+                return f"{sha} changes {path}, which isn't part of an update"
+            before, after = c.get("pins", {}).get(path, (None, None))
+            if not only_keel_versions_differ(before, after):
+                return (f"{sha} changes more in {path} than the version "
+                        f"numbers of Keel's packages")
+    return None
 
 
 def is_onboard_routing_pr(head_ref: str | None,
@@ -1546,6 +1626,13 @@ def pr_commits(base: str, head: str):
             if (p.endswith(".py") or p in ONBOARD_ROUTING_PATHS)
             and classify_path(p) == "code"
         }
+        # Both versions of an app's package lists, for the library update's
+        # exemption alone (DRE-14357): `sources` decides what is code, and
+        # these never do.
+        pins = {
+            p: (_blob(f"{sha}^", p), _blob(sha, p))
+            for p in paths if p in KEEL_PIN_FILES
+        }
         claims = _git(
             "log", "-1",
             f"--format=%(trailers:key={TRAILER_KEY},valueonly)", sha,
@@ -1563,6 +1650,7 @@ def pr_commits(base: str, head: str):
             "author": author,
             "paths": paths,
             "sources": sources,
+            "pins": pins,
             "claims": [v.strip() for v in claims if v.strip()],
             "added": added,
         })
@@ -1672,6 +1760,19 @@ def main(argv: list[str]) -> int:
               f"generated manifests with no behaviour of their own to "
               f"RED-test")
         return 0
+    if is_keel_updates_pr(head_ref, opener):
+        beyond = beyond_keel_update(commits)
+        if beyond is None:
+            for c in commits:
+                print(line(c))
+            print(f"exempt: the library update — opened by "
+                  f"{KEEL_UPDATES_BOT}[bot] (GitHub-attested), on branch "
+                  f"{KEEL_UPDATES_BRANCH}, every commit authored by that bot "
+                  f"and changing only Keel's version numbers and the lists "
+                  f"that go with them; nothing to RED-test")
+            return 0
+        print(f"checked like any other: on {KEEL_UPDATES_BRANCH} only a "
+              f"library update needs no test first, and {beyond}")
     if is_onboard_routing_pr(head_ref, opener):
         # Not an exemption of the PR: only a routing path's mirror region or
         # console-fact entry leaves `code`, and everything else is judged
