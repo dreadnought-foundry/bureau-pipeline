@@ -460,6 +460,8 @@ _GENERATED_LITERALS = {
     "console/web/src/components/flyout/cardMeta.ts": (
         "const REPO_OWNERS: Record<string, string> = {",
         _TYPESCRIPT_REPO_ENTRY),
+    # The same generator's, read there at the same commit and proved there by
+    # the same command: one comment, this opening line, the entries, `}`.
     "console/backend/project_listing.py": (
         "LISTING_MARKS: dict[str, dict[str, str | None]] = {",
         _PROJECT_LISTING_ENTRY),
