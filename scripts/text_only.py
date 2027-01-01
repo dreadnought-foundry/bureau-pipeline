@@ -46,8 +46,8 @@ WHAT IS TEXT
     in an expression, on a link or a button, and in a part of the project's own are left in the
     program. New and deleted pages are ordinary changes.
   * A word list, when its keys and blanks are the same. A text that may be a setting has to stay
-    (`is_setting`). A setting of several words looks like any label, so it has no place in a word
-    list. Any other data file is an ordinary change, also one that lies beside the pages.
+    (`is_setting`). Keep settings out of a word list: it holds only texts for people. Any other data
+    file is an ordinary change, also one that lies beside the pages.
   * On a page, in a word list and in a What's new line, a text may change only when it holds letters,
     a writer's marks and blanks, before and after (`ONLY_WORDS`). None may be emptied or filled.
   * A test that comes along and only looks for words in the change's own texts (`only_looks`).
@@ -255,7 +255,9 @@ NOT_A_WRITERS = re.compile(
 )
 #: A word that begins with a mark, such as `@include`. Looked for in the whole line, since `LINKS`
 #: takes such a word out when it holds an `@`, a slash or a dot. An email address isn't one.
-MARKED_WORD = re.compile(r"(?<!\w)@|(?<!\S)[#$%+/=\\^:;.]+\w")
+#: Where a link leads may begin with one too, and is looked at by itself (`LINKS`).
+MARKED_WORD = re.compile(r"(?<![^\W_])@|(?<![#$%+/=\\^:;.])(?<![^\W_])[#$%+/=\\^:;.]+\w")
+LEADS = re.compile(r"(?<=\])\((?:[^()\s]|\([^()\s]*\))*\)|\bhttps?://[^\s()]+")
 #: Marks between which a site builder may run, hide or change what stands there. So do two lines of
 #: nothing but other marks (`more_than_words`).
 AROUND = (("<%", "%>"), ("<<", ">>"))
@@ -607,8 +609,8 @@ def is_words(key: str, sentences: frozenset[str] | None) -> bool:
 
 def is_setting(text: str) -> bool:
     """Whether a text of a word list may be a setting: one word that isn't written as a label is,
-    such as `strict`, `USD` or `newestFirst`, or letters that write a date. One of several words,
-    such as `name desc`, looks like any label, so the rule can't tell."""
+    such as `strict`, `USD` or `newestFirst`, or letters that write a date. Keep settings out of a
+    word list: it holds only texts for people."""
     words = BLANK.sub(" ", text).split()
     if DATE_LETTERS.search(text) or len(words) != 1:
         return DATE_LETTERS.search(text) is not None
@@ -1071,7 +1073,7 @@ def more_than_words(text: str) -> list[str]:
             not BEGINS.match(begins)
             or RUNS.match(begins)
             or NOT_A_WRITERS.search(after_start(words))
-            or MARKED_WORD.search(line)
+            or MARKED_WORD.search(LEADS.sub(" ", line))
         ):
             kept.append(line.strip())
             if not re.search(r"\w", line):
