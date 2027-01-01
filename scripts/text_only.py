@@ -45,8 +45,9 @@ WHAT IS TEXT
   * A page, when the program around its words is the same before and after (`skeleton`). The words
     in an expression, on a link or a button, and in a part of the project's own are left in the
     program. New and deleted pages are ordinary changes.
-  * A word list, when its keys and blanks are the same. Any other data file is an ordinary change,
-    also one that lies beside the pages.
+  * A word list, when its keys and blanks are the same. A text that may be a setting has to stay
+    (`is_setting`). A setting of several words looks like any label, so it has no place in a word
+    list. Any other data file is an ordinary change, also one that lies beside the pages.
   * On a page, in a word list and in a What's new line, a text may change only when it holds letters,
     a writer's marks and blanks, before and after (`ONLY_WORDS`). None may be emptied or filled.
   * A test that comes along and only looks for words in the change's own texts (`only_looks`).
@@ -230,6 +231,15 @@ LINKS = re.compile(
 ODD = re.compile(r"&#?\w+;\S*|~+[^~]*~+|(`+)[^`]*\1")
 #: The line over or under an example of code.
 FENCE = re.compile(r"(`{3,}|~{3,})")
+#: How an item of a list begins, and a line that no words go on from: a heading, a ruler, a row of a
+#: table, or where a link leads.
+ITEM = re.compile(r"( *(?:[-*+]|\d{1,9}[.)]))( +|$)")
+ACROSS = re.compile(r"\s*([-*_])(?:\s*\1){2,}\s*$")
+NO_ITEM = re.compile(r"\s*(?:-\s*$|(?!0*1[.)])\d+[.)])")
+BEGINS_PART = re.compile(
+    r"\s*(?:>|#{1,6}(?:\s|$)|(?:[-*+]|\d+[.)])(?:\s|$)|`{3}|~{3}|([-*_])(?:\s*\1){2,}\s*$)"
+)
+ENDS_WORDS = re.compile(r"#{1,6}(?:\s|$)|[:*_=\s-]+$|.*\||\[[^\]]*\]:")
 #: How a line of a document begins when it holds only words: quoted, in a list, a heading, a row.
 LINE_START = re.compile(r"(?:[ \t>|]|[-*+][ \t]|\d{1,3}[.)][ \t]|#{1,6}[ \t])*")
 #: What may come next: a letter, a writer's mark, or any sign that isn't ASCII, such as a picture.
@@ -243,6 +253,9 @@ RULER = re.compile(r"[ \t>|:*_=-]*")
 NOT_A_WRITERS = re.compile(
     r"[$%+/<=>@#\[\\\]^`{}~]|[.!?;](?=\w)|:(?![\s)*_\"'’”|]|$)|\S&|&\S|\(\(|\)\)|\|\|"
 )
+#: A word that begins with a mark, such as `@include`. Looked for in the whole line, since `LINKS`
+#: takes such a word out when it holds an `@`, a slash or a dot. An email address isn't one.
+MARKED_WORD = re.compile(r"(?<!\w)@|(?<!\S)[#$%+/=\\^:;.]+\w")
 #: Marks between which a site builder may run, hide or change what stands there. So do two lines of
 #: nothing but other marks (`more_than_words`).
 AROUND = (("<%", "%>"), ("<<", ">>"))
@@ -291,9 +304,10 @@ BLANK = re.compile(r"\{\w+\}")
 #: In some word lists an apostrophe makes a blank after it plain text, so that people see `{name}`.
 QUOTED_BLANK = re.compile(r"(?:'|&apos;)\{")
 BLANKS_AND_QUOTES = re.compile(r"\{\w+\}|'|&apos;")
-#: One word in small letters may be a setting, such as `strict`, and these letters write a date.
-NOT_A_LABEL = re.compile(
-    r"\s*[a-z]+(?:-[a-z]+)*\s*|(?s:.*)(?<!['’\w])(?:d{1,4}|E{1,5}|M{1,5}|y{1,4}|[Hhms]{1,2})\b(?s:.*)"
+#: These letters write a date. `y` is also a word in Spanish, so alone it counts only before a mark
+#: and at the end.
+DATE_LETTERS = re.compile(
+    r"(?<!['’\w])(?:d{1,4}|D{2,4}|E{1,5}|L{2,5}|M{1,5}|y{2,4}|Y{2,4}|[Hhms]{1,2}|y(?=\s*(?:[^\w\s{]|$)))\b"
 )
 #: Where a key's words part, and last words of keys that hold no words for people.
 KEY_WORDS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[_\-.]")
@@ -591,17 +605,30 @@ def is_words(key: str, sentences: frozenset[str] | None) -> bool:
     return KEY_WORDS.sub(" ", key).lower().split()[-1:] not in NO_WORDS
 
 
+def is_setting(text: str) -> bool:
+    """Whether a text of a word list may be a setting: one word that isn't written as a label is,
+    such as `strict`, `USD` or `newestFirst`, or letters that write a date. One of several words,
+    such as `name desc`, looks like any label, so the rule can't tell."""
+    words = BLANK.sub(" ", text).split()
+    if DATE_LETTERS.search(text) or len(words) != 1:
+        return DATE_LETTERS.search(text) is not None
+    word = re.sub(r"^\W+|\W+$", "", words[0])
+    if BLANK.search(text):  # `{count} cups` is no setting
+        return word[1:] != word[1:].lower()
+    return not (word[:1].isupper() and word[1:].islower())
+
+
 def same_but_words(before: str, after: str) -> bool:
     """Whether a text of a word list only changed its words. It held some before and after, and
     nothing else than words, blanks and a writer's marks (`ONLY_WORDS`), and neither looks like a
-    setting (`NOT_A_LABEL`). The blanks stay, with each apostrophe around them, and so does the
+    setting (`is_setting`). The blanks stay, with each apostrophe around them, and so does the
     space at its ends, where a program may join it."""
     both = (before, after)
     ends = [(one[: len(one) - len(one.lstrip())], one[len(one.rstrip()) :]) for one in both]
     blanks_in = [BLANKS_AND_QUOTES.findall(one) if BLANK.search(one) else [] for one in both]
     return (
         all(ONLY_WORDS.fullmatch(one) and has_words(one) for one in both)
-        and not any(QUOTED_BLANK.search(one) or NOT_A_LABEL.fullmatch(one) for one in both)
+        and not any(QUOTED_BLANK.search(one) or is_setting(one) for one in both)
         and ends[0] == ends[1]
         and blanks_in[0] == blanks_in[1]
     )
@@ -896,9 +923,11 @@ def blanks(text: str) -> list[str]:
 
 def nobody_sees(text: str) -> bool:
     """Whether a text holds a letter that isn't there to be seen, or that is drawn over another: it
-    can hide words, strike them out or turn them around. An accent is part of its letter."""
+    can hide words, strike them out or turn them around. An accent is part of its letter. So does a
+    line end that only some programs know."""
     return any(
-        one not in "\n\t\ufe0f" and unicodedata.category(one)[0] in "CM"
+        one not in "\n\t\ufe0f"
+        and (unicodedata.category(one)[0] in "CM" or unicodedata.category(one) in ("Zl", "Zp"))
         for one in unicodedata.normalize("NFC", html.unescape(text))
     )
 
@@ -918,32 +947,108 @@ def after_start(line: str) -> str:
     return LINE_START.sub("", line, count=1) if LINE_START.match(line) else line
 
 
+def opens(text: str) -> str:
+    """The fence that a line begins with, when it can open an example: after one of backticks no
+    other backtick may come."""
+    found = FENCE.match(text)
+    return found[1] if found and (found[1][0] == "~" or "`" not in text[found.end() :]) else ""
+
+
+def closes(text: str, fence: str) -> bool:
+    found = FENCE.fullmatch(text.strip())
+    return found is not None and found[1].startswith(fence)
+
+
+def between_fences(lines: list[str]) -> set[int]:
+    """The lines of examples between two fences, wherever in the line a fence begins. One that isn't
+    closed goes on to the end."""
+    code, fence = set(), ""
+    for here, line in enumerate(lines):
+        if fence:
+            code.add(here)
+            fence = "" if closes(line.lstrip(" \t>|"), fence) else fence
+        elif fence := opens(after_start(line)):
+            code.add(here)
+    return code
+
+
+def set_in(lines: list[str], *, lazy: bool) -> set[int]:
+    """The lines of examples by where they stand, as Markdown's own rules have it: set in by four
+    blanks or more, counted from the words of the list's item they belong to, or between two fences
+    that end with the item or the quote they stand in. What is quoted is read by itself. Words that
+    are set in right under a line of words only go on with it. With `lazy`, so do words that aren't
+    set in as the item above them is, or that no longer have the mark of the quote above them."""
+    code: set[int] = set()
+    items: list[int] = []  # where the words of each item around this line begin
+    quoted: dict[int, str] = {}
+    fence, fence_at, goes_on, of_quote = "", 0, False, False
+
+    def quote_ends() -> None:
+        if quoted:
+            places = list(quoted)
+            code.update(places[one] for one in set_in(list(quoted.values()), lazy=lazy))
+            quoted.clear()
+
+    for here, written in enumerate(lines):
+        line = written.expandtabs(4)
+        at_ = len(line) - len(line.lstrip())
+        if fence and (not line.strip() or at_ >= fence_at):
+            code.add(here)
+            fence = "" if at_ < fence_at + 4 and closes(line, fence) else fence
+            continue
+        fence = ""
+        above = lines[here - 1].strip() if here else ""
+        if not line.strip():
+            quote_ends()
+            if items and above and ITEM.fullmatch(f" {above.split()[-1]}"):
+                items.pop()  # an item without words ends at the first empty line
+            goes_on = of_quote = False
+            continue
+        held = [one for one in items if one <= at_]
+        deep = at_ >= (held[-1] if held else 0) + 4
+        left = (goes_on and len(held) < len(items)) or of_quote
+        if lazy and left and (deep or not BEGINS_PART.match(line)):
+            if of_quote:
+                quoted[here] = line.strip()
+            continue
+        if len(held) < len(items):
+            quote_ends()  # a quote ends with the item that it stands in
+        # Under words, a list begins only with its first number, and a lone `-` makes a heading.
+        under = goes_on or re.match(r".*\||\[[^\]]*\]:", above) is not None
+        under = under and len(held) == len(items) and not (lazy and of_quote)
+        under = under or (not lazy and above != "" and line.strip() == "-")
+        none = ACROSS.match(line) or (under and NO_ITEM.match(line))
+        items, of_quote = held, False
+        while not none and (item := ITEM.match(line)) and at_ < (items[-1] if items else 0) + 4:
+            far = len(item[2])
+            items.append(item.end(1) + (far if 0 < far < 5 and item.end() < len(line) else 1))
+            line = " " * items[-1] + line[items[-1] :]
+            at_, goes_on = len(line) - len(line.lstrip()), False
+        words = line.strip()
+        if at_ >= (items[-1] if items else 0) + 4:
+            code |= set() if goes_on else {here}
+        elif words.startswith(">"):
+            quoted[here] = re.sub(r"^\s*> ?", "", line)
+            goes_on, of_quote = False, re.match(r" {0,3}\S", quoted[here]) is not None
+            continue
+        elif fence := opens(words):
+            code.add(here)
+            fence_at, goes_on = items[-1] if items else 0, False
+        else:
+            goes_on = bool(words) and not ENDS_WORDS.match(words)
+        quote_ends()
+    quote_ends()
+    return code
+
+
 def without_code(text: str) -> tuple[str, list[str]]:
     """A Markdown document without its examples of code, and each of their lines. Somebody may run
-    an example, and some site builders do. One between two fences that isn't closed goes on to the
-    end. One that is only set in stands after an empty line, and not in a list."""
-    words, code, fence = [], [], ""
-    in_a_list, before, set_in = False, "", False
-    for line in text.split("\n"):
-        found = FENCE.match(after_start(line))
-        if line.strip():
-            deep = re.match(r" {4}| {0,3}\t", line) is not None
-            set_in = deep and not in_a_list and (set_in or not before.strip())
-            in_a_list = re.match(r"\s*(?:[-*+]|\d{1,3}[.)])\s", line) is not None or (
-                in_a_list and line[0] in " \t"
-            )
-        before = line
-        if not fence and not found:
-            words.append("" if set_in else line)
-            code += [line] if set_in and line.strip() else []
-            continue
-        words.append("")
-        code.append(line)
-        if not fence and found:
-            fence = found[1]
-        elif found and found[1].startswith(fence) and not after_start(line)[found.end() :].strip():
-            fence = ""
-    return "\n".join(words), code
+    an example, and some site builders do. They don't agree on where one begins, so a line that is
+    code in any of three ways to read it (`between_fences`, and `set_in` twice) is code."""
+    lines = text.split("\n")
+    code = between_fences(lines) | set_in(lines, lazy=False) | set_in(lines, lazy=True)
+    words = ["" if here in code else line for here, line in enumerate(lines)]
+    return "\n".join(words), [line for here, line in enumerate(lines) if here in code]
 
 
 def more_than_words(text: str) -> list[str]:
@@ -966,6 +1071,7 @@ def more_than_words(text: str) -> list[str]:
             not BEGINS.match(begins)
             or RUNS.match(begins)
             or NOT_A_WRITERS.search(after_start(words))
+            or MARKED_WORD.search(line)
         ):
             kept.append(line.strip())
             if not re.search(r"\w", line):
