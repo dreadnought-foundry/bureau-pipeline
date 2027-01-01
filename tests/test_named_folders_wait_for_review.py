@@ -707,6 +707,18 @@ class TheReviewerIsToldTest(unittest.TestCase):
                     self.assertNotIn("files-not-read: 3", short)
                     self.assertTrue(private_fix.is_short(short))
 
+    def test_a_short_comment_lets_through_what_the_full_review_would(self):
+        """The short comment keeps `serious:no`, so the looser word counts there too."""
+        for word, first, merges in (("no", NO_FAULT, True), ("no", ELSEWHERE, False),
+                                    ("yes", NO_FAULT, False)):
+            said = full(critic(f"REQUEST_CHANGES cause:defect serious:{word}"))
+            short = private_fix.shorten(said["body"], private_fix.PRIVATE,
+                                        "https://example.com/run")
+            for body in (said["body"], short):
+                with self.subTest(word, first=first, short=body is short):
+                    d = decide([{**said, "body": body}], stage=PRELAUNCH, review_first=first)
+                    self.assertEqual(d.action == "merge", merges, d.reason)
+
 
 class TheStandardSaysItTest(unittest.TestCase):
     def test_the_stage_standard_names_the_setting(self):
