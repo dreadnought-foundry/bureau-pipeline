@@ -1056,9 +1056,9 @@ def gh(*args: str) -> str:
     # (the PR-level backstops) or the caller has its own fallback
     # (agent_run_alive's receipt path). The card PR lookup and every write
     # use the LOUD helpers below instead (DRE-1254, DRE-2034).
-    return subprocess.run(  # nosec B603 B607
-        ["gh", *args], capture_output=True, text=True, check=False
-    ).stdout.strip()
+    # A question GitHub never answers ends at the shared limit and is an empty
+    # answer too, with a `gh-read:` line in the run log (DRE-14296).
+    return gh_read_retry.ask(args).stdout.strip()
 
 
 def _gh_as_reader(*args: str) -> str:
@@ -1084,9 +1084,8 @@ def _gh_as_reader(*args: str) -> str:
     read_token = os.environ.get("GH_READ_TOKEN")
     if not read_token:
         return gh(*args)
-    return subprocess.run(  # nosec B603 B607
-        ["gh", *args], capture_output=True, text=True, check=False,
-        env={**os.environ, "GH_TOKEN": read_token} if read_token else None,
+    return gh_read_retry.ask(
+        args, env={**os.environ, "GH_TOKEN": read_token},
     ).stdout.strip()
 
 
@@ -1369,8 +1368,11 @@ GH_READ_BACKOFF_SECONDS = gh_read_retry.BACKOFF_SECONDS
 #: today's loud, fast, correctly-filed failure into a hung one that never
 #: prints its ledger, which is strictly worse than what DRE-4109 set out to
 #: fix. Six retries is the worst case this sweep will wait for — about three
-#: minutes, leaving seven — and it is spent only by refusals: a sweep of clean
-#: reads spends none, and six separate one-blip reads all get their retry.
+#: minutes, leaving seven — and it is spent only by refusals and by questions
+#: that ran out of time (DRE-14296): a sweep of clean reads spends none, and six
+#: separate one-blip reads all get their retry. An unanswered question costs its
+#: limit as well as the wait, so two of them, each unanswered on all three
+#: attempts, spend this budget and about eight minutes.
 #: Past it, gh_read behaves exactly as it did before this card. (DRE-1921:
 #: re-running against an exhausted limit cannot succeed and deepens it.)
 GH_READ_RETRY_BUDGET = 6
@@ -1394,7 +1396,8 @@ def gh_read(*args: str) -> str:
     """Run a read-path gh command LOUDLY: raise ReconcileReadError on rc!=0
     (its `ReconcileRateLimited` subclass when the refusal is GitHub's
     rate-limit wording, DRE-4214), after retrying a brief rate-limit refusal
-    a couple of times.
+    a couple of times. A question GitHub never answers ends at
+    gh_read_retry's limit and is retried on the same budget (DRE-14296).
 
     Origin (2026-06-28, twice live / DRE-2034): the silent gh() helper
     discarded exit code and stderr, so a 403/rate-limit on the PR lookup
@@ -1449,9 +1452,9 @@ def gh_read(*args: str) -> str:
             # Say it once per read, so nobody reads the missing retry line as
             # the retry having silently stopped working.
             print(
-                f"gh-read: this sweep's retry budget of {GH_READ_RETRY_BUDGET} "
-                f"is spent — `gh {' '.join(args)}` was refused for rate limit "
-                "and is NOT being retried; the bucket is empty, not blipping"
+                f"{gh_read_retry.LOG_PREFIX} this sweep's retry budget of "
+                f"{GH_READ_RETRY_BUDGET} is spent — `gh {' '.join(args)}` got no "
+                "answer and is NOT being retried; this is not a blip"
             )
             return False
         _gh_read_retries_spent += 1
@@ -1562,10 +1565,7 @@ def _actions_read(args: tuple[str, ...]) -> tuple[str | None, str | None]:
     dispatch_token = os.environ.get("GH_DISPATCH_TOKEN")
     if not dispatch_token:
         return gh(*args), None
-    p = subprocess.run(  # nosec B603 B607 — fixed-arg gh call, shell=False
-        ["gh", *args], capture_output=True, text=True, check=False,
-        env={**os.environ, "GH_TOKEN": dispatch_token},
-    )
+    p = gh_read_retry.ask(args, env={**os.environ, "GH_TOKEN": dispatch_token})
     if p.returncode != 0:
         return None, f"rc={p.returncode}: {p.stderr.strip()[:400]}"
     return p.stdout.strip(), None
@@ -22209,10 +22209,8 @@ def _check_run_annotations(job_id, step: str = "runner-lost",
     """
     args = ("api", f"repos/{REPO}/check-runs/{job_id}/annotations?per_page=100")
     read_token = os.environ.get("GH_READ_TOKEN")
-    p = subprocess.run(  # nosec B603 B607 — fixed-arg gh call, shell=False
-        ["gh", *args], capture_output=True, text=True, check=False,
-        env={**os.environ, "GH_TOKEN": read_token} if read_token else None,
-    )
+    p = gh_read_retry.ask(
+        args, env={**os.environ, "GH_TOKEN": read_token} if read_token else None)
     if p.returncode != 0:
         _degrade(step, f"job {job_id}'s annotations",
                  f"rc={p.returncode}: {p.stderr.strip()[:400]}", then=then)
@@ -22422,7 +22420,7 @@ def _runner_lost_branch() -> str | None:
             asked = (seconds, left)
             break
         waits.append(seconds)
-        print(f"gh-read: GitHub refused the runner-lost step's read of {what} "
+        print(f"{gh_read_retry.LOG_PREFIX} GitHub refused the runner-lost step's read of {what} "
               f"for rate limit — waiting {seconds} s and asking again (wait "
               f"{len(waits)} of {RUNNER_LOST_RATE_LIMIT_WAITS}, {sum(waits)} s "
               f"of its {budget} s)")
