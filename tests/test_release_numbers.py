@@ -404,6 +404,44 @@ def test_a_folder_where_the_file_should_be_is_unreadable(tmp_path):
     assert numbers == {} and why
 
 
+@pytest.mark.parametrize("reader, name", [("read_numbers", "numbers.json"),
+                                          ("read_summary", "summary.md")])
+def test_a_pipe_where_a_file_should_be_is_never_waited_for(tmp_path, reader,
+                                                           name):
+    """In a process of its own with a time limit: a pipe nobody writes to
+    would hold a plain read until the job's own limit."""
+    os.mkfifo(tmp_path / name)
+    said = subprocess.run(
+        [sys.executable, "-c",
+         "import sys, pathlib; sys.path.insert(0, sys.argv[1]); "
+         "import release_slack; "
+         f"print(release_slack.{reader}(pathlib.Path(sys.argv[2]))[1])",
+         str(ROOT / "scripts"), str(tmp_path / name)],
+        capture_output=True, text=True, timeout=20)
+    assert said.stdout.strip() == "not an ordinary file", said.stderr
+
+
+def test_only_a_small_file_of_numbers_is_read(tmp_path):
+    path = tmp_path / "numbers.json"
+    text = json.dumps(NUMBERS)
+    most = release_slack.MOST_NUMBERS
+    path.write_text(text + " " * (most - len(text)))
+    assert release_slack.read_numbers(path) == (NUMBERS, "")
+    path.write_text(text + " " * (most - len(text) + 1))
+    assert release_slack.read_numbers(path) == (
+        {}, f"longer than {most:,} characters")
+
+
+def test_only_a_summary_a_page_can_hold_is_read(tmp_path):
+    path = tmp_path / "summary.md"
+    most = release_slack.MOST_SUMMARY_FILE
+    path.write_text("x" * most)
+    assert release_slack.read_summary(path) == ("x" * most, "")
+    path.write_text("x" * (most + 1))
+    assert release_slack.read_summary(path) == (
+        None, f"longer than {most:,} characters")
+
+
 @pytest.mark.parametrize("version", [
     "", " ", "v1.5", "1", "1.", ".5", "1..5", "1.5-beta", "1.5\n", "١.٥",
     "<!channel>", "1.5 (build 9)", "local copy", "1.2.3.4", "1234567.0",
