@@ -32,9 +32,10 @@ read. A result file is read whole or not at all: one scenario that breaks the
 contract makes the file unreadable, because the rest of it then says nothing
 that can be relied on.
 
-Text from the result file is data. Every cell is flattened to one line, its
-verdict markers are replaced (the merge gate reads those out of comments), and
-it is cut at `CELL_LIMIT` characters.
+Text from the result file is data. Every cell loses each `@` (GitHub notifies
+the person behind an `@name`), is flattened to one line, its verdict markers are
+replaced (the merge gate reads those out of comments), and it is cut at
+`CELL_LIMIT` characters.
 
 Usage:
     scenario_record.py write --card DRE-N --repo SLUG --pr N --head SHA [--content ID]
@@ -101,9 +102,10 @@ def repo_map() -> dict:
 # -- text -------------------------------------------------------------------
 
 def clean(text) -> str:
-    """`text` as one line that carries no verdict marker, cut at `CELL_LIMIT`.
-    Flattened first, so a marker split over two lines is still found."""
-    said = _MARKERS.sub(MARKER_REPLACED, " ".join(str(text).split()))
+    """`text` as one line that carries no `@` and no verdict marker, cut at
+    `CELL_LIMIT`. The `@` goes first and the line is flattened next, so a marker
+    split by either is still found."""
+    said = _MARKERS.sub(MARKER_REPLACED, " ".join(str(text).replace("@", "").split()))
     return said if len(said) <= CELL_LIMIT else said[:CELL_LIMIT - 1] + "…"
 
 
