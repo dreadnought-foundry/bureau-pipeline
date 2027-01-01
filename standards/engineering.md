@@ -39,10 +39,13 @@ is the floor. Every rule here exists because its violation shipped a bug.
   floor it started under — one test commit strictly before the first code
   commit — until it merges the default branch in or rebases. Docs-only and
   ops-only commits are not code commits and need nothing, and neither is a
-  `.py` change that is docstrings alone, nor one confined to a
-  GENERATED region — every differing line strictly between a `BEGIN generated`
-  and an `END generated` marker, markers untouched (DRE-3896). That last one is
-  safe only because the region's content is proved elsewhere: `python3
+  `.py` change that is docstrings alone, nor one confined to the entries of a
+  GENERATED list — a file holds one region, between its one `BEGIN generated`
+  and its one `END generated` marker line, and only the entry lines of the list
+  a generator writes there may differ. The markers, the list's opening line, its
+  closing brace and every comment in the region are compared line for line
+  (DRE-3896, DRE-15530). That last one is safe only because the region's
+  content is proved elsewhere: `python3
   scripts/sync_fallback_map.py --check` goes red in CI when a generated region
   does not match its canonical render, so code cannot hide in one. The proof is
   the condition, not a claim about it — the exemption applies **only to the

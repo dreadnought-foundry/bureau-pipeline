@@ -426,6 +426,23 @@ _GENERATED_LITERALS = {
     "scripts/validate_card.py": (
         "_FALLBACK_REPO_MAP = {", _PYTHON_REPO_ENTRY),
     # agent-bureau's mirrors, as its `scripts/sync_repo_mirrors.py` writes them.
+    # Read there at 0bd73039 on January 1, 2027. Each file has one such region,
+    # and between its two marker lines stand one comment, the opening line
+    # below, the entries and a bare `}`, such as:
+    #
+    #     // BEGIN generated repo mirror — DO NOT EDIT BY HAND.
+    #     // Generated from config/repo-map.json — run `make sync-mirrors` …
+    #     const REPO_OWNERS: Record<string, string> = {
+    #       'agent-bureau': 'dreadnought-foundry/agent-bureau',
+    #     }
+    #     // END generated repo mirror
+    #
+    # Nothing here reads those files again. agent-bureau's lint job does, on
+    # every pull request: `make sync-mirrors CHECK=1` compares the whole region
+    # with what its generator writes, so a formatter that turns `}` into `};`
+    # fails there. Only a change to that generator can move the shape, and then
+    # the same change is due here. Until it is made, a new project's lists are
+    # code.
     "console/backend/sources.py": ("REPOS = {", _PYTHON_REPO_ENTRY),
     "cloud/relay-gh/normalize.py": ("REPOS = {", _PYTHON_REPO_ENTRY),
     "demo/demo_library.py": ("VALID_SLUGS = {", _PYTHON_SLUG_ENTRY),
@@ -1262,7 +1279,7 @@ def is_routing_entry_removal(
     A removal from `before` to `after` is an addition from `after` to
     `before`, so this is that rule read backwards, with all of its exactness:
     one entry, in the shape the step writes, from exactly that literal, and
-    no other line changed. In `sources.py` the repo-mirror regions are
+    no other line changed. In `sources.py` the one repo-mirror region is
     likewise left for `is_routing_mirror_change` to prove. `org-tenants.json`
     is never relieved here (DRE-8249): retirement leaves the org's entry in
     place, so a removal there is code. Nor is `agent-log-repo-ids.json`
