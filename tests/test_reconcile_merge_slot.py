@@ -52,6 +52,7 @@ os.environ.setdefault("GH_TOKEN", "ghs_app")
 
 import merge_slot  # noqa: E402
 import reconcile  # noqa: E402
+import test_merge_slot as slot_tests  # noqa: E402
 import test_reconcile_stale_merge_ref as stale  # noqa: E402
 
 REPO = "dreadnought-foundry/agent-bureau"
@@ -278,6 +279,16 @@ def test_a_free_slot_goes_to_the_longest_waiting_pull_request_only(switch_on, ca
     assert "holder=none" in line and "2 waiting" in line and "#245" in line, line
 
 
+def test_one_that_waited_for_its_review_keeps_its_turn(switch_on):
+    """DRE-14311: it gave the slot back so that a review isn't cut off."""
+    waiting = _waiting(HEAD_245, AT_1000, holder="review")
+    fake = _hand(Fake(prs=[
+        _pr(245, HEAD_245, comments=[waiting]),
+        _pr(246, HEAD_246, comments=[_waiting(HEAD_246, AT_1005)]),
+    ]))
+    assert fake.dispatched == [245]
+
+
 def test_a_red_main_repair_goes_first(switch_on):
     """ACCEPTANCE: `repair/` #250, waiting since 10:20, goes before `agent/`
     #245, waiting since 10:00."""
@@ -392,6 +403,28 @@ def test_a_stale_holder_hands_the_slot_on_as_a_free_one_does(switch_on, capsys):
     assert "#301" in line and "stale" in line, line
 
 
+@pytest.mark.parametrize("draft, sent, says", [
+    (True, [245], "stale (holder-draft)"), (False, [301], "fresh")])
+def test_a_holder_that_is_a_draft_hands_the_slot_on(switch_on, capsys, monkeypatch,
+                                                    draft, sent, says):
+    """DRE-14186: the holder's line is the one `merge_slot.py` itself prints for it.
+    The same holder, not a draft, keeps the slot and is sent back as before."""
+    github = slot_tests.FakeGitHub()
+    github.put(7, slot_tests.held(301, head=OLD_HEAD))
+    github.pull(301, head=OLD_HEAD, draft=draft)
+    monkeypatch.setattr(slot_tests, "REPO", REPO)
+    monkeypatch.setattr(merge_slot, "_run_gh", github)
+    monkeypatch.setattr(merge_slot, "_now", lambda: slot_tests.NOW)
+    assert merge_slot.main(["holder", "--repo", REPO]) == 0
+    printed = capsys.readouterr().out
+
+    fake = _hand(Fake(holder=printed, prs=_three_waiting(),
+                      holder_pr=_pr(301, OLD_HEAD, draft=draft)))
+    assert fake.dispatched == sent
+    line = _summary(capsys.readouterr().out)
+    assert "#301" in line and says in line, line
+
+
 def test_a_failed_dispatch_posts_nothing_and_is_recorded(switch_on):
     fake = _hand(Fake(prs=_three_waiting(), dispatch_rc=1))
     assert fake.notes == []
@@ -495,7 +528,43 @@ def test_an_unreadable_holder_dispatches_nothing_and_says_so(switch_on, capsys):
 def test_a_holder_read_that_crashes_reads_as_unreadable(switch_on, capsys):
     fake = _hand(Fake(holder=None, prs=_three_waiting()))
     assert fake.dispatched == []
-    assert "holder=unreadable" in _summary(capsys.readouterr().out)
+    line = _summary(capsys.readouterr().out)
+    assert "holder=unreadable (the slot script ended with exit 1)" in line
+    assert "boom" not in line, "what the script wrote is never repeated"
+
+
+def test_a_holder_read_that_takes_too_long_is_named(switch_on, capsys):
+    class Slow(Fake):
+        def __call__(self, argv, **kwargs):
+            if any(str(a).endswith("merge_slot.py") for a in argv):
+                raise reconcile.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return super().__call__(argv, **kwargs)
+    fake = _hand(Slow(prs=_three_waiting()))
+    assert fake.dispatched == []
+    assert ("holder=unreadable (the slot script did not finish: TimeoutExpired)"
+            in _summary(capsys.readouterr().out))
+
+
+@pytest.mark.parametrize("message, times, sent, says", [
+    (slot_tests.free(301), 1, [245], "holder=none"),
+    (slot_tests.free(301), 99, [], "failed (HTTP 502)"),
+    ("merge-slot something else", 0, [], "the record at generation 7 is unreadable"),
+], ids=["fails once", "keeps failing", "a record nobody can parse"])
+def test_a_failed_slot_read_is_tried_again_in_the_same_pass(
+        switch_on, capsys, monkeypatch, message, times, sent, says):
+    """The holder's line is the one `merge_slot.py` itself prints for it."""
+    github = slot_tests.FailsFirst("matching-refs", times)
+    github.put(7, message)
+    monkeypatch.setattr(slot_tests, "REPO", REPO)
+    monkeypatch.setattr(merge_slot, "_run_gh", github)
+    monkeypatch.setattr(merge_slot, "_sleep", lambda _s: None, raising=False)
+    assert merge_slot.main(["holder", "--repo", REPO]) == 0
+    printed = capsys.readouterr().out
+
+    fake = _hand(Fake(holder=printed, prs=_three_waiting()))
+    assert fake.dispatched == sent
+    line = _summary(capsys.readouterr().out)
+    assert says in line, line
 
 
 @pytest.mark.parametrize("doc", [None, {"recheck_new_tests": True},

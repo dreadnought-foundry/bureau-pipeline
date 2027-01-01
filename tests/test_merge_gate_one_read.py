@@ -186,6 +186,8 @@ if args[0] == "api":
     if "/compare/" in path:
         emit(fx.get("compare", {"status": "ahead", "files": [{"filename": "a.py"}],
                                 "commits": [{"sha": fx["view"]["headRefOid"]}]}))
+    if "/actions/workflows/" in path:  # DRE-14311: no review is waiting or running
+        emit({"total_count": 0, "workflow_runs": []})
     if "actions/runs" in path:
         if fx.get("workflow_runs") == "unreadable":
             fail("HTTP 502")

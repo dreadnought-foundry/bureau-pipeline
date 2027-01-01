@@ -56,6 +56,10 @@
 #      guarded write failed still uploads its ledger (`if: always()`), so the
 #      summary reports it; `fail-fast: false` so one owner's failure cannot
 #      stop the other owners' legs.
+#
+# The job and step Nightly Watch looks for in each scheduled run (DRE-15168):
+# a green run that skipped it raises an alert. Rename either and rename it here.
+# nightly-main-work: keep / Run the lanes over this owner's leg
 name: Hygiene
 
 on:

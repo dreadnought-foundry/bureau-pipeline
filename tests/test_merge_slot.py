@@ -27,6 +27,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import gate_note  # noqa: E402
 import merge_slot  # noqa: E402
 
 REPO = "acme/widget"
@@ -79,9 +80,10 @@ class FakeGitHub:
         self.refs[f"{PREFIX}{generation}"] = tag_sha
         return tag_sha
 
-    def pull(self, number, head=H, state="open", merged=False):
+    def pull(self, number, head=H, state="open", merged=False, draft=False):
         self.pulls[number] = {"number": number, "state": state,
-                              "merged": merged, "head": {"sha": head}}
+                              "merged": merged, "draft": draft,
+                              "head": {"sha": head}}
 
     def commit(self, sha, *parents):
         self.commits[sha] = {"sha": sha,
@@ -173,6 +175,7 @@ def gh(monkeypatch):
     fake = FakeGitHub()
     monkeypatch.setattr(merge_slot, "_run_gh", fake)
     monkeypatch.setattr(merge_slot, "_now", lambda: NOW)
+    monkeypatch.setattr(merge_slot, "_sleep", lambda _s: None, raising=False)
     return fake
 
 
@@ -488,6 +491,7 @@ class TestStaleness:
     @pytest.mark.parametrize("setup, because", [
         (lambda gh: gh.pull(300, state="closed"), "holder-closed"),
         (lambda gh: gh.pull(300, state="closed", merged=True), "holder-merged"),
+        (lambda gh: gh.pull(300, draft=True), "holder-draft"),
         (lambda gh: gh.pull(300), "claim-expired"),
         (lambda gh: (gh.pull(300, head=H2), gh.commit(H2, OTHER, MAIN)),
          "holder-head-moved"),
@@ -505,6 +509,41 @@ class TestStaleness:
         assert answer["because"] == because
         assert gh.writes("DELETE") == []
         assert merge_slot.parse_record(gh.record_at(8))["pr"] == 245
+
+    @pytest.mark.parametrize("pull, because", [
+        ({"state": "open", "draft": True}, "holder-draft"),
+        ({"state": "open", "draft": False}, None),
+        ({"state": "open"}, None),
+        ({"state": "closed", "draft": True}, "holder-closed"),
+        ({"state": "closed", "draft": True, "merged": True}, "holder-merged"),
+    ])
+    def test_only_an_open_draft_is_a_draft(self, pull, because):
+        """DRE-14186. A closed or merged one keeps the reason it had, and one that
+        isn't a draft keeps the slot."""
+        record = merge_slot.parse_record(held(300))
+        assert merge_slot.stale_reason(
+            record, {**pull, "head": {"sha": H}}, NOW, None) == because
+
+    def test_a_draft_that_is_ready_again_claims_like_any_other(self, gh):
+        """DRE-14186: it waits while the next one holds the slot, and gets it after."""
+        gh.put(7, held(300))
+        gh.pull(300, draft=True)
+        gh.pull(245, head=NEW)
+        assert claim(245, head=NEW)["because"] == "holder-draft"
+
+        gh.pull(300)
+        assert claim(300) == {"slot": "held", "holder": "245"}
+        release(245)
+        answer = claim(300)
+        assert answer["slot"] == "claimed"
+        assert "broke" not in answer
+
+    def test_a_draft_that_is_ready_again_before_anyone_asked_still_holds(self, gh):
+        gh.put(7, held(300))
+        gh.pull(300, draft=True)
+        gh.pull(300)
+        assert claim(245, head=NEW) == {"slot": "held", "holder": "300"}
+        assert gh.writes() == []
 
     def test_exactly_the_ttl_is_not_stale(self, gh):
         gh.put(7, held(300, claimed="2026-12-14T10:00:00Z"))
@@ -642,9 +681,134 @@ class TestHolder:
     def test_no_slot(self, gh):
         assert run("holder", "--repo", REPO) == {"holder": "none"}
 
-    def test_an_unreadable_record(self, gh):
+    def test_an_unreadable_record(self, gh, pauses):
         gh.put(6, "merge-slot something else")
         assert run("holder", "--repo", REPO)["holder"] == "unreadable"
+
+
+class FailsFirst(FakeGitHub):
+    """A read of a path that holds `part` fails `times` times, then works."""
+
+    said = "gh: Bad Gateway for ghs_madeUpToken (HTTP 502)"
+
+    def __init__(self, part, times):
+        super().__init__()
+        self.part, self.left = part, times
+
+    def __call__(self, args):
+        if self.left and self.part in " ".join(args):
+            self.left -= 1
+            self.calls.append(("GET", args[-1], {}))
+            return 1, "", self.said
+        return super().__call__(args)
+
+
+@pytest.fixture
+def pauses(monkeypatch):
+    made = []
+    monkeypatch.setattr(merge_slot, "_sleep", made.append, raising=False)
+    return made
+
+
+class TestHolderReadAgain:
+    """One failed read must not leave the free slot with nobody."""
+
+    def fake(self, monkeypatch, part, times):
+        gh = FailsFirst(part, times)
+        monkeypatch.setattr(merge_slot, "_run_gh", gh)
+        monkeypatch.setattr(merge_slot, "_now", lambda: NOW)
+        return gh
+
+    @pytest.mark.parametrize("part", ["matching-refs", "git/tags/"])
+    @pytest.mark.parametrize("times", [1, 2])
+    def test_a_read_that_works_again_gives_the_normal_answer(
+            self, monkeypatch, pauses, part, times):
+        gh = self.fake(monkeypatch, part, times)
+        gh.put(6, free(245))
+        assert run("holder", "--repo", REPO) == {"holder": "none"}
+        assert len(pauses) == times
+        assert gh.writes() == []
+
+    @pytest.mark.parametrize("part", ["matching-refs", "git/tags/"])
+    def test_a_read_that_keeps_failing_stops_after_three_tries(
+            self, monkeypatch, pauses, part):
+        gh = self.fake(monkeypatch, part, 99)
+        gh.put(6, free(245))
+        answer = run("holder", "--repo", REPO)
+        assert set(answer) == {"holder", "reason"}
+        assert answer["holder"] == "unreadable"
+        assert part in answer["reason"] and "HTTP 502" in answer["reason"]
+        assert "ghs_" not in answer["reason"], "what gh wrote is never repeated"
+        assert len([c for c in gh.calls if part in c[1]]) == 3
+        assert len(pauses) == 2 and sum(pauses) <= 10
+        assert gh.writes() == []
+
+    @pytest.mark.parametrize("said, status", [
+        ("gh: API rate limit exceeded for installation ID 12345 (HTTP 403)", 403),
+        ("gh: You have exceeded a secondary rate limit (HTTP 403)", 403),
+        ("gh: Too Many Requests (HTTP 429)", 429),
+    ])
+    def test_a_used_up_allowance_is_named_and_not_asked_again(
+            self, monkeypatch, pauses, said, status):
+        """Two seconds don't fill it, and each try would spend more of it."""
+        gh = self.fake(monkeypatch, "matching-refs", 99)
+        gh.said = said
+        reason = run("holder", "--repo", REPO)["reason"]
+        assert reason.endswith(
+            f"failed (HTTP {status}): GitHub's request allowance is used up")
+        assert "12345" not in reason
+        assert len(gh.calls) == 1 and pauses == []
+
+    def test_a_refused_permission_is_not_called_a_used_up_allowance(
+            self, monkeypatch, pauses):
+        gh = self.fake(monkeypatch, "matching-refs", 99)
+        gh.said = "gh: Resource not accessible by integration (HTTP 403)"
+        assert run("holder", "--repo", REPO)["reason"].endswith("failed (HTTP 403)")
+
+    def test_a_used_up_allowance_on_the_holders_pull_request(self, monkeypatch, pauses):
+        gh = self.fake(monkeypatch, "/pulls/", 99)
+        gh.said = "gh: API rate limit exceeded (HTTP 403)"
+        gh.put(6, held(245))
+        answer = run("holder", "--repo", REPO)
+        assert answer["holder"] == "245"
+        assert answer["staleness"].startswith("unreadable: ")
+        assert answer["staleness"].endswith("GitHub's request allowance is used up")
+        assert pauses == []
+
+    def test_a_used_up_allowance_changes_no_word_of_a_claim(self, monkeypatch, pauses):
+        gh = self.fake(monkeypatch, "matching-refs", 99)
+        gh.said = "gh: API rate limit exceeded (HTTP 403)"
+        answer = claim(301)
+        assert answer["slot"] == "unreadable"
+        assert answer["reason"].endswith("failed (HTTP 403)")
+        assert gh.writes() == []
+
+    def test_a_record_nobody_can_parse_is_named(self, gh, pauses):
+        gh.put(6, "merge-slot something else")
+        assert run("holder", "--repo", REPO) == {
+            "holder": "unreadable",
+            "reason": "the record at generation 6 is unreadable"}
+        assert len(pauses) == 2
+
+    def test_the_holders_pull_request_is_read_again_too(self, monkeypatch, pauses):
+        gh = self.fake(monkeypatch, "/pulls/", 1)
+        gh.put(6, held(245))
+        gh.pull(245, state="closed")
+        assert run("holder", "--repo", REPO)["stale"] == "holder-closed"
+        assert len(pauses) == 1
+
+    def test_a_good_read_waits_for_nothing(self, gh, pauses):
+        gh.put(6, free(245))
+        assert run("holder", "--repo", REPO) == {"holder": "none"}
+        assert pauses == [] and len(gh.calls) == 2
+
+    def test_claim_and_release_read_once_as_before(self, monkeypatch, pauses):
+        for command in (lambda: claim(301), lambda: release(245)):
+            gh = self.fake(monkeypatch, "matching-refs", 1)
+            gh.put(6, held(245))
+            assert command()["slot"] == "unreadable"
+            assert len(gh.calls) == 1 and gh.writes() == []
+        assert pauses == []
 
 
 class TestReadFailures:
@@ -744,6 +908,47 @@ class TestWaitingNote:
             "be read after the slot was claimed")
         assert line == merge_slot.waiting_note(H, None)
 
+    def test_a_review_goes_first(self):
+        """DRE-14311: the slot was given back for a review, and `main` was read."""
+        line = _one_line("waiting-note", "--head", H, "--holder", "review")
+        assert line == (
+            f"⏳ Merge gate: waiting for a review @{H} — a review of this "
+            "pull request goes first")
+        assert line == merge_slot.waiting_note(H, "review")
+        assert merge_slot.waiting_head(line) == H
+
+    @pytest.mark.parametrize("other", [245, None], ids=["held", "main_unreadable"])
+    @pytest.mark.parametrize("review_first", [True, False], ids=["review_first", "review_last"])
+    def test_the_review_s_note_and_the_slot_s_note_leave_each_other_alone(
+            self, other, review_first):
+        """`gate_note` keeps the first comment that opens with a note's marker
+        and deletes the others, so neither marker may match the other's note."""
+        class Comments:
+            def __init__(self):
+                self.rows, self.deleted = [], []
+
+            def list_comments(self):
+                return list(self.rows)
+
+            def create_comment(self, body):
+                self.rows.append({"id": len(self.rows) + 1, "body": body,
+                                  "user": {"login": "qa-bot"}})
+                return self.rows[-1]
+
+            def delete_comment(self, ident):
+                self.deleted.append(ident)
+
+        review, slot = merge_slot.waiting_note(H, "review"), merge_slot.waiting_note(H, other)
+        pair = [(review, review), (merge_slot.waiting_marker(H), slot)]
+        if not review_first:
+            pair.reverse()
+        comments = Comments()
+        said = [gate_note.post_once(comments, marker, note, "qa-bot", log=lambda _line: None)
+                for marker, note in pair * 2]
+        assert [one["action"] for one in said] == ["posted", "posted", "standing", "standing"]
+        assert [row["body"] for row in comments.rows] == [note for _marker, note in pair]
+        assert comments.deleted == []
+
     def test_the_marker_is_the_opener_up_to_the_head(self):
         assert merge_slot.WAITING_OPENER == (
             "⏳ Merge gate: waiting for the merge slot @")
@@ -758,6 +963,9 @@ class TestWaitingNote:
     @pytest.mark.parametrize("line", [
         f"⏳ Merge gate: waiting for the merge slot @{H[:7]} — held by #245",
         f"⏳ Merge gate: waiting for human merge @{H}",
+        f"⏳ Merge gate: waiting for a review @{H[:7]} — a review goes first",
+        f"⏳ Merge gate: waiting for a review @{H}ff — a review goes first",
+        f"The gate said ⏳ Merge gate: waiting for a review @{H}",
         f"♻️ Merge gate: refreshed @{H}",
         f"The gate said ⏳ Merge gate: waiting for the merge slot @{H} — "
         "held by #245",

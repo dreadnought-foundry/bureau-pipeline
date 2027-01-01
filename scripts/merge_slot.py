@@ -42,8 +42,10 @@ CLI — each command prints `key=value` lines and exits 0 on every answer
     holder --repo R
         holder=<N> head= claimed= generation= [stale=<why>]
         holder=<N> head= claimed= generation= staleness=unreadable: <why>
-        holder=none | holder=unreadable
-    waiting-note --head SHA --holder <M|none>
+        holder=none | holder=unreadable reason=<why>
+        A read that fails is tried `HOLDER_TRIES` times before either answer
+        says so (DRE-15269); this command writes nothing.
+    waiting-note --head SHA --holder <M|none|review>
     merged-prs --compare-file FILE          prs=<N>,<M>
     clash --repo R --pr N --head SHA --check-runs-file F
           --workflow-runs-file F --review-workflows PATHS
@@ -60,16 +62,23 @@ import json
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import gh_read_retry  # noqa: E402 — the one classifier of a rate-limit refusal
 import set_landing  # noqa: E402 — a set's own merge, read as its members
 
 SLOT_REF_PREFIX = "refs/bureau/merge-slot/"
 SLOT_TTL_MINUTES = 120
+#: `holder` is read by the sweep that hands a free slot on, and a pass that
+#: can't read it hands it to nobody. So its reads are tried this often, this
+#: many seconds apart (DRE-15269). `claim` and `release` read once.
+HOLDER_TRIES = 3
+HOLDER_PAUSE_SECONDS = 2
 
 #: A `claim` that answered `slot=claimed` at generation g deletes up to
 #: `PRUNE_MAX` refs numbered g - `PRUNE_DISTANCE` or below. A pruned number is
@@ -80,7 +89,13 @@ PRUNE_MAX = 10
 
 #: The opener of the gate's waiting note, up to the head it names.
 WAITING_OPENER = "⏳ Merge gate: waiting for the merge slot @"
+#: The opener of the one it posts when a review goes first (DRE-14311). Its own,
+#: because `gate_note` posts nothing where a comment opens with the note's marker
+#: already, and deletes any second one that does.
+REVIEW_OPENER = "⏳ Merge gate: waiting for a review @"
 _MAIN_UNREADABLE = "main could not be read after the slot was claimed"
+#: The `holder` of a slot given back so that a review isn't cut off (DRE-14311).
+REVIEW = "review"
 
 _GENERATION = re.compile(r"[1-9][0-9]*")
 _TIME = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
@@ -89,7 +104,8 @@ _HELD = re.compile(
     rf"merge-slot pr=([1-9][0-9]*) head=([0-9a-f]{{40}}) claimed=({_TIME})")
 _FREE = re.compile(rf"merge-slot free after=([1-9][0-9]*) released=({_TIME})")
 _SHA = re.compile(r"[0-9a-f]{40}")
-_WAITING = re.compile(re.escape(WAITING_OPENER) + r"([0-9a-f]{40})(?![0-9A-Za-z])")
+_WAITING = re.compile(
+    rf"(?:{re.escape(WAITING_OPENER)}|{re.escape(REVIEW_OPENER)})([0-9a-f]{{40}})(?![0-9A-Za-z])")
 _MERGE_PR = re.compile(r"Merge pull request #([1-9][0-9]*) ")
 _SQUASH_PR = re.compile(r"\(#([1-9][0-9]*)\)$")
 _HTTP_STATUS = re.compile(r"\(HTTP (\d{3})\)")
@@ -214,13 +230,16 @@ def stale_reason(record, holder_pull, now, head_first_parent) -> Optional[str]:
     `holder_pull` is `GET repos/<repo>/pulls/<N>` for the holder;
     `head_first_parent` is `merge_first_parent` of the holder's current head
     when that head differs from the recorded one. A free record is never
-    stale; it is free."""
+    stale; it is free. A draft can't merge, so it gives the slot up and claims
+    again once it is ready (DRE-14186)."""
     if not record or not record.get("held"):
         return None
     if holder_pull.get("merged") or holder_pull.get("merged_at"):
         return "holder-merged"
     if holder_pull.get("state") != "open":
         return "holder-closed"
+    if holder_pull.get("draft"):
+        return "holder-draft"
     if now - _parse_time(record["claimed"]) > timedelta(minutes=SLOT_TTL_MINUTES):
         return "claim-expired"
     head = (holder_pull.get("head") or {}).get("sha")
@@ -259,15 +278,19 @@ def waiting_marker(head: str) -> str:
 def waiting_note(head: str, holder) -> str:
     """The gate's one-line note for a pull request the slot stopped. `holder`
     None is the note posted when the gate's re-read of `main` after a claim
-    failed and it gave the slot back (DRE-10712)."""
+    failed and it gave the slot back (DRE-10712); `REVIEW` the one posted when
+    it gave the slot back for a review."""
     if holder is None:
         return f"{waiting_marker(head)} — {_MAIN_UNREADABLE}"
+    if holder == REVIEW:
+        return f"{REVIEW_OPENER}{head} — a review of this pull request goes first"
     return f"{waiting_marker(head)} — held by #{int(holder)}"
 
 
 def waiting_head(first_line) -> Optional[str]:
     """The 40-hex head a waiting note's first line names, or None when the
-    line does not open with `WAITING_OPENER` followed by a full sha."""
+    line does not open with `WAITING_OPENER` or `REVIEW_OPENER` followed by a
+    full sha."""
     if not isinstance(first_line, str):
         return None
     m = _WAITING.match(first_line)
@@ -295,6 +318,12 @@ class Unreadable(Exception):
     """A read (or a write's own answer) that could not be had."""
 
 
+class AllowanceUsedUp(Unreadable):
+    """GitHub declined a read because its request allowance is used up. It
+    reads as the `Unreadable` it is everywhere but in `holder`, which names it
+    and doesn't ask again (DRE-15269)."""
+
+
 class _Lost(Exception):
     """A ref create answered 422: another writer moved the slot first."""
 
@@ -307,7 +336,9 @@ def _status(stderr: str) -> Optional[int]:
 def _get(path: str):
     rc, out, err = _run_gh(["api", path])
     if rc != 0:
-        raise Unreadable(f"GET {path} failed (HTTP {_status(err) or '?'})")
+        kind = (AllowanceUsedUp if gh_read_retry.is_rate_limit_refusal(err)
+                else Unreadable)
+        raise kind(f"GET {path} failed (HTTP {_status(err) or '?'})")
     try:
         return json.loads(out)
     except json.JSONDecodeError as e:
@@ -491,22 +522,45 @@ def cmd_release(repo: str, pr: int) -> int:
     return _emit(("slot", "released"), ("generation", after.generation))
 
 
+def _sleep(seconds: float) -> None:
+    """The pause between two tries. The tests replace this."""
+    time.sleep(seconds)
+
+
+def _tried_again(read):
+    """`read()`, tried `HOLDER_TRIES` times; the last `Unreadable` is raised.
+    A used-up allowance is raised at once: a short wait doesn't fill it."""
+    for _ in range(HOLDER_TRIES - 1):
+        try:
+            return read()
+        except AllowanceUsedUp:
+            raise
+        except Unreadable:
+            _sleep(HOLDER_PAUSE_SECONDS)
+    return read()
+
+
+def _why_unreadable(e: Unreadable) -> str:
+    used_up = ": GitHub's request allowance is used up"
+    return _one_line(e) + (used_up if isinstance(e, AllowanceUsedUp) else "")
+
+
 def cmd_holder(repo: str) -> int:
     try:
-        slot = read_slot(repo)
-    except Unreadable:
-        return _emit(("holder", "unreadable"))
+        slot = _tried_again(lambda: read_slot(repo))
+    except Unreadable as e:
+        return _emit(("holder", "unreadable"), ("reason", _why_unreadable(e)))
     record = slot.record
     if not record or not record.get("held"):
         return _emit(("holder", "none"))
     pairs = [("holder", record["pr"]), ("head", record["head"]),
              ("claimed", record["claimed"]), ("generation", slot.generation)]
     try:
-        why = staleness(repo, record)
+        why = _tried_again(lambda: staleness(repo, record))
     except Unreadable as e:
         # Unknown renders as unknown: never the lines of a holder read and
         # found fresh (standards/console-honesty.md).
-        pairs.append(("staleness", f"unreadable: {_one_line(e)}"))
+        pairs.append(("staleness", f"unreadable: {_why_unreadable(e)}"))
         return _emit(*pairs)
     if why:
         pairs.append(("stale", why))
@@ -583,6 +637,8 @@ def _sha(value: str) -> str:
 
 
 def _holder(value: str):
+    if value == REVIEW:
+        return REVIEW
     return None if value == "none" else _pr_number(value)
 
 

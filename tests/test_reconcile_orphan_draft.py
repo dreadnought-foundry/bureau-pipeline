@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -109,6 +110,7 @@ class _World:
         self.run_status: dict = {}
         self.build_runs: object = []
         self.timeline_actors: object = []
+        self.pr_labels: object = []
         self.body = _body(ident)
         self.ready_rc = 0
         self.read_back: object = False
@@ -125,6 +127,14 @@ class _World:
         self.board_labels: object = None
         #: What the pull request says its card was seen with, newest last.
         self.seen: list[str] = []
+
+    def pr_labels_answer(self):
+        """The pull request's own labels, as GraphQL answers them, or the odd answer a
+        test put in their place (DRE-14328)."""
+        if isinstance(self.pr_labels, list):
+            return {"pageInfo": {"hasNextPage": False},
+                    "nodes": [{"name": n} for n in self.pr_labels]}
+        return self.pr_labels
 
     def card(self):
         return {
@@ -182,10 +192,12 @@ class _World:
             if self.timeline_actors is UNREADABLE:
                 raise reconcile.ReconcileReadError("gh api graphql failed rc=1: HTTP 502")
             nodes = [{"actor": a} for a in self.timeline_actors]
-            return json.dumps({"data": {"repository": {"pullRequest": {
-                "body": self.body,
-                "timelineItems": {"nodes": nodes},
-            }}}})
+            pull = {"body": self.body, "timelineItems": {"nodes": nodes}}
+            # GitHub answers only what it was asked for.
+            if re.search(r"labels\(first: 100\) \{\s*pageInfo \{ hasNextPage \}\s*"
+                         r"nodes \{ name \}\s*\}", " ".join(args)):
+                pull["labels"] = self.pr_labels_answer()
+            return json.dumps({"data": {"repository": {"pullRequest": pull}}})
         if args[0] == "api" and args[-1].endswith("/comments?per_page=100"):
             return json.dumps([[{"body": b, "created_at": "2026-12-26T11:00:00Z",
                                  "user": {"login": "agent-bureau-bot[bot]"}}
@@ -578,7 +590,7 @@ class TestAPersonsDraftIsNeverTouched:
             "nodes": ["not a node"]}}}}},
     ])
     def test_a_timeline_of_the_wrong_shape_is_refused_not_a_crash(self, payload):
-        # `_draft_body_and_converters` promises ReconcileReadError for any
+        # `_draft_body_converters_and_labels` promises ReconcileReadError for any
         # answer it cannot read whole; an AttributeError would end the sweep
         # for every card instead of refusing this one.
         world = _case_1()
@@ -608,6 +620,74 @@ class TestAPersonsDraftIsNeverTouched:
         world = _case_1()
         world.pr["headRefName"] = "repair/DRE-11200-something"
         _only_noted(world, world.sweep())
+
+
+# ── A draft that waits on purpose (DRE-14328) ──────────────────────────────────
+class TestADraftOnHoldIsLeftAlone:
+    """`on-hold` on the pull request says that the draft is meant to wait. The records
+    are those of TestCase1ADeadBuildWithARerun, which without it are marked ready."""
+
+    @pytest.mark.parametrize("labels", [
+        ["on-hold"], ["On-Hold"], ["dependencies", "on-hold"]])
+    def test_it_stays_a_draft_and_no_review_starts(self, labels, capsys):
+        world = _case_1()
+        world.pr_labels = labels
+        _only_noted(world, world.sweep())
+        assert "PR #629 is left as a draft — it carries 'on-hold'" in capsys.readouterr().out
+        assert reconcile._read_failures == [] and world.exit_code == 0
+
+    def test_the_question_to_github_asks_for_the_labels(self):
+        """Unasked, they come back unread: every forgotten draft would wait."""
+        world = _case_1()
+        assert len(_orphan_lines(world.sweep(), 629)) == 1
+        asked = [" ".join(c.args) for c in world.mocks["gh_read"].call_args_list
+                 if c.args[:2] == ("api", "graphql") and "CONVERT_TO_DRAFT" in " ".join(c.args)]
+        assert len(asked) == 1 and "labels(first: 100)" in asked[0], asked
+        without = reconcile._DRAFT_TIMELINE_QUERY.replace("labels(first: 100)", "other(first: 100)")
+        world = _case_1()
+        with patch.object(reconcile, "_DRAFT_TIMELINE_QUERY", without):
+            _only_noted(world, world.sweep())
+
+    def test_it_stays_one_on_every_later_sweep(self):
+        world = _case_1()
+        world.pr_labels = ["on-hold"]
+        world.sweep()
+        world.sweep()
+        assert _ready_writes(world) == []
+
+    def test_other_labels_hold_nothing(self):
+        world = _case_1()
+        world.pr_labels = ["dependencies", "not-on-hold"]
+        assert len(_orphan_lines(world.sweep(), 629)) == 1
+
+    def test_with_the_label_off_it_is_like_any_other(self):
+        world = _case_1()
+        world.pr_labels = ["on-hold"]
+        world.sweep()
+        world.pr_labels = []
+        assert len(_orphan_lines(world.sweep(), 629)) == 1
+
+    def test_the_label_is_read_live_and_not_off_the_sweeps_listing(self):
+        """The listing was read minutes ago, and says that there is no label."""
+        world = _case_1()
+        world.pr["labels"] = []
+        world.pr_labels = ["on-hold"]
+        _only_noted(world, world.sweep())
+
+    @pytest.mark.parametrize("answer", [
+        None, {}, {"pageInfo": {"hasNextPage": False}, "nodes": None},
+        {"pageInfo": {"hasNextPage": False}, "nodes": [None]},
+        {"pageInfo": {"hasNextPage": False}, "nodes": [{"name": None}]},
+        {"pageInfo": {"hasNextPage": True}, "nodes": [{"name": "dependencies"}]},
+    ])
+    def test_labels_that_cannot_be_read_whole_leave_it_a_draft(self, answer, capsys):
+        world = _case_1()
+        world.pr_labels = answer
+        _only_noted(world, world.sweep())
+        assert "PR #629's labels" in capsys.readouterr().out
+        assert any("PR #629's labels" in f for f in reconcile._read_failures), \
+            reconcile._read_failures
+        assert world.exit_code == 1
 
 
 # ── Not a draft: the existing branches, and no orphan check ────────────────────
