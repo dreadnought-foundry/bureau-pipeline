@@ -380,11 +380,12 @@ def test_a_hex_that_is_not_a_commit_is_left_out():
 
 @pytest.mark.parametrize("left", [
     b"\xff\xfe\x00bad", b"", b"{", b"[]", b"null", b'"1.5"', b"{}",
-    b'{"version": 1.5}', b'{"build": "12"}', b"[" * 100_000,
-    b'{"build": ' + b"9" * 5_000 + b"}",
+    b'{"version": 1.5}', b'{"build": "12"}', b"[" * 1_900 + b"]" * 1_900,
+    b'{"build": ' + b"9" * 3_900 + b"}", b" " * 5_000,
 ], ids=["not-text", "empty", "cut-off", "a-list", "null", "a-word",
         "no-numbers", "only-a-version-that-is-no-text",
-        "only-a-build-that-is-text", "nested-too-deep", "an-endless-build"])
+        "only-a-build-that-is-text", "nested-too-deep", "an-endless-build",
+        "too-long"])
 def test_an_unreadable_file_is_one_line_and_todays_release(lap, left, capsys):
     assert lap["run"](left) == 0
     out = capsys.readouterr().out
