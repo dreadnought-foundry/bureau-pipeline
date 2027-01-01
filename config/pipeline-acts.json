@@ -4123,6 +4123,22 @@
       "why": "Act-shaped — the pipeline decided a bug's level by itself, and the sweep and the groomer route on it — and the registry has no row for it. Giving it a row is a REGISTRY change (a tag, a kind, a state, a next actor, a subscriber), and since DRE-3081/DRE-3090 a new act must reach the console's receipts.py:ACTS BEFORE the pipeline declares it (DRE-3091), which is a change in another repository this card does not own. Meanwhile it carries its own single-definition grammar — `bug_level.RECEIPT`, read back by its one reader, `bug_level.receipts` — and that line is the confirmation itself: `bug_level.confirmed_level` counts a level only when the newest such receipt in the pipeline's voice names it."
     },
     {
+      "file": "scripts/scenario_record.py",
+      "anchor": "linear_ops.cmd_comment(card, body)",
+      "kind": "not-an-act",
+      "opener": "🎭 scenario-run:",
+      "means": "What a scenario run found, written on the change's Linear card: the opening line with the result and the counts, one sentence, and a table of the scenarios (DRE-15422).",
+      "why": "A record, never a gate, in every repo: it moves no card, changes no label, holds no merge and no release, and hands no work to anyone. Its opening line is its own grammar, read back by its one reader, `scenario_record.py read` and `find`."
+    },
+    {
+      "file": "scripts/scenario_record.py",
+      "anchor": "\"gh\", \"pr\", \"comment\", number, \"--repo\", repo",
+      "kind": "not-an-act",
+      "opener": "🎭 scenario-run:",
+      "means": "The same record on the pull request, or its opening line alone when the run is private (DRE-15422).",
+      "why": "A copy of the card's record for whoever reads the pull request. It asks nothing, hands the work to nobody, and nothing in the pipeline reads it back: the card's comment is the record."
+    },
+    {
       "file": "scripts/auto_start_replay.py",
       "anchor": "linear_ops.cmd_comment(post_on, body)",
       "kind": "not-an-act",

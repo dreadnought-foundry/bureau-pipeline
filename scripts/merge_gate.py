@@ -109,7 +109,10 @@ D. DEPENDABOT POLICY (DRE-2039) — applies ONLY to `dependabot/**`
    the review stub at its own path still gets excluded — exactly the run
    class the exclusion targets, and exclusion grants no approval power
    (condition 2 still gates). No counted runs at all → wait (checks
-   haven't reported yet).
+   haven't reported yet). One run on the allowlist is not a review
+   (DRE-15422): the scenario run, `.github/workflows/scenario-run.yml`,
+   whose result is a record in every repo. It is excluded by the same path
+   rule, so a check that only borrows its name still holds the merge.
 
    CI STILL RUNNING (DRE-5045). Check runs are not the whole record: a
    workflow run GitHub has QUEUED but not yet given any jobs has no check
@@ -579,12 +582,16 @@ READ_EVERY_FILE = "files-not-read: none"
 GATE_NOTE_MARK = "Merge gate: "
 REFRESH_NOTE_OPENER = "♻️ " + GATE_NOTE_MARK
 
-# Workflow FILES whose runs are the review stage — their check runs are
+# Workflow FILES whose runs say nothing about whether the commit is good: the
+# review stubs, and one run that is only a record. Their check runs are
 # excluded from condition 1 by verified origin (DRE-1994). Paths as GitHub
-# records them on the workflow RUN, not names a PR can choose.
+# records them on the workflow RUN, not names a PR can choose. The record is
+# the scenario run (DRE-15422): what it found is a comment that holds no merge
+# and no release, so neither may its check, whatever that check concludes.
 DEFAULT_REVIEW_WORKFLOWS = (
     ".github/workflows/qa-review.yml",  # the product-repo critic stub
     ".github/workflows/pr-review.yml",  # bureau-pipeline's own critic
+    ".github/workflows/scenario-run.yml",  # a record, never a gate (DRE-15422)
 )
 
 # The events whose runs are checks OF a commit — the ones the commit itself
@@ -1010,7 +1017,8 @@ def last_test_run(workflow_runs,
     The review exclusion is `unfinished_runs`'s, because a review run is
     created later than the tests whenever a description is edited or a draft
     is marked ready, and would move the anchor past the run the gate is
-    about to merge on. A `push` run tests the head alone, not its merge with
+    about to merge on. A scenario run is created on the same events and is
+    excluded for the same reason (DRE-15422). A `push` run tests the head alone, not its merge with
     `main`, so it is never a candidate. The newest candidate wins: it is the
     run whose result the gate reads.
     """

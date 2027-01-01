@@ -117,6 +117,10 @@ RED_CONCLUSIONS = ("failure", "timed_out", "cancelled")
 CANCELLED = "cancelled"
 FAILURE = "failure"
 
+#: The called job of a scenario run, which is a record and holds nothing
+#: (DRE-15422). `stale_merge_ref` reads it here too.
+RECORD_ONLY_JOB = "scenario-run"
+
 #: The two acts (config/pipeline-acts.json). Each tag is the idempotency key:
 #: a worker-bot receipt carrying it beside the head sha and the run id is the
 #: record that it was said.
@@ -185,9 +189,24 @@ class Step(NamedTuple):
     ours: bool = False
 
 
+def is_record_only(name) -> bool:
+    """Whether a check's name is the scenario run's: exactly the job, or the
+    job as GitHub names a called one, `<caller's job> / <job>`."""
+    return f" / {name or ''}".endswith(f" / {RECORD_ONLY_JOB}")
+
+
 def is_review(check: dict) -> bool:
-    """A review-owned check, left out of this sweep as it always was."""
-    return str(check.get("name") or "").endswith("review")
+    """A check the fix side never acts on: a review-owned one, left out of
+    this sweep as it always was, or the scenario run's (DRE-15422).
+
+    The scenario run is a record and no fix agent's business. It is built to
+    end green, so a red one is a lost machine or a canceled job. A check-run
+    record names no workflow file, so this goes by name, which is safe only
+    because the merge gate never does (`merge_gate.DEFAULT_REVIEW_WORKFLOWS`
+    is paths): a check that borrows the name still holds the merge, and the
+    most it loses is a fix run."""
+    name = str(check.get("name") or "")
+    return name.endswith("review") or is_record_only(name)
 
 
 def run_of(check: dict) -> int | None:

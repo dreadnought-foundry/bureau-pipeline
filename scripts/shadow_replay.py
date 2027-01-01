@@ -176,7 +176,7 @@ CRITIC_COPIES_QUERY = """query($label: String!, $model: String!, $after: String)
   comments(first: 100, after: $after, filter: {
     body: {contains: $model},
     issue: {labels: {name: {eq: $label}}}
-  }) { nodes { createdAt body issue { identifier labels { nodes { name } } } }
+  }) { nodes { createdAt body user { id } issue { identifier labels { nodes { name } } } }
        pageInfo { hasNextPage endCursor } } }"""
 
 #: The model whose unknown-builder reviews the switch epic reads (DRE-7304):
@@ -379,12 +379,18 @@ def matrix(records) -> list:
              "rules_ref": r.get("rules_ref") or ""} for r in records]
 
 
-def linear_critic_comments(recorded_model: str, repo_label: str) -> list:
+def linear_critic_comments(recorded_model: str, repo_label: str, *,
+                           holding: str | None = None) -> list:
     """Every Linear comment on a `repo_label` card carrying the model line.
-    `pick_recorded_model` filters them again, so the query only narrows."""
+    `pick_recorded_model` filters them again, so the query only narrows.
+
+    `holding` asks for another text in place of the model line: this is the
+    one listed read of comments by their text and their card's label, and
+    `scenario_record.py find` reads its records through it (DRE-15422)."""
     return linear_ops.gql_paged(
         CRITIC_COPIES_QUERY,
-        {"label": repo_label, "model": MODEL_LINE + recorded_model},
+        {"label": repo_label,
+         "model": MODEL_LINE + recorded_model if holding is None else holding},
         connection="comments")
 
 
