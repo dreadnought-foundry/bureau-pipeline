@@ -167,7 +167,10 @@ The rule (engineering standard: "commit the failing test FIRST"):
     and that region is all `make sync-mirrors CHECK=1` proves. So a path in
     `ONBOARD_ROUTING_PATHS` leaves `code` only for a change confined to that
     region, under the same fail-closed edges as the generated-region rule
-    above; a logic edit beside the region is code. This repo's
+    above; a logic edit beside the region is code. (agent-bureau's
+    `console/backend/project_listing.py` has a region proved the same way, and
+    in a run GitHub names as agent-bureau's it leaves `code` on any branch,
+    DRE-12539: `_AGENT_BUREAU_REGION_PROOFS`.) This repo's
     `scripts/validate_card.py` is not in the set, because the generated-
     region rule already proves and exempts its mirror region. The same
     attested opener decides it as for standards-sync — `agent-bureau-bot`,
@@ -423,6 +426,10 @@ _PYTHON_SLUG_ENTRY = re.compile(r'    "[a-z0-9][a-z0-9-]*",')
 _TYPESCRIPT_REPO_ENTRY = re.compile(
     r"  (?:[a-z][a-z0-9]*|'[a-z0-9][a-z0-9-]*'): "
     r"'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',")
+# The sentence is None, or one string as `json.dumps` writes it.
+_PROJECT_LISTING_ENTRY = re.compile(
+    r'    "[a-z0-9][a-z0-9-]*": \{"state": "[a-z]+", "throwaway": '
+    r'(?:None|"(?:[^"\\\x00-\x1f]|\\["\\bfnrt]|\\u[0-9a-f]{4})*")\},')
 _GENERATED_LITERALS = {
     "scripts/validate_card.py": (
         "_FALLBACK_REPO_MAP = {", _PYTHON_REPO_ENTRY),
@@ -453,7 +460,25 @@ _GENERATED_LITERALS = {
     "console/web/src/components/flyout/cardMeta.ts": (
         "const REPO_OWNERS: Record<string, string> = {",
         _TYPESCRIPT_REPO_ENTRY),
+    # The same generator's, read there at the same commit and proved there by
+    # the same command: one comment, this opening line, the entries, `}`.
+    "console/backend/project_listing.py": (
+        "LISTING_MARKS: dict[str, dict[str, str | None]] = {",
+        _PROJECT_LISTING_ENTRY),
 }
+
+# The same bargain for a file of agent-bureau's (DRE-12539), in a list of its
+# own because it is proved by agent-bureau's CI and nowhere else: its lint job
+# runs the command below on every pull request. So an entry counts only in a run
+# GitHub names as agent-bureau's, and only for the list that command writes,
+# between its markers. A second file here is a decision of its own, never a
+# neighbor's.
+AGENT_BUREAU = "dreadnought-foundry/agent-bureau"
+_AGENT_BUREAU_REGION_PROOFS = {
+    "console/backend/project_listing.py": "make sync-mirrors CHECK=1",
+}
+_BEGIN_PROJECT_LISTING = "BEGIN generated project-listing mirror"
+_END_PROJECT_LISTING = "END generated project-listing mirror"
 
 
 # The nightly standards-sync PR (DRE-3885) — the bot that must have OPENED it
@@ -758,6 +783,17 @@ def mark_routing_paths(commits) -> list[dict]:
     ]
 
 
+def mark_agent_bureau_regions(commits, repo: str | None) -> list[dict]:
+    """Each commit record with a `proved_there` list: its paths in
+    `_AGENT_BUREAU_REGION_PROOFS`, which `commit_categories` reads as not code
+    when `is_project_listing_change` holds for them (DRE-12539). `repo` is the
+    run's own `GITHUB_REPOSITORY`: GitHub sets it. Any other project, or none
+    named, marks nothing."""
+    listed = _AGENT_BUREAU_REGION_PROOFS if repo == AGENT_BUREAU else {}
+    return [{**c, "proved_there": [p for p in c["paths"] if p in listed]}
+            for c in commits]
+
+
 class _DocstringStripper(ast.NodeTransformer):
     """Drop the leading string expression from every scope that can hold a
     docstring. What survives is the module's executable shape."""
@@ -1028,6 +1064,25 @@ def is_routing_mirror_change(
         path, before, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
     return around is not None and around == _around_generated_literal(
         path, after, _BEGIN_REPO_MIRROR, _END_REPO_MIRROR)
+
+
+def is_project_listing_change(
+    path: str, before: str | None, after: str | None
+) -> bool:
+    """True iff the two versions differ ONLY in the entries of the project list
+    agent-bureau's generator writes into `path` (DRE-12539), with
+    `is_generated_region_change`'s fail-closed edges: a missing version, source
+    that will not parse, a line changed outside the region or on a marker, and a
+    region that holds anything but the list are all False. Which file this may
+    be asked about is `mark_agent_bureau_regions`' to say."""
+    if before is None or after is None:
+        return False
+    if _executable_shape(before) is None or _executable_shape(after) is None:
+        return False
+    around = _around_generated_literal(
+        path, before, _BEGIN_PROJECT_LISTING, _END_PROJECT_LISTING)
+    return around is not None and around == _around_generated_literal(
+        path, after, _BEGIN_PROJECT_LISTING, _END_PROJECT_LISTING)
 
 
 def _str_constant(node) -> bool:
@@ -1383,6 +1438,12 @@ def _classify_in_commit(commit, path: str) -> str:
         and (is_routing_mirror_change(path, before, after)
              or is_routing_entry_change(path, before, after)
              or is_routing_entry_removal(path, before, after))
+    ):
+        return "docs"
+    if (
+        category == "code"
+        and path in (commit.get("proved_there") or ())
+        and is_project_listing_change(path, before, after)
     ):
         return "docs"
     return category
@@ -1803,6 +1864,8 @@ def main(argv: list[str]) -> int:
         # Cannot evaluate ≠ pass: a broken checkout must be a red job.
         print(f"git failed: {e.stderr.strip()}", file=sys.stderr)
         return 2
+    commits = mark_agent_bureau_regions(
+        commits, os.environ.get("GITHUB_REPOSITORY"))
     def line(c):
         cats = sorted(commit_categories(c)) or ["empty"]
         return f"{c['sha'][:7]} [{','.join(cats)}] {c['subject']}"

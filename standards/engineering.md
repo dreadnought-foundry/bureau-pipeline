@@ -56,7 +56,10 @@ is the floor. Every rule here exists because its violation shipped a bug.
   channel. A path with no proving generator, a line outside the region, a
   marker edited together with an entry, a region with no END, a region that
   holds anything but the generated literal, or source that will not parse stays
-  code. A static design record — a
+  code. In agent-bureau's own runs one more path counts, by a list of its own:
+  the generated region of `console/backend/project_listing.py`, which that
+  repo's lint job proves with `make sync-mirrors CHECK=1` (DRE-12539). A
+  static design record — a
   `.html`/`.md`/`.png`/`.jpg`/`.jpeg`/`.svg`/`.pen`/`.json` file under
   `console/design/` or a root `design/` — counts as docs; `.css` and source
   there stay code (DRE-3763). The same formats under a root `architecture/`

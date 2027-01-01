@@ -191,8 +191,11 @@ def entry_written(path, slug, repo):
 
 
 def test_the_copied_lists_are_every_other_list_in_the_table():
+    """The project list (DRE-12539) is held by its own test file,
+    `test_check_tdd_commits_project_list.py`."""
     assert set(WRITTEN_THERE) == (
-        set(tdd._GENERATED_LITERALS) - set(tdd._GENERATED_REGION_PROOFS))
+        set(tdd._GENERATED_LITERALS) - set(tdd._GENERATED_REGION_PROOFS)
+        - set(tdd._AGENT_BUREAU_REGION_PROOFS))
 
 
 @pytest.mark.parametrize("path", sorted(WRITTEN_THERE))
