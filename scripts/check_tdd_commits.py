@@ -144,9 +144,9 @@ The rule (engineering standard: "commit the failing test FIRST"):
     discipline forever, and the bot's identity alone would exempt most of the
     fleet's PRs — it authors nearly all of them.
   • The library update's PR is exempt (DRE-14357): a new version of Keel, the
-    shared library, has nothing to write a test for. The CEO's answer of
-    2026-12-31 is "Yes, for these commits only", so four conditions hold at
-    once, or the ordinary rule judges the whole branch: the GitHub-attested
+    shared library, has nothing to write a test for. The CEO decided on
+    2026-12-31 that this covers the bot's update alone, so four conditions hold
+    at once, or the ordinary rule judges the whole branch: the GitHub-attested
     opener is `agent-bureau-bot`; the head branch is exactly
     `bot/keel-updates`; every commit carries that bot's author line; and every
     commit, and the branch as a whole, changes nothing but Keel's version
@@ -1811,7 +1811,13 @@ def main(argv: list[str]) -> int:
               f"RED-test")
         return 0
     if is_keel_updates_pr(head_ref, opener):
-        beyond = beyond_keel_update(commits, whole_difference(base, head))
+        try:
+            whole = whole_difference(base, head)
+        except subprocess.CalledProcessError as e:
+            # git says nothing itself when the two ends share no commit here.
+            print(f"git failed: {e.stderr.strip() or e}", file=sys.stderr)
+            return 2
+        beyond = beyond_keel_update(commits, whole)
         if beyond is None:
             for c in commits:
                 print(line(c))
