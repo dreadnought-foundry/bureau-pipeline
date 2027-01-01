@@ -2649,13 +2649,10 @@ class RunEndingStepsTest(unittest.TestCase):
     def test_the_check_reads_the_runs_own_facts(self):
         self.assertEqual({
             "READING_OUTCOME": "${{ steps.claude_result.outputs.outcome }}",
-            "JOB_STATUS": "${{ job.status }}",
-            "STEP_FAILED": "${{ contains(steps.*.conclusion, 'failure') }}",
             "SCREEN_ASKED": "${{ steps.screens.outputs.asked }}",
             "LOCAL_DECLARED": "${{ steps.local_decl.outputs.declared }}",
             "LOCAL_STATUS": "${{ steps.local.outputs.status }}",
             "LOCAL_NOTE": "${{ steps.local.outputs.note }}",
-            "RUN_ID": "${{ github.run_id }}",
         }, _step(ENDING_STEP)["env"])
 
     def test_the_card_text_is_only_in_the_step_that_cannot_be_the_red_one(self):
@@ -2663,16 +2660,18 @@ class RunEndingStepsTest(unittest.TestCase):
         self.assertEqual({"CARD_DESCRIPTION": "${{ steps.card.outputs.description }}"},
                          _step(SCREENS_STEP)["env"])
 
-    def test_every_step_that_can_fail_after_the_reading_is_in_the_steps_context(self):
-        # `steps.*.conclusion` sees only a step with an id.
-        first = _agent_steps()[0][0]
-        for step in _steps()[first:]:
-            if not step.get("continue-on-error"):
-                self.assertTrue(step.get("id"), step.get("name"))
+    def test_a_reading_is_skipped_only_by_a_failed_step_or_a_cancel(self):
+        # The first attempt needs the install to have succeeded, and the install
+        # has no gate of its own and may not fail quietly. So in a run nobody
+        # canceled, a skipped reading means a step before it turned the run red.
+        install = next(s for s in _steps() if s.get("id") == "install_claude")
+        self.assertNotIn("if", install)
+        self.assertNotIn("continue-on-error", install)
+        self.assertEqual("steps.install_claude.outcome == 'success'",
+                         _agent_steps()[0][1]["if"])
 
     def _end(self, *, description: str, declared: str = "true", status: str = "up",
-             note: str = "", reading: str = "success", job: str = "success",
-             failed: str = "false"):
+             note: str = "", reading: str = "success"):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             (tmp / ".bureau-pipeline").symlink_to(ROOT)
@@ -2686,10 +2685,9 @@ class RunEndingStepsTest(unittest.TestCase):
             asked = dict(l.split("=", 1) for l in output.read_text().splitlines())["asked"]
             return subprocess.run(
                 ["bash", "-e", "-c", _step(ENDING_STEP)["run"]], cwd=tmp,
-                env={**base, "READING_OUTCOME": reading, "JOB_STATUS": job,
-                     "STEP_FAILED": failed, "SCREEN_ASKED": asked,
+                env={**base, "READING_OUTCOME": reading, "SCREEN_ASKED": asked,
                      "LOCAL_DECLARED": declared, "LOCAL_STATUS": status,
-                     "LOCAL_NOTE": note, "RUN_ID": "42"},
+                     "LOCAL_NOTE": note},
                 capture_output=True, text=True, timeout=60)
 
     def test_a_screen_card_in_a_repo_with_no_declaration_ends_red(self):
@@ -2723,8 +2721,9 @@ class ReadingOutcomeReportedTest(_StepHarness):
     _comments = RecordUnchangedResultTest._comments
     _moves = RecordUnchangedResultTest._moves
 
-    CANCELED = " The proof's reading was canceled before it finished, so this run is red."
-    SKIPPED = " The proof's reading was skipped, so it never started and this run is red."
+    # GitHub shows a canceled run as canceled, not red, so neither says "red".
+    CANCELED = " The proof's reading was canceled before it finished, so this run did not do its work."
+    SKIPPED = " The proof's reading was skipped, so this run did not do its work."
 
     def setUp(self):
         super().setUp()
@@ -2757,12 +2756,15 @@ class ReadingOutcomeReportedTest(_StepHarness):
 
     def test_every_receipt_names_which_of_the_two_it_was(self):
         for reading, said in (("cancelled", self.CANCELED), ("skipped", self.SKIPPED)):
-            for ends in ({}, {"pr": PR_LINE}, {"pr": PR_LINE.replace("OPEN", "MERGED")},
-                         {"decision": "held"}, {"escalation": "Approve the release?\n"},
-                         {"pr": PR_LINE, "now": MERGE_ONLY, "baseline": BASELINE}):
+            for ends, code in (({}, 0), ({"pr": PR_LINE}, 0),
+                               ({"pr": PR_LINE.replace("OPEN", "MERGED")}, 0),
+                               ({"decision": "held"}, 0),
+                               ({"escalation": "Approve the release?\n"}, 0),
+                               # An unchanged record is red here, as for any run.
+                               ({"pr": PR_LINE, "now": MERGE_ONLY, "baseline": BASELINE}, 1)):
                 with self.subTest(reading=reading, ends=ends):
                     done = self._report(reading, **ends)
-                    self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+                    self.assertEqual(code, done.returncode, done.stdout + done.stderr)
                     self.assertTrue(self._comments())
                     for comment in self._comments():
                         self.assertIn(said.strip(), comment)
@@ -2777,15 +2779,6 @@ class ReadingOutcomeReportedTest(_StepHarness):
             with self.subTest(reading=reading):
                 self._report(reading)
                 self.assertNotIn("reading was", " ".join(self._comments()))
-
-    def test_an_unchanged_record_is_red_here_only_when_the_reading_finished(self):
-        # A canceled reading leaves its record unchanged. Failing here too would
-        # read as another failed step, and start the repair the check rules out.
-        for reading, code in (("cancelled", 0), ("skipped", 0), ("success", 1)):
-            with self.subTest(reading=reading):
-                done = self._report(reading, pr=PR_LINE, now=MERGE_ONLY, baseline=BASELINE)
-                self.assertEqual(code, done.returncode)
-                self.assertTrue(self._comments()[0].startswith(UNCHANGED))
 
 
 if __name__ == "__main__":

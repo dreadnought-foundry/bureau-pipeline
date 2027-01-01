@@ -1,10 +1,9 @@
 """How a proof run ends: red when it saw no screen its card asks for, and red
 when its reading was canceled or skipped (DRE-13670).
 
-`scripts/proof_run_ending.py` holds the two readings and the one line the medic
-reads. The steps that call it are pinned and executed in
-tests/test_proof_task_workflow.py, and the medic's half is
-tests/test_medic_retry_proof_ending.py.
+`scripts/proof_run_ending.py` holds the two readings. The steps that call it are
+pinned and executed in tests/test_proof_task_workflow.py, and what the medic
+does with such a run is tests/test_medic_retry_proof_ending.py.
 """
 
 from __future__ import annotations
@@ -12,7 +11,6 @@ from __future__ import annotations
 import contextlib
 import io
 import os
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -52,10 +50,8 @@ Local screen: rows are not needed here.
 
 def _check(**env) -> tuple[int, str]:
     """The `check` command under `env`, over a run in which all went well."""
-    full = {"READING_OUTCOME": "success", "JOB_STATUS": "success",
-            "STEP_FAILED": "false", "SCREEN_ASKED": "false",
-            "LOCAL_DECLARED": "true", "LOCAL_STATUS": "up", "LOCAL_NOTE": "",
-            "RUN_ID": "42", **env}
+    full = {"READING_OUTCOME": "success", "SCREEN_ASKED": "false",
+            "LOCAL_DECLARED": "true", "LOCAL_STATUS": "up", "LOCAL_NOTE": "", **env}
     out = io.StringIO()
     with mock.patch.dict(os.environ, full), contextlib.redirect_stdout(out):
         code = ending.main(["check"])
@@ -115,78 +111,31 @@ class ScreenEndingTest(unittest.TestCase):
                 self.assertEqual(0, code)
                 self.assertNotIn("::error::", said)
 
-    def test_it_keeps_its_one_re_run(self):
-        _code, said = _check(SCREEN_ASKED="true", LOCAL_DECLARED="false", LOCAL_STATUS="")
-        self.assertNotIn(ending.NO_REPAIR_MARK, said)
-
 
 class ReadingEndingTest(unittest.TestCase):
-    def test_canceled_and_skipped_end_red_name_the_outcome_and_ask_for_no_repair(self):
+    def test_canceled_and_skipped_end_red_and_say_only_which_it_was(self):
+        # One line, for a person. Nothing is printed for the medic to read: a
+        # canceled run never reaches it (tests/test_medic_retry_proof_ending.py).
         for outcome, word in (("cancelled", "canceled"), ("skipped", "skipped")):
-            for status in ("success", "cancelled"):
-                with self.subTest(outcome=outcome, status=status):
-                    code, said = _check(READING_OUTCOME=outcome, JOB_STATUS=status)
-                    self.assertEqual(1, code)
-                    self.assertIn(f"::error::The proof's reading was {word}", said)
-                    self.assertIn(f"{ending.NO_REPAIR_MARK} run=42 reading={word}",
-                                  said.splitlines())
-
-    def test_another_failed_step_keeps_the_repair(self):
-        # GitHub's job.status reads `cancelled` for a canceled job even when a
-        # step had failed, so the steps' own conclusions are read beside it.
-        for env in ({"JOB_STATUS": "failure"},
-                    {"JOB_STATUS": "cancelled", "STEP_FAILED": "true"},
-                    {"JOB_STATUS": ""}, {"STEP_FAILED": ""}):
-            with self.subTest(env=env):
-                code, said = _check(READING_OUTCOME="skipped", **env)
+            with self.subTest(outcome=outcome):
+                code, said = _check(READING_OUTCOME=outcome)
                 self.assertEqual(1, code)
-                self.assertIn("skipped", said)
-                self.assertNotIn(ending.NO_REPAIR_MARK, said)
+                self.assertEqual(
+                    [f"::error::The proof's reading was {word}, so this run did not do its work."],
+                    said.splitlines())
 
-    def test_both_at_once_is_handled_as_the_missing_screen(self):
+    def test_both_at_once_names_both(self):
         code, said = _check(READING_OUTCOME="cancelled", SCREEN_ASKED="true",
                             LOCAL_DECLARED="false", LOCAL_STATUS="")
         self.assertEqual(1, code)
         self.assertIn(MISSING, said)
         self.assertIn("canceled", said)
-        self.assertNotIn(ending.NO_REPAIR_MARK, said)
 
     def test_a_finished_and_a_failed_reading_are_not_this_checks(self):
         # `failure` is the job's last step's to report.
         for outcome in ("success", "failure"):
             with self.subTest(outcome=outcome):
                 self.assertEqual(0, _check(READING_OUTCOME=outcome)[0])
-
-
-class ImportTest(unittest.TestCase):
-    def test_the_medic_imports_it_without_the_proof_runs_modules(self):
-        # medic_retry.py imports this module, and `proof_local` alone brings
-        # `release_train` and `linear_ops` into the medic's gate.
-        done = subprocess.run(
-            [sys.executable, "-c",
-             "import sys; import proof_run_ending; "
-             "print(sorted({'linear_ops', 'proof_local', 'plan_proof_reach'} & set(sys.modules)))"],
-            cwd=ROOT / "scripts", capture_output=True, text=True, timeout=60)
-        self.assertEqual("[]", done.stdout.strip(), done.stderr)
-
-
-class NoRepairTest(unittest.TestCase):
-    LINE = f"{ending.NO_REPAIR_MARK} run=42 reading=canceled"
-
-    def test_it_is_read_off_a_github_log_line(self):
-        for log in (self.LINE,
-                    f"bureau-card: DRE-77\tCheck\t2026-12-31T18:00:00.1234567Z {self.LINE}\n"):
-            with self.subTest(log=log):
-                self.assertIn("canceled", ending.no_repair(log, run_id="42", workflow="Proof Task"))
-
-    def test_another_run_another_workflow_and_a_quote_are_not_it(self):
-        for log, run_id, workflow in (
-                (self.LINE, "43", "Proof Task"), (self.LINE, "", "Proof Task"),
-                (self.LINE, "42", "Agent Task"), (self.LINE, "42", ""),
-                (f"  LOCAL_NOTE: {self.LINE}", "42", "Proof Task"),
-                (f"{self.LINE} and more", "42", "Proof Task"), ("", "42", "Proof Task")):
-            with self.subTest(log=log, run_id=run_id, workflow=workflow):
-                self.assertEqual("", ending.no_repair(log, run_id=run_id, workflow=workflow))
 
 
 if __name__ == "__main__":
