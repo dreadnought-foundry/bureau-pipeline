@@ -81,7 +81,8 @@ The rule (engineering standard: "commit the failing test FIRST"):
     AST-compared. Source that fails to parse on either side — usually syntax
     newer than this interpreter, such as 3.14's `except A, B, C:` read by
     3.12 — is compared by its tokens instead, with comments and docstrings
-    dropped (DRE-11199); source that will not even tokenize is code.
+    dropped (DRE-11199); source that will not even tokenize is code. So is
+    a file that names an encoding other than UTF-8.
   • A `.py` change confined to a GENERATED region is generated, not authored
     (DRE-3896), and is docs too — but ONLY in a file some generator's `--check`
     actually proves. The region is the lines strictly between the file's one
@@ -1607,8 +1608,26 @@ def _git(*args: str) -> str:
     ).stdout
 
 
+# A Python file's encoding line, and the names that mean UTF-8 in one.
+_NAMED_ENCODING = re.compile(rb"coding[:=][ \t]*([-\w.]+)")
+_UTF8_NAMES = frozenset({b"utf-8", b"utf8", b"utf_8"})
+
+
+def _reads_as_utf8(path: str, content: bytes) -> bool:
+    """False for a `.py` file whose first two lines name an encoding other than
+    UTF-8: this check compares UTF-8 text, so it doesn't compare such a file.
+    A line ends at any line end Python knows, and the name counts wherever it
+    stands in those two lines."""
+    if not path.endswith(".py"):
+        return True
+    first_two = re.split(rb"\r\n|\r|\n", content, maxsplit=2)[:2]
+    return all(name.lower() in _UTF8_NAMES
+               for line in first_two for name in _NAMED_ENCODING.findall(line))
+
+
 def _blob(rev: str, path: str) -> str | None:
-    """`<rev>:<path>` as text, or None if it isn't there / isn't text.
+    """`<rev>:<path>` as text, or None if it isn't there, isn't text, or is
+    Python in another encoding (`_reads_as_utf8`).
 
     Deliberately does NOT raise: a file the commit ADDS has no parent
     version and a file it DELETES has no child version, and neither is a
@@ -1617,7 +1636,7 @@ def _blob(rev: str, path: str) -> str | None:
     p = subprocess.run(
         ["git", "show", f"{rev}:{path}"], capture_output=True
     )
-    if p.returncode != 0:
+    if p.returncode != 0 or not _reads_as_utf8(path, p.stdout):
         return None
     try:
         return p.stdout.decode("utf-8")
