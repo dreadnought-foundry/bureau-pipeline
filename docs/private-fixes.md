@@ -4,6 +4,10 @@ A private fix says on GitHub only "Security fix, details in chat". The reviewer,
 merge gate work as they do for any pull request. Their comments give the verdict, one fixed sentence
 and a link to the run. What they found is on the card, in a comment that opens `🔒 private-finding:`.
 
+In a project without customers, the verdict also keeps `serious:no` when the reviewer wrote it, so the
+merge step goes on as it does for any change (DRE-13702). The word goes, and the merge step waits, when
+the card the branch names doesn't exist.
+
 ## What you do
 
 - **Give the card the label `private-fix` when you file it.** It counts like the words.
@@ -29,6 +33,10 @@ and names no finding.
 An approval keeps two lines that something else reads: an accepted proof row and a provisional part.
 Each stays only when the pull request's own change adds what it quotes, and without the reason. The
 proof row stays only on a proof record's branch.
+
+A third line, `files-not-read: none`, stays on an approval and on a request for changes too. It says
+only that the reviewer read every file, and it names no finding and no number: with any other value
+the line is left out. The merge step reads it where a project lets every change wait for its review.
 
 The pipeline doesn't read such a comment, so it can't repeat one.
 

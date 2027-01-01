@@ -143,6 +143,48 @@ def test_a_known_cause_stays_on_the_first_line():
     assert pf.shorten(full, pf.PRIVATE, RUN).splitlines()[0] == full.splitlines()[0]
 
 
+@pytest.mark.parametrize("content", [CONTENT, ""])
+def test_the_merge_step_goes_on_after_nothing_serious_as_it_does_on_any_change(content):
+    """`serious:no` stays, so the short comment decides what the full one does."""
+    import merge_gate
+
+    full = _verdict("REQUEST_CHANGES", " cause:unmet-criteria serious:no", content=content)
+    short = pf.shorten(full, pf.PRIVATE, RUN)
+    assert short.splitlines()[0] == full.splitlines()[0]
+    assert REASON not in short
+    for body in (full, short):
+        assert merge_gate.evaluate_serious([{"body": body, "user": {"login": "qa"}}], "qa") is None
+
+
+@pytest.mark.parametrize("case", [c for c in pf.CASES if c not in (pf.ORDINARY, pf.PRIVATE)])
+def test_the_merge_step_waits_when_what_was_found_is_on_no_card(case):
+    """The branch names a card that doesn't exist, or nobody could read it."""
+    import merge_gate
+
+    full = _verdict("REQUEST_CHANGES", " cause:unmet-criteria serious:no")
+    short = pf.shorten(full, case, RUN)
+    assert "serious" not in short and REASON not in short
+    held = merge_gate.evaluate_serious([{"body": short, "user": {"login": "qa"}}], "qa")
+    assert held is not None and held.action == "hold"
+
+
+@pytest.mark.parametrize("extra", [
+    " cause:defect serious:yes",
+    " cause:defect",
+    " serious:no",
+    " cause:defect serious:maybe",
+    " cause:defect serious:no serious:yes",
+    f" cause:defect serious:no {REASON}",
+])
+def test_anything_but_nothing_serious_still_waits_and_shows_no_such_word(extra):
+    import merge_gate
+
+    short = pf.shorten(_verdict("REQUEST_CHANGES", extra), pf.PRIVATE, RUN)
+    assert "serious" not in short and REASON not in short
+    held = merge_gate.evaluate_serious([{"body": short, "user": {"login": "qa"}}], "qa")
+    assert held is not None and held.action == "hold"
+
+
 @pytest.mark.parametrize("extra", [
     f" — {REASON}", f" cause:{REASON.replace(' ', '-')}", f" cause:defect ({REASON})"])
 def test_a_reason_on_the_first_line_is_dropped_and_the_commit_stays(extra):
