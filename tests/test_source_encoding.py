@@ -46,6 +46,9 @@ class SourceEncodingTest(GitRepoMixin, unittest.TestCase):
             b"#!/usr/bin/env python3\n# coding=iso-8859-15\n",
             b"\r# coding: latin-1\n",
             b"# coding: no-such-encoding\n",
+            b"# one\r\n# coding: latin-1\r\n",
+            b"# coding:\tlatin-1\n",
+            b"# coding: utf-8, or coding: latin-1\n",
         )):
             with self.subTest(first=first):
                 before = first + b"# %d\n" % number + CODE
@@ -60,7 +63,9 @@ class SourceEncodingTest(GitRepoMixin, unittest.TestCase):
         for number, first in enumerate((
             b"", b"# coding: utf-8\n", b"# -*- coding: UTF-8 -*-\n",
             b"#!/usr/bin/env python3\n# vim: set fileencoding=utf8 :\n",
+            b"# coding: utf_8\n",
             b"# one\n# two\n# coding: latin-1, but on the third line\n",
+            b"# one\r# two\r# coding: latin-1, on the third line too\n",
         )):
             with self.subTest(first=first):
                 before = first + b"# %d\n" % number + CODE
