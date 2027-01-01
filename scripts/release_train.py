@@ -3216,6 +3216,9 @@ SAMPLE_HANDOFF = {
     "collected": True,
 }
 SAMPLE_REPORT = {"publish": "build"}
+#: The made-up numbers and commit whose line it shows (DRE-15392).
+SAMPLE_NUMBERS = {"version": "1.5", "build": 12}
+SAMPLE_COMMIT = "1a2b3c4d" + "0" * 32
 
 
 def render_markdown() -> str:
@@ -3377,6 +3380,29 @@ def render_markdown() -> str:
         f"{release_slack.MOST_SUMMARY:,} characters is cut there with a link "
         "to the page. With no file, or one that is empty or not readable "
         "text, both are as they would be without it."
+    )
+    w("")
+    w(
+        "**The version and the build** (DRE-15392). A surface's script may "
+        f"leave `<runner temp>/{release_slack.REPORT_DIR}/<surface>/"
+        f"{release_slack.NUMBERS_NAME}`: "
+        f"`{json.dumps(SAMPLE_NUMBERS)}`. The tag's GitHub release page then "
+        "opens with the product, the surface, the version, the build and the "
+        "first eight characters of the released commit, and so does the "
+        "post's first line: "
+        f"`example app {release_slack.full_line(SAMPLE_NUMBERS, SAMPLE_COMMIT)}`. "
+        "The script takes the version from the one place its app shows it "
+        "from. The train only reads the file: it never raises or picks a "
+        "version, and the tag's number never stands in for a part the file "
+        "does not give (`standards/release-stage.md`, \"Version and build "
+        "numbers\"). The tag, the page's title and the Linear release keep "
+        "their own name. A part that cannot be read is one line in the log "
+        "and left out. With no file, or one that gives neither, both are as "
+        "they would be without it, and no such file ever stops a release. "
+        "Only an ordinary file is read: this one up to "
+        f"{release_slack.MOST_NUMBERS:,} characters, and "
+        f"`{release_slack.SUMMARY_NAME}` up to "
+        f"{release_slack.MOST_SUMMARY_FILE:,}."
     )
     w("")
     w("## A sandbox, beside production")
@@ -4403,10 +4429,19 @@ def _cmd_release(args) -> int:
         if summary:
             whats_new_release.write_page(repo=args.repo, tag=decided.tag,
                                          text=summary, out=released["out"])
+        # The version, the build and the hex (DRE-15392), read once for the
+        # page and the post, and written after the summary so the line stands
+        # on top. Never raises, and never touches the tag or the title.
+        numbers = script_numbers(entry.name, sha=args.sha, out=released["out"])
+        if numbers:
+            whats_new_release.write_page(
+                repo=args.repo, tag=decided.tag, what="the version line",
+                text=f"{product_name(args.repo)} {entry.name} {numbers}",
+                out=released["out"])
         # The Slack post's hand-off (DRE-11823), before the Linear writer so
         # nothing it does can lose the post. Never raises.
         hand_off_release(entry, repo=args.repo, tag=decided.tag,
-                         collected=collected, summary=summary)
+                         collected=collected, summary=summary, line=numbers)
         release_linear.write(**released, whats_new=collected.get("items") or [])
 
     try:
@@ -4454,8 +4489,34 @@ def script_summary(surface: str, *, environ=None, out=print) -> str | None:
     return text
 
 
+def script_numbers(surface: str, *, sha: str, environ=None,
+                   out=print) -> str | None:
+    """The release's full line (DRE-15392), `1.5 (build 12 · 1a2b3c4d)`, from
+    the version and the build the surface's script left, or None when it left
+    neither. Only read, never raised or guessed: a part that cannot be read is
+    one line in the log and left out. Never raises."""
+    temp = (os.environ if environ is None else environ).get("RUNNER_TEMP")
+    if not temp:
+        return None
+    try:
+        numbers, why = release_slack.read_numbers(
+            release_slack.numbers_path(temp, surface))
+    except Exception as err:  # noqa: BLE001 — words never stop a release
+        numbers, why = {}, f"unreadable ({type(err).__name__})"
+    if why:
+        out(f"the script's {release_slack.NUMBERS_NAME}: {why} — the release "
+            f"goes out without that part")
+    return release_slack.full_line(numbers, sha) if numbers else None
+
+
+def product_name(repo: str) -> str:
+    """The product, as the release post and the release page name it."""
+    return repo.partition("/")[2] or repo
+
+
 def hand_off_release(entry: Surface, *, repo: str, tag: str, collected: dict,
-                     summary: str | None = None, environ=None, out=print):
+                     summary: str | None = None, line: str | None = None,
+                     environ=None, out=print):
     """Leave the `Post the release to Slack` step what this release published
     (DRE-11823), at `release_slack.handoff_path(<runner temp>, <surface>)`.
 
@@ -4466,7 +4527,8 @@ def hand_off_release(entry: Surface, *, repo: str, tag: str, collected: dict,
     are the ones `whats_new_release.write` returned — the post never walks git
     again — and `collected` says whether that collection worked. `summary`, the
     script's own (DRE-12618), goes with the release page's address, and with
-    none the hand-off carries neither key. Returns the
+    none the hand-off carries neither key. `line`, the version, the build and
+    the hex (DRE-15392), is a key only when there is one. Returns the
     path, or None; never raises: a file that cannot be written is one line,
     and no post.
     """
@@ -4475,7 +4537,7 @@ def hand_off_release(entry: Surface, *, repo: str, tag: str, collected: dict,
         return None
     collected = collected if isinstance(collected, dict) else {}
     document = {
-        "product": repo.partition("/")[2] or repo,
+        "product": product_name(repo),
         "surface": entry.name,
         "kind": entry.kind,
         "tag": tag,
@@ -4486,6 +4548,8 @@ def hand_off_release(entry: Surface, *, repo: str, tag: str, collected: dict,
     if summary:
         document["summary"] = summary
         document["page"] = whats_new_release.page_url(repo, tag)
+    if line:
+        document["line"] = line
     path = release_slack.handoff_path(temp, entry.name)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

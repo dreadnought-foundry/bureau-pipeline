@@ -1810,7 +1810,8 @@ and nobody knows.
 `nightly-watch.yml` runs **hourly in this repo, on a schedule of its own** — it
 must not depend on the repos it watches running anything — and raises one
 console alert per nightly condition per owner (and one per repository whose
-sweep has stopped, DRE-9866) through `scripts/pipeline_notice.py`
+sweep has stopped, DRE-9866, or whose scheduled run skipped its main work,
+DRE-15168) through `scripts/pipeline_notice.py`
 (DRE-7456): `nightly_watch:<owner>:did_not_run` for a nightly that did not
 run, `nightly_watch:<owner>:cannot_read` for a repo it could not read, both at
 WARN. An hour that finds the condition gone resolves its key. When the
@@ -1908,6 +1909,30 @@ card the watcher filed before — its title, lane `Planning`, label
   raised it. The watcher re-runs nothing — starting sweeps is the Sweep
   Clock's job, so while the clock works a repo never reaches this threshold
   and the alert means even the clock is not keeping it swept.
+- **A scheduled run that ended green without doing its main work is raised
+  too** (DRE-15168), in workflows that run only on a schedule as well. A
+  workflow names its main work in its own file, in one comment line, and on a
+  second line says that a skip is on purpose:
+
+  ```yaml
+  # nightly-main-work: <job id> / <step name>
+  # nightly-main-work-skips: <reason>
+  ```
+
+  The watcher looks that step up in the newest finished `schedule` run on the
+  default branch. When the run ended green and every leg of the job skipped
+  the step, or the job itself was skipped, it raises one console alert per
+  repository, `nightly_watch:<roster-slug>:main_work_skipped`, at WARN, titled
+  `A scheduled run skipped its main work — <owner/repo>`. The key resolves when
+  no marked workflow of that repository is skipped, not read or red. A mark
+  whose job or step the run does not list, and a run whose jobs cannot be
+  read, is the existing `cannot_read`. A red run, or no finished run yet,
+  neither raises nor clears. Such a workflow is never called late: it may be
+  weekly. A scheduled workflow with no mark raises nothing and is counted. The
+  `Decide` step's log carries one line per owner: `nightly-main-work:
+  owner=<owner> marked=<n> done=<n> skipped=<n> on-purpose=<n> unread=<n>
+  unmarked=<n>`. This repo marks `hygiene.yml`, `groom-week.yml` and
+  `parts-sweep.yml`.
 - **The Sweep Clock starts the full sweep a stopped schedule did not**
   (DRE-10741). `.github/workflows/sweep-clock.yml` runs at :13, :28, :43 and
   :58, one matrix leg per roster owner with that owner's worker App token,

@@ -294,14 +294,16 @@ class TheCommentsPostFromAFile(_Walk):
 
 class TheTitlesAreReadBounded(unittest.TestCase):
     #: Each step's title files, every one read literally (DRE-9866): the
-    #: nightly key's title and each repo's sweep title. A read of anything
+    #: nightly key's title, each repo's sweep title and each repo's skipped
+    #: main work title (DRE-15168). A read of anything
     #: else — a variable standing in for a path — names no file at all.
     SITES = {
         "groom-week.yml": ("Open or update the week's pull request",
                            ('"$TITLE_FILE"',)),
         "nightly-watch.yml": ("Raise the alarm on the console",
                               ('"$RUNNER_TEMP/alarm-title.txt"',
-                               '"$RUNNER_TEMP/sweep/$SLUG.title"')),
+                               '"$RUNNER_TEMP/sweep/$SLUG.title"',
+                               '"$RUNNER_TEMP/main-work/$SLUG.title"')),
     }
 
     def test_each_title_is_read_with_head_c_256(self):

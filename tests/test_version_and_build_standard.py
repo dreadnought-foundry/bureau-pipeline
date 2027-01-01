@@ -1,7 +1,7 @@
 """What a version and a build number mean, once for every app (DRE-15387).
 
 The meaning stands in `standards/release-stage.md`, the file its planner,
-builders, critic and fixer are given. The form of the line on screen stands in
+builders, critic and fixer are given. What an app's corner shows stands in
 `standards/design.md` (`tests/test_account_block_standard.py`), and the field an
 app reads its build from in `standards/architecture.md`. Three files can drift
 apart, and an older text can go on telling a release program to work out a
@@ -27,7 +27,7 @@ POINTER = '`standards/release-stage.md`, "Version and build numbers"'
 ROLES = ("planner", "engineer", "frontend", "devops", "critic", "fix")
 # The made-up release every example shows.
 EXAMPLE = {"{version}": "1.4", "{build}": "12", "{hex}": "0a1b2c3d"}
-# The line, and what is left of it when one part isn't known.
+# The full line, and what is left of it when one part isn't known.
 FORMS = (
     "{version} (build {build} · {hex})",
     "{version} ({hex})",
@@ -63,12 +63,23 @@ def test_the_rule_says(said):
 
 
 @pytest.mark.parametrize("form", FORMS)
-def test_the_form_on_screen_and_the_example_are_the_same_line(form):
+def test_each_form_of_the_full_line_has_its_example(form):
     example = form
     for part, value in EXAMPLE.items():
         example = example.replace(part, value)
-    assert f"`{form}`" in _flat(STANDARDS / "design.md", "## The account block")
     assert f"`{example}`" in _meaning()
+
+
+@pytest.mark.parametrize("said", [
+    "It stands whole where nothing can be tapped.",
+    "An app shows only the version, `1.4`, and the rest opens from it.",
+    "An app's corner shows the version alone.",
+    "five rows: Build, Commit, Released, Store version and Update",
+    "A row with nothing known is left out.",
+    "says `local copy` in place of the version, and shows no build",
+])
+def test_an_app_shows_the_version_and_the_rest_opens_from_it(said):
+    assert said in _meaning()
 
 
 def test_the_decision_has_a_record_and_a_proposal_binds_nobody():

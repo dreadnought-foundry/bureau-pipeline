@@ -39,6 +39,17 @@
 # (sweep-clock.yml) starts sweeps, so this alert means even the clock is not
 # keeping the repo swept, and a person answers it with one re-run.
 #
+# A SCHEDULED RUN THAT SKIPPED ITS MAIN WORK (DRE-15168): a workflow's own
+# file names the job and step that are its main work (the mark's two lines are
+# in scripts/nightly_watch.py), and the watcher looks that step up in the
+# newest finished scheduled run on the default branch, whether or not the
+# workflow also runs on pull requests. A run that ended green with the step
+# skipped raises ONE console alert per repository,
+# `nightly_watch:<roster-slug>:main_work_skipped`, at WARN, cleared by the
+# hour that finds the work done; a step that cannot be looked up is the
+# existing `cannot_read`. The `Decide` step's log carries one
+# count line per owner.
+#
 # THE ONE STOP RULE (DRE-10148): the same hourly leg, with the same owner's
 # token, runs `scripts/infra_rule_fleet.py check --owner <owner>` in its last
 # step, `Infra rule fleet`. It prints one `infra-rule-fleet:` line per
@@ -95,7 +106,10 @@
 #      the default branch: roughly one read per workflow per repo per hour,
 #      against an installation's 5,000/hour. A repo's sweep adds one run
 #      listing per hour, and no second file read (DRE-9866), plus at most ten
-#      jobs listings to tell a full sweep from a single-card pass (DRE-10741). A refusal is never substituted
+#      jobs listings to tell a full sweep from a single-card pass (DRE-10741).
+#      A workflow marked with its main work adds one run listing and that
+#      run's jobs, one read per 100 of them, and an unmarked one adds none
+#      (DRE-15168). A refusal is never substituted
 #      for an answer. A GitHub server error (HTTP 5xx) is retried by the
 #      watcher itself, at most gh_read_retry's three attempts with its
 #      backoff between, and at most two retry waits in the whole run, so an
@@ -208,6 +222,7 @@ jobs:
             --title-file "$RUNNER_TEMP/alarm-title.txt" \
             --body-file "$RUNNER_TEMP/alarm-body.md" \
             --sweep-dir "$RUNNER_TEMP/sweep" \
+            --main-work-dir "$RUNNER_TEMP/main-work" \
             >> "$GITHUB_STEP_SUMMARY"
 
       # ONE console alert per nightly condition per owner, and one per silent
@@ -228,8 +243,9 @@ jobs:
       #
       # The step loops over every key the decision names (DRE-9866): the
       # owner's one nightly key, and each silent repo's `sweep_silent` key
-      # with that repo's own title and body. An open fallback card skips its
-      # own key only.
+      # with that repo's own title and body, as each repo's
+      # `main_work_skipped` key has (DRE-15168). An open fallback card skips
+      # its own key only.
       - name: Raise the alarm on the console
         if: steps.decide.outputs.raise != ''
         env:
@@ -267,6 +283,15 @@ jobs:
                  NOTICE="nightly_watch:$SLUG:sweep_silent"
                  TITLE="$(head -c 256 "$RUNNER_TEMP/sweep/$SLUG.title")"
                  BODY="$RUNNER_TEMP/sweep/$SLUG.md" ;;
+              main_work_skipped:*)
+                 SLUG="${RAISED#main_work_skipped:}"
+                 if ! [[ "$SLUG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+                   echo "::error::the decision named a repository this step will not key: $SLUG"
+                   exit 1
+                 fi
+                 NOTICE="nightly_watch:$SLUG:main_work_skipped"
+                 TITLE="$(head -c 256 "$RUNNER_TEMP/main-work/$SLUG.title")"
+                 BODY="$RUNNER_TEMP/main-work/$SLUG.md" ;;
               *) echo "::error::the decision named a notice this step does not know: $RAISED"
                  exit 1 ;;
             esac
@@ -293,7 +318,8 @@ jobs:
       # nightly missing clears `did_not_run`, nothing unreadable clears
       # `cannot_read`, and a repo whose sweep ran inside the threshold, with
       # nothing in it unread, clears its `sweep_silent` (DRE-9866,
-      # nightly_watch.notice_actions). No all-clear copy — a
+      # nightly_watch.notice_actions). A repo with no marked workflow skipped,
+      # not read or red clears its `main_work_skipped` (DRE-15168). No all-clear copy — a
       # WARN never leaves the console — and a key that is not open answers
       # `not-open`. A resolve the door refuses is logged, never a card.
       - name: Resolve what has cleared
@@ -314,6 +340,13 @@ jobs:
                   exit 1
                 fi
                 python3 scripts/pipeline_notice.py resolve --notice "nightly_watch:$SLUG:sweep_silent" ;;
+              main_work_skipped:*)
+                SLUG="${CLEARED#main_work_skipped:}"
+                if ! [[ "$SLUG" =~ ^[A-Za-z0-9._-]+$ ]]; then
+                  echo "::error::the decision named a repository this step will not key: $SLUG"
+                  exit 1
+                fi
+                python3 scripts/pipeline_notice.py resolve --notice "nightly_watch:$SLUG:main_work_skipped" ;;
               *) echo "::error::the decision named a notice this step does not know: $CLEARED"
                  exit 1 ;;
             esac
