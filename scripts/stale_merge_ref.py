@@ -48,7 +48,9 @@ Deliberately narrow, and deliberately never a pass:
     not a green light;
   * review-named checks (`name.endswith("review")`) never enter the failing
     set, exactly as `reconcile.fix_approved_but_red` excludes them: a critic
-    verdict check is a review outcome, not a CI result;
+    verdict check is a review outcome, not a CI result. Neither does the
+    scenario run's check, which is a record (`canceled_check.is_record_only`,
+    DRE-15422);
   * at most one refresh per `main` commit (the marker below), and a per-PR
     lifetime cap whose zero is the operator's off switch.
 

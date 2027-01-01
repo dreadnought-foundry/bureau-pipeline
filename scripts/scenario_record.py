@@ -202,7 +202,7 @@ def compose(fields: dict, result: str, scenarios: list, reason: str) -> str:
     parts = [line, said]
     if scenarios:
         shown = scenarios
-        if len(shown) > SHOWN:  # a failure is never among the ones left out
+        if len(shown) > SHOWN:  # failures are shown first
             shown = sorted(shown, key=lambda one: one["result"] != FAILED)[:SHOWN]
         parts.append("\n".join([TABLE_HEAD] + ["| " + " | ".join((
             _cell(one["name"]), _cell(", ".join(one["people"])),

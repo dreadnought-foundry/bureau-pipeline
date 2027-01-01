@@ -91,6 +91,7 @@ import sys
 from dataclasses import dataclass
 from typing import Optional
 
+from canceled_check import is_record_only
 from fix_concurrency import QA_BOT_LOGIN
 from merge_gate import (
     CRITIC_MARKER,
@@ -173,7 +174,8 @@ def _open_finding(comments, head: str, qa_login: str) -> Optional[str]:
 def _red_checks(payload) -> Optional[list]:
     """The head's failed check runs as "`name`" phrases, each name once, or
     None when the payload is not check runs. Same conclusions as
-    unfixable_checks.py, so "failed" means one thing in the fix loop."""
+    unfixable_checks.py, so "failed" means one thing in the fix loop. The
+    scenario run's is left out: it is a record and blocks nothing (DRE-15422)."""
     try:
         runs = _check_runs(payload)
     except ValueError:
@@ -182,7 +184,7 @@ def _red_checks(payload) -> Optional[list]:
     for run in runs:
         name = run.get("name") or ""
         conclusion = run.get("conclusion") or ""
-        if not name or conclusion not in FAILED_CONCLUSIONS:
+        if not name or is_record_only(name) or conclusion not in FAILED_CONCLUSIONS:
             continue
         phrase = f"`{name}`" + (" (timed out)" if conclusion == "timed_out" else "")
         if not any(p.startswith(f"`{name}`") for p in named):
