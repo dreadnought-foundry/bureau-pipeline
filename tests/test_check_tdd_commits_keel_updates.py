@@ -6,10 +6,9 @@ it raises the version numbers and rewrites the lists that go with them. There
 is no test to write first for a version number, and the finding is the commit
 ORDER, which no added commit clears (DRE-2694).
 
-The CEO's answer of 2026-12-31, 4:30 PM PT: "Yes, for these commits only". The
-question it answers names the limits: only the robot's own commits, on its own
-branch, and only version numbers, the library's packed files and the lists
-that go with them. As soon as anybody else adds something, the check applies
+The CEO decided it on 2026-12-31 (DRE-14357), within these limits: only the
+robot's own commits, on its own branch, and only version numbers, the
+library's packed files and the lists that go with them. As soon as anybody else adds something, the check applies
 again. So every test here that isn't the plain update expects the check.
 
 The files are the five the job may write today. It writes no web or phone
@@ -438,6 +437,19 @@ class KeelUpdatesTest(GitRepoMixin, unittest.TestCase):
         p = self.check(head_ref="agent/DRE-1-keel-by-hand")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertNotIn("exempt: the library update", p.stdout)
+
+    def test_a_copy_without_the_common_commit_cannot_be_judged(self):
+        # A shortened copy can hold both ends and not the commit they share.
+        # That is "cannot evaluate", never a broken rule on the branch.
+        self.write_update()
+        self.commit_as(BOT)
+        self.git("checkout", "-q", "--orphan", "elsewhere")
+        self.git("commit", "-q", "-m", "a start of its own")
+        self.git("checkout", "-q", BRANCH)
+        p = self.run_check(base="elsewhere", head_ref=BRANCH, author=BOT)
+        self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+        self.assertRegex(p.stderr, r"git failed: \S")
+        self.assertNotIn("Traceback", p.stdout + p.stderr)
 
     def test_a_branch_with_no_commits_is_not_called_an_update(self):
         self.assertNotIn("exempt: the library update", self.check().stdout)
