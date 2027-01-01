@@ -86,7 +86,7 @@ END = "--- END generated repo mirror ---"
 # line, and one entry line.
 NOTE = "Generated from config/repo-map.json — run `make sync-mirrors` to update."
 PYTHON_ROW = '    "{slug}": "dreadnought-foundry/{slug}",\n'
-TS_ROW = "  {slug}: 'dreadnought-foundry/{slug}',\n"
+TS_ROW = "  '{slug}': 'dreadnought-foundry/{slug}',\n"
 LITERALS = {
     VALIDATE_CARD: ("_FALLBACK_REPO_MAP = {", PYTHON_ROW),
     "console/backend/sources.py": ("REPOS = {", PYTHON_ROW),
@@ -102,8 +102,9 @@ LITERALS = {
 def mirror(path, slugs, logic="route", begin=BEGIN, end=END):
     """A slug mirror the way agent-bureau's generator leaves one: authored
     code around a marked region holding the slug list, in the file's own
-    comment syntax. `logic` names the authored function, so changing it is
-    an edit outside the region."""
+    comment syntax. The authored code is one function below the region that
+    never reads the list; `logic` is its name, so another name is an edit
+    outside the region."""
     if path not in LITERALS:
         return f'{{"slugs": {list(slugs)!r}}}\n'.replace("'", '"')
     opening, row = LITERALS[path]
@@ -115,8 +116,8 @@ def mirror(path, slugs, logic="route", begin=BEGIN, end=END):
             f"def {logic}(s):\n    return s\n")
 
 
-BEFORE = ["atlas"]
-AFTER = ["atlas", "foundry"]
+BEFORE = ["atlas", "agent-bureau"]
+AFTER = [*BEFORE, "foundry"]
 
 
 def commit(paths, subject="chore: route a repo", sources=None):
