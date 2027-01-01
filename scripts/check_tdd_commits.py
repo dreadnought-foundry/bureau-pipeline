@@ -785,8 +785,8 @@ def mark_agent_bureau_regions(commits, repo: str | None) -> list[dict]:
     """Each commit record with a `proved_there` list: its paths in
     `_AGENT_BUREAU_REGION_PROOFS`, which `commit_categories` reads as not code
     when `is_project_listing_change` holds for them (DRE-12539). `repo` is the
-    run's own `GITHUB_REPOSITORY`, which GitHub sets and no workflow can
-    change. Any other project, or none named, marks nothing."""
+    run's own `GITHUB_REPOSITORY`: GitHub sets it. Any other project, or none
+    named, marks nothing."""
     listed = _AGENT_BUREAU_REGION_PROOFS if repo == AGENT_BUREAU else {}
     return [{**c, "proved_there": [p for p in c["paths"] if p in listed]}
             for c in commits]

@@ -150,6 +150,26 @@ def test_a_line_ends_only_where_python_ends_it(mark):
     assert judged(AGENT_BUREAU, before=apart, after=joined) == {"code"}
 
 
+def test_a_list_emptied_completely_is_still_the_list():
+    assert judged(AGENT_BUREAU, after=listing("")) == {"docs"}
+    assert judged(AGENT_BUREAU, before=listing("")) == {"docs"}
+
+
+def test_a_marker_inside_a_sentence_counts_as_a_second_one():
+    said = f'WHY = "it ends at the {END[2:]} line"\n'
+    assert judged(AGENT_BUREAU, before=listing(below=said),
+                  after=listing(GONE, below=said)) == {"code"}
+
+
+def test_another_program_file_in_the_same_commit_is_still_code():
+    other = "console/backend/release_row.py"
+    commit = {"sha": "a" * 40, "subject": "chore: archive a project",
+              "paths": [LISTING, other],
+              "sources": {LISTING: (BEFORE, AFTER), other: ("A = 1\n", "A = 2\n")}}
+    marked = tdd.mark_agent_bureau_regions([commit], AGENT_BUREAU)
+    assert tdd.commit_categories(marked[0]) == {"docs", "code"}
+
+
 def test_the_file_itself_arriving_is_code():
     assert judged(AGENT_BUREAU, before=None) == {"code"}
 
