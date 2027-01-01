@@ -491,7 +491,8 @@ raises or picks a version, and the tag's number never stands in for a part the
 file does not give. The tag, the page's title and the Linear release keep their
 own name. With no file, or one that gives neither number, both are as before. A
 part that cannot be read, or a page GitHub refuses, is one log line and never
-fails the release.
+fails the release. Only an ordinary file is read: this one up to 4,000
+characters, and `summary.md` up to 125,000.
 
 **The worker App pair is optional too, and it is what lets a tag cover a
 workflow change (DRE-5949).** `BUREAU_APP_ID` and `BUREAU_APP_PRIVATE_KEY` are

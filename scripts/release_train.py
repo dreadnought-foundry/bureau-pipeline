@@ -3398,7 +3398,11 @@ def render_markdown() -> str:
         "numbers\"). The tag, the page's title and the Linear release keep "
         "their own name. A part that cannot be read is one line in the log "
         "and left out. With no file, or one that gives neither, both are as "
-        "they would be without it, and no such file ever stops a release."
+        "they would be without it, and no such file ever stops a release. "
+        "Only an ordinary file is read: this one up to "
+        f"{release_slack.MOST_NUMBERS:,} characters, and "
+        f"`{release_slack.SUMMARY_NAME}` up to "
+        f"{release_slack.MOST_SUMMARY_FILE:,}."
     )
     w("")
     w("## A sandbox, beside production")
