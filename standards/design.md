@@ -55,10 +55,11 @@ with the release date-time under the version number, seen only on hover.
      `1.4 (build 12 · 0a1b2c3d)`, with no `v` in front; what the three parts
      mean is the release-stage standard's ("Version and build numbers");
      `{hex}` is the first eight characters of the commit the app already
-     serves on `GET /health` beside `built_at`; with no hex known it reads
-     `{version} (build {build})`, and with no build known `{version}` alone.
-     An app that shows the older `v83 (build 6ba22d6b)` keeps it until its own
-     card changes it;
+     serves on `GET /health` beside `built_at`; a part that is not known is
+     left out and the known ones stay: with no build known it reads
+     `{version} ({hex})`, with no hex known `{version} (build {build})`, and
+     with no version known `build {build} · {hex}`. An app that shows the
+     older `v83 (build 6ba22d6b)` keeps it until its own card changes it;
   4. **release time** —
      `Released {Mon} {D}, {YYYY}, {h}:{mm} {AM|PM} {zone}`, for example
      `Released Dec 16, 2026, 11:35 AM PT`, in the viewer's own time zone, the
