@@ -186,6 +186,15 @@ field it reads, and it is the same in every app.
   fields the app already serves. It is stamped once, by the step that cuts the
   release, never at request time. A server that does not know the time omits
   the field — never a request-time or made-up value.
+- **The build number beside it (DRE-15387).** `build`, a whole number, for
+  example `"build": 12`: the number the release script gave this release
+  (`standards/release-stage.md`, "Version and build numbers"). The step that cuts
+  the release stamps it together with `built_at`, and in a rollback it follows
+  `built_at`: restored with the earlier release, or cleared. A server that
+  doesn't know it omits the field. Anything but a whole number counts as not
+  known. Each app adds the field with its own card; until then a line in the new
+  form stands without a build. In the points below, "build" is the making of an
+  image, not this number.
 - **What "Released" means when the build and the release are apart.**
   `built_at` is the moment the release now running was cut. Where an app
   builds a fresh image inside every release and never reuses one, the build

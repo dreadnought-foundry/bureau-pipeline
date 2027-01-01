@@ -17499,7 +17499,9 @@ def merge_slot_holder() -> dict:
     as a dict. `holder` is `none`, `unreadable` or the holder's number; a
     held answer carries `head`, `claimed`, `generation`, and `stale` when
     stale or `staleness` when that could not be read. A run that fails, or
-    answers anything else, is `{"holder": "unreadable"}` — never a free slot.
+    answers anything else, is `unreadable` — never a free slot. `unreadable`
+    carries its `reason` (DRE-15269): the script's own, or how its run ended,
+    and never a word of what a failed run wrote.
 
     It reads under the sweep's read token when the job set one, as every
     other read of the sweep does (`_gh_as_reader`)."""
@@ -17510,29 +17512,35 @@ def merge_slot_holder() -> dict:
             capture_output=True, text=True, check=False, timeout=300,
             env={**os.environ, "GH_TOKEN": read_token} if read_token else None,
         )
-    except (OSError, subprocess.SubprocessError):
-        return {"holder": "unreadable"}
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"holder": "unreadable",
+                "reason": f"the slot script did not finish: {type(e).__name__}"}
     answer: dict = {}
     for line in (done.stdout or "").splitlines():
         key, sep, value = line.partition("=")
         if sep and key.strip() and key.strip() not in answer:
             answer[key.strip()] = value.strip()
     holder = answer.get("holder", "")
-    if done.returncode != 0 or not (holder in ("none", "unreadable")
-                                    or holder.isdigit()):
-        return {"holder": "unreadable"}
+    if done.returncode != 0:
+        return {"holder": "unreadable",
+                "reason": f"the slot script ended with exit {done.returncode}"}
+    if not (holder in ("none", "unreadable") or holder.isdigit()):
+        return {"holder": "unreadable",
+                "reason": "the slot script gave an unknown answer"}
     return answer
 
 
 def _merge_slot_says(answer: dict) -> str:
     """The holder answer as the summary line reads it."""
     holder = answer.get("holder")
+    if holder == "unreadable" and answer.get("reason"):
+        return f"holder=unreadable ({answer['reason']})"
     if holder in ("none", "unreadable"):
         return f"holder={holder}"
     if answer.get("stale"):
         return f"holder=#{holder} stale ({answer['stale']})"
     if answer.get("staleness"):
-        return f"holder=#{holder} staleness unreadable"
+        return f"holder=#{holder} staleness {answer['staleness']}"
     return f"holder=#{holder} fresh"
 
 
