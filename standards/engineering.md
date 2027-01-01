@@ -39,10 +39,13 @@ is the floor. Every rule here exists because its violation shipped a bug.
   floor it started under — one test commit strictly before the first code
   commit — until it merges the default branch in or rebases. Docs-only and
   ops-only commits are not code commits and need nothing, and neither is a
-  `.py` change that is docstrings alone, nor one confined to a
-  GENERATED region — every differing line strictly between a `BEGIN generated`
-  and an `END generated` marker, markers untouched (DRE-3896). That last one is
-  safe only because the region's content is proved elsewhere: `python3
+  `.py` change that is docstrings alone, nor one confined to the entries of a
+  GENERATED list — a file holds one region, between its one `BEGIN generated`
+  and its one `END generated` marker line, and only the entry lines of the list
+  a generator writes there may differ. The markers, the list's opening line, its
+  closing brace and every comment in the region are compared line for line
+  (DRE-3896, DRE-15530). That last one is safe only because the region's
+  content is proved elsewhere: `python3
   scripts/sync_fallback_map.py --check` goes red in CI when a generated region
   does not match its canonical render, so code cannot hide in one. The proof is
   the condition, not a claim about it — the exemption applies **only to the
@@ -50,8 +53,9 @@ is the floor. Every rule here exists because its violation shipped a bug.
   `check_tdd_commits.py`'s `_GENERATED_REGION_PROOFS`; writing those markers
   into any other file buys nothing, because otherwise one reviewed commit
   adding two comment lines would give any file a permanent untested edit
-  channel. A path with no proving generator, a line outside the region, an
-  edited marker, a region with no END, or source that will not parse stays
+  channel. A path with no proving generator, a line outside the region, a
+  marker edited together with an entry, a region with no END, a region that
+  holds anything but the generated literal, or source that will not parse stays
   code. In agent-bureau's own runs one more path counts, by a list of its own:
   the generated region of `console/backend/project_listing.py`, which that
   repo's lint job proves with `make sync-mirrors CHECK=1` (DRE-12539). A
@@ -74,7 +78,13 @@ is the floor. Every rule here exists because its violation shipped a bug.
   anywhere else in the tree is somebody's source file and stays code, and the
   exemption says which FILES need a test committed first, never whether the
   rule applies: a `.py` change riding on the same pull request still owes its
-  RED test first, and no check is skipped. **Reviewers: hold a branch to the
+  RED test first, and no check is skipped. The pull request the bot opens on
+  exactly `bot/keel-updates` to bring in new versions of Keel needs no test
+  first, as long as every commit on it is the bot's and nothing on the branch
+  changes but Keel's version numbers and the lists that go with them, inside a
+  merge included. Anything else on it, and the rule holds for the whole branch.
+  So a repair goes onto a card's own branch, with its test first (DRE-14357,
+  the CEO's decision of 2026-12-31). **Reviewers: hold a branch to the
   check's result.** Until DRE-3009 the check enforced one RED commit per
   branch while this standard's "the test existed before the fix" read per
   fix: two floors, one enforced. A critic blocking on the stricter, unenforced
@@ -249,6 +259,13 @@ the shape that buys it, and they apply to every repo in the fleet.
    suite, and concludes `skipped`. Drop `skipped` from that set and every
    narrowed pull request in the fleet stops merging — change it only with that
    consequence in hand.
+
+**Planned, by stage.** A `prelaunch` repo may narrow further, to single tests,
+once its small run is built and the CEO has said yes for that repo. A `live`
+repo will run every test on a group of changes, which is not the `Batch closes:`
+batch above, before the group merges (the CEO's decision, 2026-12-26). Neither is
+built, so today these five rules are all there is. What runs when, by stage, is
+in `standards/test-switch-rollout.md`.
 
 ## Don't fight over shared files
 - **Each card/agent owns DISJOINT files, and that is checked at PLAN TIME.** It

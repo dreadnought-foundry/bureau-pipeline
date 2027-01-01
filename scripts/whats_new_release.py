@@ -94,8 +94,9 @@ read_summary`) on the tag's release page, after `write`. It creates the page
 when the tag has none, items or not, and replaces the `What's new in <tag>`
 note `write` creates a page with. Any other note already there is kept below
 the summary, and a page that already shows the text is left alone, so a second
-call changes nothing. With no summary it is never called and the page is
-`write`'s alone.
+call changes nothing. The version line (DRE-15392) goes on the page the same
+way, after the summary, so it stands above it. With neither, `write_page` is
+never called and the page is `write`'s alone.
 
 WHAT IT NEVER DOES
 ------------------
@@ -378,10 +379,11 @@ def page_url(repo: str, tag: str) -> str:
     return f"https://github.com/{quote(repo)}/releases/tag/{quote(tag)}"
 
 
-def write_page(*, repo: str, tag: str, text: str, run=None, env=None,
+def write_page(*, repo: str, tag: str, text: str,
+               what: str = "the script's summary", run=None, env=None,
                out=print) -> None:
-    """Show `text`, the script's own summary, on the tag's release page.
-    NEVER raises: whatever goes wrong is one `WARNING` line."""
+    """Show `text`, which the run log calls `what`, on top of the tag's release
+    page. NEVER raises: whatever goes wrong is one `WARNING` line."""
     try:
         run = run or _run
         environ = dict(os.environ if env is None else env)
@@ -392,7 +394,7 @@ def write_page(*, repo: str, tag: str, text: str, run=None, env=None,
             raise RuntimeError(f"gh release view {tag} failed: {(err or '').strip()}")
         body = body.replace("\r\n", "\n").strip() if exists else ""
         if f"\n{text}\n" in f"\n{body}\n":
-            out(f"{TAG}: the release page of {tag} already shows the script's summary")
+            out(f"{TAG}: the release page of {tag} already shows {what}")
             return
         notes = text if body in ("", default_notes(tag)) else f"{text}\n\n{body}"
         with tempfile.TemporaryDirectory() as folder:
@@ -410,10 +412,10 @@ def write_page(*, repo: str, tag: str, text: str, run=None, env=None,
             code, _, err = run(argv, env=environ)
         if code != 0:
             raise RuntimeError(f"{command} {tag} failed: {(err or '').strip()}")
-        out(f"{TAG}: the script's summary is on the release page of {tag}")
+        out(f"{TAG}: {what} is on the release page of {tag}")
     except Exception as error:  # noqa: BLE001 — never fail a release on its page
         why = " ".join(str(error).split())
-        out(f"{TAG}: WARNING the script's summary is not on the release page of "
+        out(f"{TAG}: WARNING {what} is not on the release page of "
             f"{tag}: {why} — the release itself is unaffected")
 
 

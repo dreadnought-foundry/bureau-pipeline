@@ -341,7 +341,7 @@ _UNREADABLE_LINE = ("left a first line that isn't shown here — re-review neede
 _CONTENT = re.compile(r" content:([0-9a-f]{64})$")
 
 
-def _first_line(line: str, by: str) -> tuple[str, str]:
+def _first_line(line: str, by: str, case: str) -> tuple[str, str]:
     """The first line as it may stand, and its verdict ("" for none). A verdict's
     line is put together again from the parts the readers use, because it began
     as the first line of a file the reviewer wrote. A line nobody can read gets
@@ -361,9 +361,13 @@ def _first_line(line: str, by: str) -> tuple[str, str]:
             cause = verdict_cause.verdict_cause(line)
             sha = merge_gate.verdict_sha(line)
             content = _CONTENT.search(line)
+            # The merge step goes on after `serious:no` alone (DRE-13702), so the word
+            # stays only for PRIVATE, the one case that puts the finding on a card.
+            small = case == PRIVATE and verdict_cause.verdict_serious(line) == "no"
             return "".join((
                 f"{badge} {name} — VERDICT: {verdict}",
                 f" {verdict_cause.CAUSE_PREFIX}{cause}" if cause else "",
+                f" {verdict_cause.SERIOUS_PREFIX}no" if small else "",
                 f" @{sha}" if sha else "",
                 f" content:{content.group(1)}" if content else "")), verdict
     badge, name, _, what = _KINDS[by]
@@ -433,8 +437,12 @@ def shorten(body: str, case: str, run: str,
     """The comment a private fix gets in place of `body`, which `by` wrote. `read_change`
     answers the pull request's branch and diff, and is asked only when an approval
     holds a line of `_records`."""
-    first, verdict = _first_line(body.splitlines()[0] if body.strip() else "", by)
+    import merge_gate
+
+    first, verdict = _first_line(body.splitlines()[0] if body.strip() else "", by, case)
     kept = _records(body, read_change) if verdict == "APPROVE" else []
+    if verdict and merge_gate.read_every_file(body):
+        kept.append(merge_gate.READ_EVERY_FILE)  # the merge step waits for this fixed line
     return "\n\n".join([first, _MARK.format(case=case), sentence(case, verdict, run),
                         *kept, *_hold_line(body)]) + "\n"
 
