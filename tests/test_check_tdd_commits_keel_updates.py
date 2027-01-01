@@ -56,12 +56,32 @@ dev = [
 ]
 '''
 
+WHEELS = (
+    "# The checksum of each Keel package, by its file.\n"
+    + "a" * 64 + "  keel_email_kit-1.1.0-py3-none-any.whl\n"
+    + "b" * 64 + "  keel_events-1.4.0-py3-none-any.whl\n")
+NEW_WHEELS = WHEELS.replace(
+    "b" * 64 + "  keel_events-1.4.0", "c" * 64 + "  keel_events-1.5.0")
+
+VERSIONS = '''{
+  "server": {
+    "keel-email-kit": "1.1.0",
+    "keel-events": "1.4.0"
+  },
+  "web": {
+    "@keel/design-system": "2.20.1"
+  },
+  "phone": {}
+}
+'''
+NEW_VERSIONS = VERSIONS.replace('"1.4.0"', '"1.5.0"')
+
 BEFORE = {
     "backend/pyproject.toml": PYPROJECT,
     "cli/pyproject.toml": CLI,
     "pyproject.toml": ROOT_LIST,
-    "backend/keel-wheels.txt": "aaa  keel_events-1.4.0-py3-none-any.whl\n",
-    "keel.json": '{"server": {"keel-events": "1.4.0"}}\n',
+    "backend/keel-wheels.txt": WHEELS,
+    "keel.json": VERSIONS,
 }
 
 
@@ -89,9 +109,8 @@ class KeelUpdatesTest(GitRepoMixin, unittest.TestCase):
         self.write("backend/pyproject.toml", PINNED)
         self.write("cli/pyproject.toml", CLI.replace("1.1.0", "1.2.0"))
         self.write("pyproject.toml", ROOT_LIST.replace("0.4.0", "0.4.1"))
-        self.write("backend/keel-wheels.txt",
-                   "bbb  keel_events-1.5.0-py3-none-any.whl\n")
-        self.write("keel.json", '{"server": {"keel-events": "1.5.0"}}\n')
+        self.write("backend/keel-wheels.txt", NEW_WHEELS)
+        self.write("keel.json", NEW_VERSIONS)
 
     def check(self, head_ref=BRANCH, author=BOT):
         return self.run_check(head_ref=head_ref, author=author)
@@ -154,7 +173,7 @@ class KeelUpdatesTest(GitRepoMixin, unittest.TestCase):
     def test_one_commit_by_anybody_else_ends_it(self):
         self.write_update()
         self.commit_as(BOT)
-        self.write("keel.json", '{"server": {"keel-events": "1.5.1"}}\n')
+        self.write("keel.json", VERSIONS.replace('"1.4.0"', '"1.5.1"'))
         self.commit_as("alice", "fix: the list by hand")
         self.assert_checked(self.check())
 
@@ -267,6 +286,145 @@ class KeelUpdatesTest(GitRepoMixin, unittest.TestCase):
         (self.repo / "backend/app/main.py").unlink()
         self.commit_as(BOT, "fix: take it out again")
         self.assert_checked(self.check())
+
+    # --- the two lists ---------------------------------------------------
+
+    def assert_list_ends_it(self, path, cases):
+        for name, text in cases:
+            with self.subTest(name):
+                self.start_again()
+                self.write_update()
+                self.assertNotEqual((self.repo / path).read_text(), text)
+                self.write(path, text)
+                self.commit_as(BOT)
+                p = self.check()
+                self.assert_checked(p)
+                self.assertIn(path, p.stdout)
+
+    def test_the_list_of_versions_changes_only_in_its_versions(self):
+        self.assert_list_ends_it("keel.json", (
+            ("a package added", NEW_VERSIONS.replace(
+                '    "keel-events"', '    "keel-db": "1.0.0",\n'
+                                     '    "keel-events"')),
+            ("a package taken out", NEW_VERSIONS.replace(
+                '    "keel-email-kit": "1.1.0",\n', "")),
+            ("another key", NEW_VERSIONS.replace(
+                '  "phone": {}', '  "phone": {},\n  "x": "y"')),
+            ("no version number", NEW_VERSIONS.replace("1.5.0", "latest")),
+            ("another name", NEW_VERSIONS.replace("keel-events", "events")),
+            ("something else altogether", "x = 1\n"),
+        ))
+
+    def test_the_list_of_checksums_holds_nothing_else(self):
+        self.assert_list_ends_it("backend/keel-wheels.txt", (
+            ("a line of another kind", NEW_WHEELS + "x = 1\n"),
+            ("another package", NEW_WHEELS + "d" * 64
+             + "  other-1.0.0-py3-none-any.whl\n"),
+            ("a short checksum", NEW_WHEELS + "d" * 12
+             + "  keel_db-1.0.0-py3-none-any.whl\n"),
+            ("a comment added", "# one more\n" + NEW_WHEELS),
+            ("a comment changed", NEW_WHEELS.replace("# The", "# A")),
+        ))
+
+    def test_checksums_may_come_go_and_move(self):
+        # A raised package's old file goes, and the list is sorted anew.
+        header, *files = NEW_WHEELS.splitlines(keepends=True)
+        self.write_update()
+        self.write("backend/keel-wheels.txt",
+                   header + files[1] + "d" * 64
+                   + "  keel_db-1.0.0-py3-none-any.whl\n")
+        self.commit_as(BOT)
+        self.assert_excused(self.check())
+
+    def test_a_list_that_is_gone_or_a_link_ends_it(self):
+        for path in BEFORE:
+            for name in ("gone", "a link", "a program"):
+                with self.subTest(path=path, now=name):
+                    self.start_again()
+                    self.write_update()
+                    there = self.repo / path
+                    text = there.read_text()
+                    if name == "a program":
+                        there.chmod(0o755)
+                    else:
+                        there.unlink()
+                    if name == "a link":
+                        # It reads like the list and leads somewhere else.
+                        there.symlink_to(text if len(text) < 200 else "x")
+                    self.commit_as(BOT)
+                    p = self.check()
+                    self.assert_checked(p)
+                    self.assertIn(path, p.stdout)
+
+    def test_a_list_that_is_new_ends_it(self):
+        for path in ("keel.json", "backend/keel-wheels.txt"):
+            (self.repo / path).unlink()
+        self.commit_as(BOT)
+        self.git("branch", "-f", "main", "HEAD")
+        self.write_update()
+        self.commit_as(BOT)
+        self.assert_checked(self.check())
+
+    def test_program_code_beside_a_version_number_ends_it(self):
+        self.write_update()
+        self.write("backend/app/main.py", "x = 1\n")
+        self.commit_as(BOT)
+        p = self.check()
+        self.assert_checked(p)
+        self.assertIn("backend/app/main.py", p.stdout)
+
+    def test_a_persons_commit_before_the_robots_ends_it(self):
+        self.write("keel.json", BEFORE["keel.json"].replace("1.4.0", "1.4.1"))
+        self.commit_as("alice", "fix: the list by hand")
+        self.write_update()
+        self.commit_as(BOT)
+        self.assert_checked(self.check())
+
+    # --- the branch as a whole -------------------------------------------
+    # `main` moves while an update is open, and "Update branch" merges it in.
+    # The whole difference to `main` has to stay a library update as well.
+
+    def update_with_main_merged(self, also=()):
+        """An update, then `main`, which has moved on, merged into it. `also`
+        names files and their text, written inside the merge commit itself."""
+        self.write_update()
+        self.commit_as(BOT)
+        self.git("checkout", "-q", "main")
+        self.write("backend/app/other.py", "y = 2\n")
+        self.write("backend/pyproject.toml",
+                   PYPROJECT.replace("fastapi>=0.120", "fastapi>=0.121"))
+        self.commit_as("alice", "feat: somebody else's work, already in main")
+        self.git("checkout", "-q", BRANCH)
+        self.git("merge", "-q", "--no-ff", "--no-commit", "main")
+        for path, text in dict(also).items():
+            self.write(path, text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "Merge branch 'main'")
+
+    def test_main_merged_in_as_it_is_stays_excused(self):
+        self.update_with_main_merged()
+        self.assert_excused(self.check())
+
+    def test_program_code_added_inside_the_merge_ends_it(self):
+        self.update_with_main_merged({"backend/app/main.py": "x = 1\n"})
+        p = self.check()
+        self.assert_checked(p)
+        self.assertIn("backend/app/main.py", p.stdout)
+
+    def test_another_line_changed_inside_the_merge_ends_it(self):
+        self.update_with_main_merged({
+            "backend/pyproject.toml":
+                PINNED.replace("fastapi>=0.120", "fastapi>=0.121")
+                      .replace('"-q"', '"-q -x"')})
+        p = self.check()
+        self.assert_checked(p)
+        self.assertIn("backend/pyproject.toml", p.stdout)
+
+    def test_mains_own_work_changed_inside_the_merge_ends_it(self):
+        self.update_with_main_merged({"backend/app/other.py": "y = 3\n"})
+        p = self.check()
+        self.assert_checked(p)
+        self.assertIn("backend/app/other.py", p.stdout)
 
     def test_a_repair_passes_on_a_cards_branch_with_its_test_first(self):
         # On the robot's branch the first code commit is the robot's own, with
