@@ -727,6 +727,20 @@ class TheStandardSaysItTest(unittest.TestCase):
                       '`"approve"`', f"`{merge_gate.READ_EVERY_FILE}`"):
             self.assertIn(words, text)
 
+    def test_the_page_about_short_comments_names_every_line_they_keep(self):
+        text = cause_world.norm((ROOT / "docs" / "private-fixes.md").read_text())
+        for words in ("an accepted proof row and a provisional part",
+                      f"`{merge_gate.READ_EVERY_FILE}`", "a request for changes too",
+                      "names no finding and no number"):
+            self.assertIn(words, text)
+
+    def test_the_catalog_names_both_notes_of_a_merge_without_an_approval(self):
+        (act,) = [a for a in json.loads((ROOT / "config" / "pipeline-acts.json").read_text())["acts"]
+                  if a["name"] == "prelaunch-merge"]
+        for words in ("the review had not been waited for", "says the review follows after the merge",
+                      "a finished review that names no serious fault", f"`{ACCEPTS}`"):
+            self.assertIn(words, act["means"])
+
 
 if __name__ == "__main__":
     unittest.main()

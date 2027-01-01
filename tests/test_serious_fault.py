@@ -137,7 +137,7 @@ class TheWordIsKeptOnlyWhereItCountsTest(unittest.TestCase):
             mock.Mock(return_value=at or pull())
         with mock.patch.object(release_stage, "read_repo", reading), \
                 mock.patch.object(serious_word, "read_pull", asked), \
-                mock.patch.object(serious_word, "read_settings", return_value={}, create=True), \
+                mock.patch.object(serious_word, "read_settings", return_value={}), \
                 contextlib.redirect_stdout(io.StringIO()):
             return serious_word.settle(text, "o/r", "7"), reading, asked
 
